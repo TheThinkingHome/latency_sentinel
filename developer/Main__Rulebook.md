@@ -16,7 +16,7 @@
 
 ## Sections
 
-21 rules in all.
+22 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
@@ -29,5 +29,5 @@
 | 07 | REP | Repairs | not yet written | |
 | 08 | CFG | Settings | not yet written | |
 | 09 | STOR | Storage | not yet written | |
-| 10 | REL | Releases | 7 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
+| 10 | REL | Releases | 8 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
 | 11 | CODE | Code and Tests | 14 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |

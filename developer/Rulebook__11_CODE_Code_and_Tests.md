@@ -22,7 +22,7 @@ This section covers how Latency Sentinel's code is written and checked: comments
 
 ### CODE-03 The Header on Each File
 
-**Every Python, shell and YAML file opens with the copyright header, the licence line, the integration line, the repository line and a stamp line: `File: <path>, Version: <x.y.z> (<yyyy-mm-dd>)`.** JSON cannot carry a comment and has none; Markdown files under `tools/` carry the stamp in an HTML comment.
+**Every Python, shell and YAML file, the issue templates included, opens with the copyright header, the licence line, the integration line, the repository line and a stamp line: `File: <path>, Version: <x.y.z> (<yyyy-mm-dd>)`.** JSON cannot carry a comment and has none; Markdown files under `tools/` carry the stamp in an HTML comment.
 - **The stamp moves only when the file is edited,** so headers show what is stable and what is changing.
 
 *Proof:* [`test_file_headers.py`](../tests/test_file_headers.py).
