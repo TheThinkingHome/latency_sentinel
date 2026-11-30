@@ -1,0 +1,72 @@
+# Latency Sentinel
+
+![Version](https://img.shields.io/github/v/release/TheThinkingHome/latency_sentinel?include_prereleases&label=Version&color=41BDF5)
+![License](https://img.shields.io/github/license/TheThinkingHome/latency_sentinel?label=License&color=41BDF5)
+![Tests](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/test.yml?branch=main&label=Tests)
+![Validate](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/validate.yml?branch=main&label=Validate)
+![Lint](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/lint.yml?branch=main&label=Lint)
+![CodeQL](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/codeql.yml?branch=main&label=CodeQL)
+
+**Latency Sentinel will tell you when Home Assistant or one of your automations is slow, how long it took, and what Home Assistant was doing at the time.**
+
+## The Problem
+
+You walk into a room, the motion sensor sees you, and the light comes on in under a second. Then, once in a while, the same light takes five seconds or more. By the time you look, everything works again.
+
+The cause could be Home Assistant itself, busy with something else. It could be the automation, waiting on a condition or a template. Or it could be the device. Finding out means reading automation traces and log files, and the slow run is usually gone from both by the time you look.
+
+## What It Will Do
+
+Latency Sentinel watches quietly in the background and records each slow moment:
+
+| Slow moment | What Latency Sentinel records |
+|---|---|
+| **Home Assistant stalled** | How long it stopped, and what it was running. |
+| **An automation ran late** | When it was triggered, when it started, and when each command went out. |
+| **A command was slow to go out** | How long Home Assistant took to send it. |
+| **The device was slow** | That the device looks like the cause, with its response time where Latency Sentinel has one. [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further. |
+
+When a light is late, you look up the time and see why. Over days, the record shows patterns: the same automation late five times this week, or slowdowns that line up with one integration's update.
+
+Latency Sentinel is built to add no noticeable load to Home Assistant. Its own cost will be measured on real houses and published here, never estimated.
+
+## Where It Stands
+
+Version 0.0.0 installs and sets up, and measures nothing yet. It's the foundation the measuring is built on.
+
+| Area | Status |
+|---|---|
+| **Home Assistant stalls** | Planned |
+| **Automations and scripts** | Planned |
+| **Commands** | Planned |
+| **History and counts** | Planned |
+| **Notifications** | Planned |
+
+## Installation
+
+Latency Sentinel installs through HACS as a custom repository.
+
+1. Open **HACS**, then the three dots in the top corner, then **Custom repositories**.
+2. Paste `https://github.com/TheThinkingHome/latency_sentinel`, choose **Integration** as the type, and click **Add**.
+3. Search HACS for **Latency Sentinel**, open it, click **Download**, then **Restart Home Assistant**.
+4. Go to **Settings > Devices and Services > Add Integration** and search for Latency Sentinel.
+
+*(Requires Home Assistant 2026.10 or newer)*
+
+## Getting Help
+
+- **Something isn't working:** open a [bug report](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose).
+- **An idea:** open a [feature request](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose). Say what was slow in your house that it would have explained.
+- **A security problem:** report it privately, as [SECURITY.md](SECURITY.md) describes. Don't open a public issue.
+
+## Contributing
+
+You don't need to write code to help. A house with slow moments is the most useful thing you can share. [CONTRIBUTING.md](CONTRIBUTING.md) explains how. The rules Latency Sentinel follows are in the [`developer`](developer/Main__Rulebook.md) folder, and the code refers to them by name.
+
+## AI Disclosure
+
+Latency Sentinel is built with AI assistance under my direction. [AI_DISCLOSURE.md](AI_DISCLOSURE.md) explains exactly what the AI does and how each release is checked.
+
+---
+
+**License:** GPL-3.0-or-later. Copyright (C) 2026 James Lander, The Thinking Home.
