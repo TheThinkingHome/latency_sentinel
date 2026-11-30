@@ -37,7 +37,7 @@ This section covers how Latency Sentinel's code is written and checked: comments
 
 ### CODE-05 Workflows Are Read Only and Pinned
 
-**Each GitHub workflow holds its token to read only, pins each action to a commit, and cancels the runs of the commit before it.** A web upload is one commit per batch of files, and only the last commit holds the whole set. Dependabot raises a weekly pull request for the actions.
+**Each GitHub workflow holds its token to read only, pins each action to a commit, and cancels the runs of the commit before it.** A web upload is one commit per batch of files, and only the last commit holds the whole set. Dependabot raises a weekly pull request for the actions, with the CodeQL steps grouped into one, since a pull request that bumps one CodeQL step alone fails.
 
 *Proof:* procedure, not code.
 
