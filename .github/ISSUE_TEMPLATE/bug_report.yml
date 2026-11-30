@@ -1,0 +1,41 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: .github/ISSUE_TEMPLATE/bug_report.yml, Version: 0.0.0 (2026-11-30)
+name: Bug report
+description: Something was slow, or Latency Sentinel misbehaved.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. The time something was slow is how it is found in Latency Sentinel's record,
+        so the form asks for it first.
+  - type: input
+    id: when
+    attributes:
+      label: When was it slow?
+      description: The date and time, as closely as you can, with your time zone.
+      placeholder: 30 November 2026, about 21:14, America/Guayaquil
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What was slow, or what did Latency Sentinel do, and what did you expect instead?
+      placeholder: The hallway light usually comes on in under a second. At 21:14 it took about five.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        **Diagnostics:** don't attach a diagnostics download here. It names your devices and areas.
+        If it's needed, you'll be asked to send it privately.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Latency Sentinel version, Home Assistant version, and how Home Assistant is installed.
+      placeholder: Latency Sentinel 0.0.0, Home Assistant 2026.11.3, Home Assistant OS on a Raspberry Pi 5
+    validations:
+      required: true
