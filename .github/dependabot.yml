@@ -14,3 +14,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci
+    # The CodeQL steps must move together: a pull request that bumps one
+    # step alone fails, because each step checks the version of the one
+    # before it (rule CODE-05).
+    groups:
+      codeql:
+        patterns:
+          - "github/codeql-action*"
