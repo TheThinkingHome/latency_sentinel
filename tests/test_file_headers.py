@@ -26,7 +26,7 @@ HEADER_LINES = (
 def _headed_files() -> list[pathlib.Path]:
     found = [ROOT / "conftest.py", ROOT / "tools" / "setup_container.sh", ROOT / ".github" / "dependabot.yml"]
     for folder, pattern in (("custom_components", "*.py"), ("tests", "*.py"), ("tools", "*.py"),
-                            (".github/workflows", "*.yml")):
+                            (".github/workflows", "*.yml"), (".github/ISSUE_TEMPLATE", "*.yml")):
         found += sorted((ROOT / folder).rglob(pattern))
     return found
 
