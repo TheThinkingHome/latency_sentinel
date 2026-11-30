@@ -1,0 +1,37 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: .github/workflows/lint.yml, Version: 0.0.0 (2026-11-30)
+name: Lint
+
+# The token is held to read only: these jobs only read the checked-out
+# code (rule CODE-05).
+permissions:
+  contents: read
+
+on:
+  push:
+  pull_request:
+
+# One run per branch: a new commit cancels the runs of the one before
+# it. A web upload is one commit per batch of files, and only the last
+# commit holds the whole set (rule CODE-05).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.6"
+      # Pinned, so an unrelated push never turns red because the linter
+      # changed its mind (rule CODE-04).
+      - name: Install ruff
+        run: pip install ruff==0.15.22
+      - name: Lint the integration, its tests and its tools
+        run: ruff check custom_components/ tests/ tools/ conftest.py

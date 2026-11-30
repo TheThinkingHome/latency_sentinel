@@ -1,0 +1,11 @@
+# The current harness, at the newest Home Assistant release the testers
+# can install: 2026.11.3 under Python 3.14.6 (rule REL-01). From 2026.11
+# Home Assistant ships its own harness, pytest-homeassistant, inside its
+# source. It is not yet published on PyPI, so it is installed from the
+# release tag; the root conftest.py points the older harness name the
+# tests import at it.
+homeassistant==2026.11.3
+pytest-homeassistant @ git+https://github.com/home-assistant/core.git@2026.11.3#subdirectory=packages/pytest-homeassistant
+pytest-timeout==2.4.0
+#
+# The suite must run serially (no pytest -n), rule CODE-06.

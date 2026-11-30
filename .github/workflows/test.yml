@@ -1,0 +1,56 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: .github/workflows/test.yml, Version: 0.0.0 (2026-11-30)
+name: Tests
+
+# The token is held to read only: these jobs only read the checked-out
+# code (rule CODE-05).
+permissions:
+  contents: read
+
+on:
+  push:
+  pull_request:
+  # A manual trigger, so a run can be started from the Actions tab
+  # without an empty commit.
+  workflow_dispatch:
+
+# One run per branch: a new commit cancels the runs of the one before
+# it. A web upload is one commit per batch of files, and only the last
+# commit holds the whole set (rule CODE-05).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    # Three harnesses: the minimum hacs.json declares, the newest
+    # release, and the newest beta (rule REL-01).
+    name: Tests (Home Assistant ${{ matrix.home-assistant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - home-assistant: "2026.10.0"
+            requirements: requirements_test_floor.txt
+          - home-assistant: "2026.11.3"
+            requirements: requirements_test.txt
+          - home-assistant: "2026.12.0b3"
+            requirements: requirements_test_next.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.6"
+      - name: Install test harness
+        run: pip install -r ${{ matrix.requirements }}
+      # A test that hangs fails by name after two minutes. respx is left
+      # out: from Home Assistant 2026.11 its harness must load before
+      # anything imports httpx. -s keeps the timing tests' measured error
+      # in the log, so the runner's own tolerance can be read
+      # (rule CODE-08).
+      - name: Run the suite
+        run: python -m pytest tests/ -q -s --timeout=120 -p no:respx

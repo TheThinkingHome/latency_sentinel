@@ -1,0 +1,56 @@
+# Latency Sentinel Rulebook: Releases (REL)
+
+*Version: rulebook, 30 November 2026, on Latency Sentinel 0.0.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+
+This section covers how a release is proven and shipped: the Home Assistant releases the suite runs on, the gate, and how files reach the repository.
+
+### REL-01 Three Harnesses
+
+**The suite runs on three Home Assistant releases, each in its own environment, so a test proves the whole range a user can install on.**
+- **The floor:** the minimum `hacs.json` declares, pinned in `requirements_test_floor.txt`. Today 2026.10.0, which covers each tester's house.
+- **The current:** the newest release the testers can install, pinned in `requirements_test.txt`. Today 2026.11.3.
+- **The next:** the newest Home Assistant there is, a beta before it ships, pinned in `requirements_test_next.txt`. Today 2026.12.0b3.
+- **From 2026.11** Home Assistant ships its own harness in its source, installed from the release tag until it is on PyPI. The root `conftest.py` lets the tests import it under the older harness's name.
+- **When a release ships,** the next becomes the current, and the floor moves only when `hacs.json` does.
+
+*Proof:* [`test_setup.py`](../tests/test_setup.py) and the whole suite, run on each harness by the gate and by `test.yml`.
+
+### REL-02 The Gate
+
+**A release is proven by the gate: the whole suite on each harness, then the linters, one line per run in a summary file.**
+- **A standard gate** runs the suite once on each harness. **A double gate** runs it twice on each, for a Latest and the most complicated pre-releases. James decides at the start of each build which one it gets.
+- **The gate refuses to start beside a running suite,** since a second run loads the processor and timing tests then fail on the load (rule [CODE-06](Rulebook__11_CODE_Code_and_Tests.md#code-06-the-suite-runs-serially)).
+- **The gate is written by `tools/setup_container.sh`,** so it always matches the environment it runs in.
+
+*Proof:* procedure, not code.
+
+### REL-03 Deprecations Fail the Test
+
+**A test during which Home Assistant reports that Latency Sentinel used something deprecated fails, by name.** A deprecation nobody sees reaches users first.
+- **Known and scheduled deprecations** are listed in `tests/conftest.py`, each matched by every fragment it lists, and removed in the release that fixes them.
+
+*Proof:* the autouse fixture in [`tests/conftest.py`](../tests/conftest.py), on every test.
+
+### REL-04 Reproduce, Then Fix, Then Prove
+
+**Every fault is reproduced on the released code before it is fixed, and each fix gets tests that name its rule and fail on the code before it.** A claim about Home Assistant's internals, an integration's behaviour or a library's API is checked against the source, not trusted from memory.
+
+*Proof:* procedure, not code.
+
+### REL-05 Its Own Cost, Measured
+
+**Before each Latest, Latency Sentinel's own cost on the main loop is measured on James's house and on the slowest tester's house that agrees, and the number is published.** A number that has not been measured is not reported.
+
+*Proof:* procedure, not code.
+
+### REL-06 Delivery
+
+**A release is delivered as one zip of the changed and added files at their repository paths, built on `main`, with a list of files to delete.** James uploads it through GitHub's web page, which never removes a file, and the branch is compared byte for byte with the tested build afterwards. Nothing is committed or pushed by Claude.
+
+*Proof:* procedure, not code.
+
+### REL-07 Tagged Is Not Yet Stable
+
+**A release is stable only after it has run through a night and the next morning on James's house.** Tags are immutable, roll forward and match the manifest. Testers update only after that.
+
+*Proof:* procedure, not code.

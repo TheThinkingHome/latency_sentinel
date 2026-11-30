@@ -1,0 +1,33 @@
+# Latency Sentinel Rulebook
+
+*Version: rulebook, 30 November 2026, on Latency Sentinel 0.0.0.*
+
+**What this is.** Each rule Latency Sentinel follows, in plain words, grouped by subject, one file per section. A rule says what holds today. Under it, a Proof line names the tests that check it. The rulebook is the contract the code is written to: code comments and docstrings give the reason in plain words, then cite the rule by its ID, written "(rule [CODE-07](Rulebook__11_CODE_Code_and_Tests.md#code-07-timing-tests-use-real-clocks))".
+
+**Status.** Proposed. The rules that set up the build and test environment are written and checked. The sections about what Latency Sentinel measures are written as each is decided, ahead of the code that follows them.
+
+## How the IDs Work
+
+- **A rule ID names a subject and never changes.** A change rewrites the rule's text, and the ID stays.
+- **A number is given once.** It is never reused or renumbered. A new rule takes the next free number in its section.
+- **A retired rule keeps its ID,** marked "Retired." with a pointer to what replaced it, so an old citation never leads nowhere.
+- **One home for each rule.** A rule lives where a reader would look for it first.
+- **The pattern** is two to five capitals, a hyphen and two digits, so a section holds at most 99 numbers, retired ones included.
+
+## Sections
+
+21 rules in all.
+
+| # | Code | Section | Rules | File |
+|---|---|---|---|---|
+| 01 | GEN | General | not yet written | |
+| 02 | LOOP | Main Loop | not yet written | |
+| 03 | AUTO | Automations and Scripts | not yet written | |
+| 04 | CMD | Commands | not yet written | |
+| 05 | CAUSE | Causes | not yet written | |
+| 06 | NOTE | Notifications | not yet written | |
+| 07 | REP | Repairs | not yet written | |
+| 08 | CFG | Settings | not yet written | |
+| 09 | STOR | Storage | not yet written | |
+| 10 | REL | Releases | 7 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
+| 11 | CODE | Code and Tests | 14 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |
