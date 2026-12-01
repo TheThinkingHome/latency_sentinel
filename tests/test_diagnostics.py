@@ -1,0 +1,57 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_diagnostics.py, Version: 0.0.1 (2026-12-01)
+
+"""The diagnostics download: the record, its own cost, and nothing that
+identifies a household (rules STOR-02, LOOP-08)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+from .test_harness_timing import block_the_loop
+
+
+async def _download(hass: HomeAssistant, entry) -> dict:
+    return await async_get_config_entry_diagnostics(hass, entry)
+
+
+async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loaded_entry) -> None:
+    await asyncio.sleep(0.12)
+    block_the_loop(0.3)
+    await asyncio.sleep(0.12)
+    data = await _download(hass, loaded_entry)
+    assert data["latency_sentinel_version"] == "0.0.1"
+    assert set(data["home_assistant"]) == {"version", "installation_type", "arch", "python_version"}
+    assert data["monitoring"]["on"] is True
+    assert data["monitoring"]["stall_floor_seconds"] == 0.1
+    assert data["today"]["stalls"] == 1
+    assert data["today_stalls"]["listed"] == 1
+    assert sum(data["since_monitoring_started"]["lateness"].values()) == data["since_monitoring_started"]["checks"]
+    assert data["own_cost"]["checks_measured"] > 0
+    json.dumps(data)
+
+
+async def test_times_are_in_utc(hass: HomeAssistant, loaded_entry) -> None:
+    await hass.config.async_update(time_zone="America/Guayaquil")
+    await asyncio.sleep(0.12)
+    block_the_loop(0.3)
+    await asyncio.sleep(0.12)
+    data = await _download(hass, loaded_entry)
+    assert data["monitoring"]["since_utc"].endswith("+00:00")
+    assert data["today_stalls"]["stalls"][0]["ended_utc"].endswith("+00:00")
+    assert "Guayaquil" not in json.dumps(data)
+
+
+async def test_it_names_no_place_or_person(hass: HomeAssistant, loaded_entry) -> None:
+    await hass.config.async_update(location_name="The Panorama", latitude=-4.0, longitude=-79.2)
+    text = json.dumps(await _download(hass, loaded_entry))
+    for private in ("Panorama", "-79.2", "latitude", "location", "hostname", "user", "config_dir"):
+        assert private not in text
