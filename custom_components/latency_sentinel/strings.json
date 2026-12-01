@@ -9,5 +9,20 @@
     "abort": {
       "single_instance_allowed": "Latency Sentinel is already set up."
     }
+  },
+  "entity": {
+    "switch": {
+      "monitoring": {
+        "name": "Monitoring"
+      }
+    },
+    "sensor": {
+      "worst_stall_today": {
+        "name": "Worst stall today"
+      },
+      "last_stall": {
+        "name": "Last stall"
+      }
+    }
   }
 }
