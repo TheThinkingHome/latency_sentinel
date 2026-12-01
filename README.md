@@ -27,7 +27,7 @@ Latency Sentinel watches quietly in the background and records each slow moment:
 | **Home Assistant stalled** | How long it stopped, and what it was running. |
 | **An automation ran late** | When it was triggered, when it started, and when each command went out. |
 | **A command was slow to go out** | How long Home Assistant took to send it. |
-| **The device was slow** | That the device looks like the cause, with its response time where Latency Sentinel has one. [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further. |
+| **The device, its mesh or the network was slow** | Which one looks like the cause, with its response time where Latency Sentinel has one. [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further. |
 
 When a light is late, you look up the time and see why. Over days, the record shows patterns: the same automation late five times this week, or slowdowns that line up with one integration's update.
 
