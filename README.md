@@ -44,12 +44,14 @@ Version 0.0.0 installs and sets up, and measures nothing yet. It's the foundatio
 
 ## Installation
 
-Latency Sentinel installs through HACS as a custom repository.
+Latency Sentinel installs from the Marketplace in Home Assistant, by its link.
 
-1. Open **HACS**, then the three dots in the top corner, then **Custom repositories**.
-2. Paste `https://github.com/TheThinkingHome/latency_sentinel`, choose **Integration** as the type, and click **Add**.
-3. Search HACS for **Latency Sentinel**, open it, click **Download**, then **Restart Home Assistant**.
-4. Go to **Settings > Devices and Services > Add Integration** and search for Latency Sentinel.
+1. Go to **Settings > Marketplace** and select **Add from link**.
+2. Under **GitHub link**, enter `TheThinkingHome/latency_sentinel` and select **Add**. If you're asked for the type, choose **Integration**.
+3. Open Latency Sentinel's page, select **Install**, check the version, and select **Install** again.
+4. Go to **Settings > Devices and Services > Add Integration** and search for Latency Sentinel. If Home Assistant asks for a restart first, use the repair under **Settings > System > Repairs**.
+
+On Home Assistant 2026.10, add the same link under **Custom repositories** in HACS instead.
 
 *(Requires Home Assistant 2026.10 or newer)*
 
