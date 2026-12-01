@@ -55,11 +55,11 @@ This section covers how a release is proven and shipped: the Home Assistant rele
 
 *Proof:* procedure, not code.
 
-### REL-08 Ready for HACS
+### REL-08 Ready for the Marketplace
 
-**The repository carries what HACS checks before it will list an integration, and tests check what lives in the repository.**
+**The repository carries what the Marketplace checks before it will list an integration, and tests check what lives in the repository.** From Home Assistant 2026.11 the Marketplace, built into Home Assistant, replaces HACS. It reads the same `hacs.json`, and HACS's own check in `validate.yml` still applies.
 - **In the repository:** `hacs.json` with the name, the minimum Home Assistant and a hidden default branch; the brand icons in `custom_components/latency_sentinel/brand/` (`icon.png` 256 px and `icon@2x.png` 512 px); the README, which states the same minimum; the licence; a manifest that Hassfest accepts.
 - **On GitHub, set by James:** the description, the topics, issues switched on, private vulnerability reporting switched on, and a full GitHub release, not only a tag, made after the workflows pass.
-- **The default store** takes a pull request to `hacs/default`, made only once Latency Sentinel measures something.
+- **The Marketplace catalog** takes Latency Sentinel only once it measures something. Until then it is added by its link.
 
 *Proof:* [`test_repository.py`](../tests/test_repository.py); `validate.yml` runs Hassfest and HACS's own check.
