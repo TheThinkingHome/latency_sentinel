@@ -1,5 +1,8 @@
 # Latency Sentinel
 
+> [!CAUTION]
+> **Do not install Latency Sentinel yet.** It is in its first phase of development and measures nothing. This page will say when it is ready to use.
+
 ![Version](https://img.shields.io/github/v/release/TheThinkingHome/latency_sentinel?include_prereleases&label=Version&color=41BDF5)
 ![License](https://img.shields.io/github/license/TheThinkingHome/latency_sentinel?label=License&color=41BDF5)
 ![Tests](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/test.yml?branch=main&label=Tests)
