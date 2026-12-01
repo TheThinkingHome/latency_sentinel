@@ -1,0 +1,27 @@
+# Latency Sentinel Rulebook: Settings (CFG)
+
+*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+
+This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
+
+### CFG-01 The Device and Its Entities
+
+**Latency Sentinel appears as one service device, "Latency Sentinel", made by The Thinking Home, and each entity is named under it.** Home Assistant joins the device's name and the entity's: "Latency Sentinel Monitoring", "Latency Sentinel Worst stall today", "Latency Sentinel Last stall". Entity names use Home Assistant's sentence case.
+
+*Proof:* [`test_switch.py`](../tests/test_switch.py), [`test_sensor.py`](../tests/test_sensor.py).
+
+### CFG-02 The Monitoring Switch
+
+**The Monitoring switch turns all of Latency Sentinel's watching on and off.** It is on at first install, and its state survives a restart.
+- **A person must be an administrator to switch it.** A switch can be flipped from a wall tablet or a family member's phone. A call from a person who is not an administrator is refused. An automation that runs on its own carries no person and is allowed.
+
+*Proof:* [`test_switch.py`](../tests/test_switch.py).
+
+### CFG-03 The Sensors
+
+**Two sensors show today's stalls: "Worst stall today", in seconds, and "Last stall", the time the last stall ended.** Start-up stalls are left out (rule [LOOP-04](Rulebook__02_LOOP_Main_Loop.md#loop-04-start-up-stalls-are-kept-apart)).
+- **They update only when a stall is recorded and at midnight,** never on each check, so they add nothing to Home Assistant's history on a quiet day.
+- **While monitoring is off,** both are unavailable, since nothing is being measured.
+- **Before the first stall of the day,** Worst stall today reads 0 and Last stall has no value.
+
+*Proof:* [`test_sensor.py`](../tests/test_sensor.py).

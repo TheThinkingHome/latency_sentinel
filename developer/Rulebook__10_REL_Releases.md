@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Releases (REL)
 
-*Version: rulebook, 30 November 2026, on Latency Sentinel 0.0.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how a release is proven and shipped: the Home Assistant releases the suite runs on, the gate, and how files reach the repository.
 
@@ -52,6 +52,7 @@ This section covers how a release is proven and shipped: the Home Assistant rele
 ### REL-07 Tagged Is Not Yet Stable
 
 **A release is stable only after it has run through a night and the next morning on James's house.** Tags are immutable, roll forward and match the manifest. Testers update only after that.
+- **Until the first working prototype,** each build is 0.0.1: its release and tag are deleted and made again for the next build. 0.0.0 stays as it was published. Release immutability and the tag ruleset are switched back on with the prototype.
 
 *Proof:* procedure, not code.
 
