@@ -247,3 +247,18 @@ async def test_a_hold_inside_a_longer_stall_is_recorded_once(hass: HomeAssistant
     assert stall.seen_by == "watchdog"
     print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
     assert abs(stall.seconds - planted) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+
+async def test_a_hold_at_the_end_of_a_longer_stall_is_recorded_once(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    started = time.perf_counter()
+    slow_one.hold_the_loop(0.4)
+    slow_one.hold_all_of_python(0.5)
+    planted = time.perf_counter() - started
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "watchdog"
+    print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - planted) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_loop_watch.py, Version: 0.0.1 (2026-12-01)
+# File: tests/test_loop_watch.py, Version: 0.0.3 (2026-12-03)
 
 """The once-a-second check: it sees a stall at its length, keeps its
 schedule, keeps start-up stalls apart, starts today again at midnight,
@@ -17,6 +17,7 @@ from datetime import timedelta
 from homeassistant.core import CoreState, HomeAssistant
 
 from custom_components.latency_sentinel.cause import UNKNOWN
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS
 from custom_components.latency_sentinel.const import STALLS_KEPT_PER_DAY
 from custom_components.latency_sentinel.loop_watch import LoopWatch
 
@@ -51,9 +52,10 @@ async def test_a_planted_stall_is_recorded_at_its_length(hass: HomeAssistant, lo
     await asyncio.sleep(0.12)
     assert watch.today.stalls == 1
     (stall,) = watch.today_stalls
-    # The check fell due at most one interval into the stall, so the
-    # lateness is the stall less up to one interval (rule LOOP-02).
-    low = 0.4 - QUICK_INTERVAL_SECONDS
+    # The watchdog records it, within one look of its length
+    # (rule LOOP-09); the check, had it recorded it, within one interval
+    # (rule LOOP-02).
+    low = 0.4 - max(QUICK_INTERVAL_SECONDS, LOOK_SECONDS)
     high = 0.4 + OVER_TOLERANCE_SECONDS
     print(f"planted 0.400 s, recorded {stall.seconds:.4f} s")
     assert low <= stall.seconds <= high
