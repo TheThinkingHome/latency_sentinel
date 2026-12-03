@@ -158,7 +158,12 @@ class Watchdog:
                         return
                 pending_hold = None
             gap = now - previous_look
-            if gap >= HELD_LOOK_SECONDS and self._on_held is not None:
+            # A hold inside a callback still running, or inside one
+            # already timed as a stall, is part of that stall and is
+            # timed when it ends; only a hold no stall will cover is
+            # recorded on its own (rule LOOP-10).
+            inside_a_stall = held is not None and (callback is held or sightings >= 2)
+            if gap >= HELD_LOOK_SECONDS and self._on_held is not None and not inside_a_stall:
                 cleared = _oldest_memory_cleared()
                 # The hold began after the last look and ended as this
                 # one woke; the middle of what it can have been is within
