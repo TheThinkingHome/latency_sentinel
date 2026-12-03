@@ -20,7 +20,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -43,6 +43,7 @@ async def async_setup_entry(
         [
             WorstStallTodaySensor(watch, entry.entry_id, "worst_stall_today", version),
             LastStallSensor(watch, entry.entry_id, "last_stall", version),
+            OwnProcessorTimeSensor(watch, entry.entry_id, "own_processor_time", version),
         ]
     )
 
@@ -98,3 +99,34 @@ class LastStallSensor(StallSensor):
         if stall is None:
             return None
         return {"cause": stall.cause.integration or "unknown"}
+
+
+class OwnProcessorTimeSensor(StallSensor):
+    """Latency Sentinel's own processor time, in seconds per hour, with
+    the per-minute figure and the delay each check adds to the event
+    loop beside it (rule CFG-04). No value until the first update."""
+
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 2
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> float | None:
+        """Processor seconds per hour, over the last update interval."""
+        per_hour = self.watch.processor_seconds_per_hour
+        return round(per_hour, 3) if per_hour is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, float] | None:
+        """The per-minute figure and the check's delay to the loop."""
+        per_hour = self.watch.processor_seconds_per_hour
+        if per_hour is None:
+            return None
+        mean, longest = self.watch.check_delay_microseconds()
+        return {
+            "seconds_per_minute": round(per_hour / 60, 4),
+            "delay_per_check_microseconds": mean,
+            "longest_delay_microseconds": longest,
+        }

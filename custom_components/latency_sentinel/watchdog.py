@@ -103,7 +103,10 @@ class Watchdog:
             return
         self._loop_thread_id = threading.get_ident()
         self._stopping = [False]
-        self._thread = threading.Thread(target=self._run, args=(self._stopping,), name=THREAD_NAME, daemon=True)
+        # A new thread's own clock starts at zero; the total carries on.
+        self._thread = threading.Thread(
+            target=self._run, args=(self._stopping, self.thread_cpu_seconds), name=THREAD_NAME, daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> None:
@@ -116,7 +119,7 @@ class Watchdog:
         self._stopping[0] = True
         self._thread = None
 
-    def _run(self, stopping: list[bool]) -> None:
+    def _run(self, stopping: list[bool], cpu_before: float) -> None:
         """Look each tenth of a second; report each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
@@ -153,7 +156,7 @@ class Watchdog:
             del loop_frame, callback
             previous_look = now
             self.looks += 1
-            self.thread_cpu_seconds = time.thread_time()
+            self.thread_cpu_seconds = cpu_before + time.thread_time()
         LOGGER.debug("Watchdog thread ended")
 
     def _report(self, seconds: float, snapshots: list[list[Frame]]) -> bool:

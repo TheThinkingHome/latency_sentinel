@@ -92,6 +92,9 @@ class LoopWatch:
         self._due = 0.0
         self._handle: asyncio.TimerHandle | None = None
         self._unsub_midnight: CALLBACK_TYPE | None = None
+        self._unsub_own_cost: CALLBACK_TYPE | None = None
+        self._own_cost_mark: tuple[float, float] | None = None
+        self.processor_seconds_per_hour: float | None = None
         self.watchdog = Watchdog(hass.loop, self._stall_ended)
 
     @property
@@ -114,6 +117,12 @@ class LoopWatch:
             self.hass, self._midnight, hour=0, minute=0, second=0
         )
         self.watchdog.start()
+        self._own_cost_mark = (time.monotonic(), self.own_processor_seconds())
+        # On the hour, every hour: the average over the hour, so the
+        # sensor changes once an hour (rule LOOP-08).
+        self._unsub_own_cost = async_track_time_change(
+            self.hass, self._work_out_own_cost, minute=0, second=0
+        )
         LOGGER.debug("Monitoring started, one check each %s s", self.interval)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
@@ -129,6 +138,11 @@ class LoopWatch:
         if self._unsub_midnight is not None:
             self._unsub_midnight()
             self._unsub_midnight = None
+        if self._unsub_own_cost is not None:
+            self._unsub_own_cost()
+            self._unsub_own_cost = None
+        self._own_cost_mark = None
+        self.processor_seconds_per_hour = None
         self.monitoring_since = None
         LOGGER.debug("Monitoring stopped")
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
@@ -208,6 +222,29 @@ class LoopWatch:
         self.today_stalls = []
         self.last_stall = None
 
+    def own_processor_seconds(self) -> float:
+        """All the processor time Latency Sentinel has used since it was
+        loaded: its checks on the event loop and its watchdog's thread."""
+        return self.cost_total_seconds + self.watchdog.thread_cpu_seconds
+
+    @callback
+    def _work_out_own_cost(self, now: datetime | None = None) -> None:
+        """Turn the processor time used since the last hour into seconds
+        per hour: the average over the hour, or over the part of it
+        monitoring was on (rule LOOP-08)."""
+        wall, used = time.monotonic(), self.own_processor_seconds()
+        if self._own_cost_mark is not None:
+            elapsed = wall - self._own_cost_mark[0]
+            if elapsed > 0:
+                self.processor_seconds_per_hour = (used - self._own_cost_mark[1]) / elapsed * 3600
+        self._own_cost_mark = (wall, used)
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    def check_delay_microseconds(self) -> tuple[float, float]:
+        """The mean and the longest time one check held the event loop."""
+        mean = self.cost_total_seconds / self.cost_checks if self.cost_checks else 0.0
+        return round(mean * 1e6, 1), round(self.cost_longest_seconds * 1e6, 1)
+
     def cost(self) -> dict[str, Any]:
         """Return Latency Sentinel's own cost since it was loaded
         (rule LOOP-08)."""
@@ -225,4 +262,10 @@ class LoopWatch:
                 "look_seconds": LOOK_SECONDS,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
             },
+            "processor_seconds_per_hour": (
+                round(self.processor_seconds_per_hour, 3) if self.processor_seconds_per_hour is not None else None
+            ),
+            "processor_seconds_per_minute": (
+                round(self.processor_seconds_per_hour / 60, 4) if self.processor_seconds_per_hour is not None else None
+            ),
         }

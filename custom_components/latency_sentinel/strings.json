@@ -22,6 +22,9 @@
       },
       "last_stall": {
         "name": "Last stall"
+      },
+      "own_processor_time": {
+        "name": "Own processor time per hour"
       }
     }
   }
