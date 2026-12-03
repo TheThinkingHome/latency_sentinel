@@ -35,12 +35,12 @@ Latency Sentinel is built to add no noticeable load to Home Assistant. Its own c
 
 ## Where It Stands
 
-Version 0.0.1 measures how late Home Assistant runs, once a second, and shows the day's worst stall and when the last one ended. It sends no notifications and keeps nothing after a restart.
+Version 0.0.1 records each time Home Assistant stalls, how long it lasted, and the integration that was running. It shows the day's worst stall and when the last one ended. It sends no notifications and keeps nothing after a restart.
 
 | Area | Status |
 |---|---|
 | **Home Assistant stalls** | Measured, in development |
-| **What Home Assistant was running** | Planned |
+| **What Home Assistant was running** | Named, in development |
 | **Automations and scripts** | Planned |
 | **Commands** | Planned |
 | **History and counts** | Planned |
