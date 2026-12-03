@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.2 (2026-12-03)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-03)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -29,7 +29,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
-from .cause import UNKNOWN, Cause, Frame, name_cause
+from .cause import MEMORY_CLEARED, UNKNOWN, Cause, Frame, name_cause
 from .const import (
     DEFAULT_STORAGE_WRITE_MINUTES,
     CHECK_INTERVAL_SECONDS,
@@ -40,6 +40,7 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
+from .automations import AutomationWatch
 from .database import Batch, DayRecord, StallDatabase, StoredStall
 from .watchdog import LOOK_SECONDS, Watchdog
 
@@ -133,7 +134,8 @@ class LoopWatch:
         self._today_processor_base = 0.0
         self._today_processor_mark = 0.0
         self.processor_seconds_per_hour: float | None = None
-        self.watchdog = Watchdog(hass.loop, self._stall_ended)
+        self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held)
+        self.automations = AutomationWatch(hass, lambda: self.today_stalls)
 
     @property
     def monitoring(self) -> bool:
@@ -155,6 +157,7 @@ class LoopWatch:
             self.hass, self._midnight, hour=0, minute=0, second=0
         )
         self.watchdog.start()
+        self.automations.start()
         self._own_cost_mark = (time.monotonic(), self.own_processor_seconds())
         # On the hour, every hour: the average over the hour, so the
         # sensor changes once an hour (rule LOOP-08).
@@ -174,6 +177,7 @@ class LoopWatch:
         watchdog to stop: nothing is left scheduled, listening or
         running (rule LOOP-06)."""
         self.watchdog.stop()
+        self.automations.stop()
         for handle in self._settling:
             handle.cancel()
         self._settling = set()
@@ -263,6 +267,18 @@ class LoopWatch:
         self.record_stall(seconds, name_cause(snapshots))
 
     @callback
+    def _python_held(self, seconds: float, snapshot: list[Frame], memory_cleared: bool) -> None:
+        """Take a stall that held the whole of Python, from the watchdog's
+        late look (rule LOOP-10). Python clearing out its oldest memory
+        meanwhile is named as the cause (rule CAUSE-07); otherwise the
+        snapshot taken on waking names it (rule CAUSE-06)."""
+        if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
+            return
+        self._last_watchdog_stall_at = self.hass.loop.time()
+        cause = MEMORY_CLEARED if memory_cleared else name_cause([snapshot])
+        self.record_stall(seconds, cause, seen_by="held")
+
+    @callback
     def record_stall(self, seconds: float, cause: Cause, seen_by: str = "watchdog") -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
@@ -301,15 +317,19 @@ class LoopWatch:
         self.today = Tally()
         self.today_stalls = []
         self.last_stall = None
+        self.automations.new_day()
         self._today_processor_base = 0.0
         self._today_processor_mark = self.own_processor_seconds()
 
     def own_processor_seconds(self) -> float:
         """All the processor time Latency Sentinel has used since it was
-        loaded: its checks on the event loop, its watchdog's thread and
-        its database writes (rule LOOP-08)."""
+        loaded: its checks on the event loop, its watchdog's thread, its
+        reading of automation runs and its database writes
+        (rule LOOP-08)."""
         written = self.database.write_processor_seconds if self.database is not None else 0.0
-        return self.cost_total_seconds + self.watchdog.thread_cpu_seconds + written
+        return (
+            self.cost_total_seconds + self.watchdog.thread_cpu_seconds + self.automations.processor_seconds + written
+        )
 
     @callback
     def _work_out_own_cost(self, now: datetime | None = None) -> None:
@@ -346,6 +366,10 @@ class LoopWatch:
                 "looks": self.watchdog.looks,
                 "look_seconds": LOOK_SECONDS,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
+            },
+            "automation_runs": {
+                "runs_read": self.automations.runs_read,
+                "processor_milliseconds": round(self.automations.processor_seconds * 1e3, 3),
             },
             "database_writes": {
                 "writes": self.database.writes if self.database is not None else 0,
@@ -389,7 +413,7 @@ class LoopWatch:
     def _save_due(self, now: datetime | None = None) -> None:
         """Each Storage Write Interval: write if there are new stalls; a
         quiet house waits for the hour (rule STOR-05)."""
-        if self._unwritten_stalls or self._unwritten_days:
+        if self._unwritten_stalls or self._unwritten_days or self.automations.unwritten:
             self._write_soon()
 
     @callback
@@ -408,8 +432,10 @@ class LoopWatch:
         async with self._write_lock:
             stalls = list(self._unwritten_stalls)
             days = [*self._unwritten_days, self._day_record()]
-            written = await database.async_write(Batch([stall.stored() for stall in stalls], days))
+            runs = list(self.automations.unwritten)
+            written = await database.async_write(Batch([stall.stored() for stall in stalls], days, runs))
             if written:
                 del self._unwritten_stalls[: len(stalls)]
                 del self._unwritten_days[: len(days) - 1]
+                del self.automations.unwritten[: len(runs)]
 

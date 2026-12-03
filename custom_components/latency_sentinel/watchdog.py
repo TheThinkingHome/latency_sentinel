@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.1 (2026-12-01)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-03)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -15,6 +15,12 @@ bound its start and its end to within one look each (rule LOOP-09).
 While it lasts, the thread keeps snapshots of what the loop is running,
 so the stall can name its cause (rule CAUSE-01).
 
+Some code holds the whole of Python, not only the loop: one long call
+into compiled code, or Python clearing out memory. Then the watchdog
+cannot look either, and wakes late. A look that comes late is that kind
+of stall; the thread takes its snapshot the moment it wakes, while the
+code that held Python is most likely still running (rule LOOP-10).
+
 The thread asks nothing of the loop. Waking the loop ten times a second
 cost several times more than looking, and the loop is what Latency
 Sentinel must not load; the loop hears from the thread only when a
@@ -24,6 +30,7 @@ stall has ended.
 from __future__ import annotations
 
 import asyncio
+import gc
 import sys
 import threading
 import time
@@ -42,6 +49,10 @@ SNAPSHOT_EVERY_SECONDS = 1.0
 SNAPSHOTS_PER_STALL = 5
 
 THREAD_NAME = "latency_sentinel_watchdog"
+
+# A look this late means the whole of Python was held: the thread could
+# not run at all (rule LOOP-10).
+HELD_LOOK_SECONDS = 0.25
 
 # How asyncio names the frames that run one callback on the loop; a
 # test checks these against the Python each harness runs.
@@ -80,11 +91,16 @@ class Watchdog:
         self,
         loop: asyncio.AbstractEventLoop,
         on_stall: Callable[[float, list[list[Frame]]], None],
+        on_held: Callable[[float, list[Frame], bool], None] | None = None,
     ) -> None:
         """Hold the loop and what to call on it when a stall has ended:
-        the stall's length and the snapshots taken while it lasted."""
+        the stall's length and the snapshots taken while it lasted. And
+        what to call when the whole of Python was held: its length, the
+        snapshot taken on waking, and whether Python cleared out its
+        oldest memory meanwhile."""
         self._loop = loop
         self._on_stall = on_stall
+        self._on_held = on_held
         self._thread: threading.Thread | None = None
         self._stopping: list[bool] = [True]
         self._loop_thread_id = 0
@@ -127,11 +143,27 @@ class Watchdog:
         sightings = 0
         snapshots: list[list[Frame]] = []
         next_snapshot = 0.0
+        oldest_cleared = _oldest_memory_cleared()
+        pending_hold: tuple[float, list[Frame], bool, FrameType | None] | None = None
         while not stopping[0]:
             time.sleep(LOOK_SECONDS)
             now = time.monotonic()
             loop_frame = sys._current_frames().get(thread_id)
             callback = running_callback(loop_frame)
+            if pending_hold is not None:
+                # Reported a look later: if the same callback is still
+                # running, it is an ordinary stall and is reported as one.
+                if pending_hold[3] is None or callback is not pending_hold[3]:
+                    if not self._report_held(*pending_hold[:3]):
+                        return
+                pending_hold = None
+            gap = now - previous_look
+            if gap >= HELD_LOOK_SECONDS and self._on_held is not None:
+                cleared = _oldest_memory_cleared()
+                # The hold began after the last look and ended as this
+                # one woke; the middle of what it can have been is within
+                # one look (rule LOOP-10).
+                pending_hold = (gap - LOOK_SECONDS / 2, take_snapshot(thread_id), cleared > oldest_cleared, callback)
             if callback is not None and callback is held:
                 sightings += 1
                 last_seen = now
@@ -149,15 +181,31 @@ class Watchdog:
                         return
                 held = callback
                 before_first = previous_look
-                first_seen = now
+                # A callback first seen as a hold of all of Python ends
+                # was running before the hold began, so within a look of
+                # the last look (rule LOOP-10).
+                first_seen = previous_look + LOOK_SECONDS if gap >= HELD_LOOK_SECONDS else now
                 sightings = 1 if callback is not None else 0
                 snapshots = []
                 next_snapshot = 0.0
             del loop_frame, callback
+            # Read at each look, so a clearing counts only when it fell
+            # between the look before a hold and the look after it.
+            oldest_cleared = _oldest_memory_cleared()
             previous_look = now
             self.looks += 1
             self.thread_cpu_seconds = cpu_before + time.thread_time()
         LOGGER.debug("Watchdog thread ended")
+
+    def _report_held(self, seconds: float, snapshot: list[Frame], memory_cleared: bool) -> bool:
+        """Hand a hold of the whole of Python to the loop."""
+        if self._on_held is None:
+            return True
+        try:
+            self._loop.call_soon_threadsafe(self._on_held, seconds, snapshot, memory_cleared)
+        except RuntimeError:
+            return False
+        return True
 
     def _report(self, seconds: float, snapshots: list[list[Frame]]) -> bool:
         """Hand a stall to the loop; False once the loop has closed."""
@@ -166,3 +214,10 @@ class Watchdog:
         except RuntimeError:
             return False
         return True
+
+
+def _oldest_memory_cleared() -> int:
+    """How many times Python has cleared out its oldest memory
+    (rule CAUSE-07)."""
+    return int(gc.get_stats()[-1]["collections"])
+

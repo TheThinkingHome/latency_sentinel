@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.1 (2026-12-03)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.3 (2026-12-03)
 
 """What Home Assistant was running when it stalled.
 
@@ -57,6 +57,10 @@ class Cause:
 
 
 UNKNOWN = Cause(None, None, (), 0)
+
+# Python clearing out its oldest memory holds every thread, the loop's
+# included; no integration's code is running then (rule CAUSE-07).
+MEMORY_CLEARED = Cause("python", "gc", ("Python clearing out its oldest memory",), 0)
 
 
 def take_snapshot(thread_id: int) -> list[Frame]:
