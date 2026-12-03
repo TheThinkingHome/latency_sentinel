@@ -97,7 +97,7 @@ async def test_each_stall_is_written_once(hass: HomeAssistant, loaded_entry) -> 
 async def test_a_quiet_house_waits_for_the_hour(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     writes = watch.database.writes
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
     await hass.async_block_till_done()
     assert watch.database.writes == writes
 
@@ -105,7 +105,7 @@ async def test_a_quiet_house_waits_for_the_hour(hass: HomeAssistant, loaded_entr
 async def test_new_stalls_are_written_at_the_storage_write_interval(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     watch.record_stall(0.25, SLOW)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
     await hass.async_block_till_done()
     assert _rows(hass, "SELECT seconds FROM stalls") == [(0.25,)]
     assert watch.database.last_saved is not None
@@ -248,3 +248,14 @@ async def test_held_stalls_are_written_when_home_assistant_stops(hass: HomeAssis
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
     await hass.async_block_till_done()
     assert _rows(hass, "SELECT seconds FROM stalls") == [(0.2,)]
+
+
+async def test_the_last_save_time_survives_a_restart(hass: HomeAssistant, loaded_entry) -> None:
+    loaded_entry.runtime_data.record_stall(0.2, SLOW)
+    await loaded_entry.runtime_data.async_write()
+    saved = loaded_entry.runtime_data.database.last_saved
+    await _restart(hass, loaded_entry)
+    data = (await async_get_config_entry_diagnostics(hass, loaded_entry))["database"]
+    assert data["last_saved_utc"] is not None
+    assert data["last_saved_utc"] >= saved.isoformat()
+    assert data["writes_since_loaded"] == 0
