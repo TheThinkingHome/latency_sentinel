@@ -1,8 +1,8 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1 (second build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, what it records, and what it costs. The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
+This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
 ### LOOP-01 The Once-a-Second Check
 
@@ -11,20 +11,20 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).
 
-### LOOP-02 How Late It Ran Is the Measure
+### LOOP-02 How Late the Check Ran Is Counted
 
-**A check records how late it ran: the loop's own clock when it ran, minus when it was due.** When Home Assistant stalls across the moment a check is due, the check runs when the stall ends, so its lateness is the part of the stall after that moment.
-- **Lateness is a lower bound.** A stall that starts between two checks and ends before the next one is due is not seen, and the part of a stall before the due moment is not counted. With a check each second, a stall of a second or more is always seen.
+**Each check records how late it ran: the loop's own clock when it ran, minus when it was due, and counts it in a range of lateness:** under 1 ms, 1 to 10 ms, 10 to 50 ms, 50 to 100 ms, 100 to 250 ms, 250 to 500 ms, 0.5 to 1 s, 1 to 2 s, 2 to 5 s, and 5 s or more. These counts are the spread of how late Home Assistant runs.
+- **The check does not time a stall.** It sees only the part of a stall after the moment it fell due, and with one check a second that moment can land anywhere in the stall's first second, so a 1.4-second stall reads anywhere from 0.4 to 1.4 seconds. The heartbeat times stalls instead (rule [LOOP-09](#loop-09-the-heartbeat-times-each-stall)).
 - **Times use the loop's own monotonic clock,** never the wall clock, so a clock change is never read as a stall (rule [CODE-07](Rulebook__11_CODE_Code_and_Tests.md#code-07-timing-tests-use-real-clocks)).
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).
 
 ### LOOP-03 What Is Recorded as a Stall
 
-**A check that ran 0.1 seconds or more late is recorded as a stall: when it ended, and how long it lasted.** Every check, a stall or not, is counted in a range of lateness: under 1 ms, 1 to 10 ms, 10 to 50 ms, 50 to 100 ms, 100 to 250 ms, 250 to 500 ms, 0.5 to 1 s, 1 to 2 s, 2 to 5 s, and 5 s or more.
-- **The 0.1-second floor is provisional.** No house has a measured spread of lateness yet. The counts give that spread, and the floor is set from them before anything is notified.
+**A heartbeat that Home Assistant answered 0.1 seconds or more late is recorded as a stall: when it ended, how long it lasted, and what Home Assistant was running.**
+- **The 0.1-second floor is provisional.** The counts of lateness give the real spread, and the floor is set from them before anything is notified.
 
-*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
 
 ### LOOP-04 Start-Up Stalls Are Kept Apart
 
@@ -40,9 +40,9 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-06 Off Means Gone
 
-**When monitoring is switched off, the check is cancelled and the midnight listener removed: Latency Sentinel then has nothing scheduled and nothing listening.** Unloading Latency Sentinel does the same.
+**When monitoring is switched off, the check is cancelled, the midnight listener removed, and the watchdog's thread told to stop; it ends within one heartbeat. Latency Sentinel then has nothing scheduled, nothing listening and nothing running.** Unloading Latency Sentinel does the same. The thread is never waited for on the event loop, since waiting there would itself be a stall.
 
-*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_switch.py`](../tests/test_switch.py).
+*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_switch.py`](../tests/test_switch.py).
 
 ### LOOP-07 The Record Is Capped
 
@@ -52,6 +52,18 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-08 Its Own Cost Is Counted
 
-**Each check measures the time it spends itself, and Latency Sentinel keeps the count of checks, the total, and the longest.** The diagnostics download reports them, so its cost on a real house is read, never estimated (rule [REL-05](Rulebook__10_REL_Releases.md#rel-05-its-own-cost-measured)).
+**Latency Sentinel measures its own cost and the diagnostics download reports it, so its cost on a real house is read, never estimated** (rule [REL-05](Rulebook__10_REL_Releases.md#rel-05-its-own-cost-measured)).
+- **On the event loop:** the time each check and each heartbeat answer takes, with the count, the mean and the longest of each.
+- **In the watchdog's thread:** the processor time the thread has used.
+- **The span:** each figure counts from when Latency Sentinel was loaded, and says so, apart from the "since monitoring started" counts, which start again each time monitoring is switched on.
 
-*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
+*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
+
+### LOOP-09 The Heartbeat Times Each Stall
+
+**While monitoring is on, a watchdog thread asks Home Assistant's event loop for an answer each 0.1 seconds, and times how long the answer takes.** A loop that is free answers within a millisecond or two. A stalled loop answers when the stall ends, so the wait is the stall's length, short by at most one heartbeat.
+- **The thread asks again only after the last question is answered,** so questions never pile up on a stalled loop.
+- **The thread does nothing else while the loop answers,** apart from waiting.
+- **Limit:** code that holds Python's lock inside a C library keeps the thread waiting too; the stall and its length are still recorded when it ends.
+
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).

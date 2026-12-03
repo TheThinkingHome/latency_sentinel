@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1 (second build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -19,7 +19,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-03 The Sensors
 
-**Two sensors show today's stalls: "Worst stall today", in seconds, and "Last stall", the time the last stall ended.** Start-up stalls are left out (rule [LOOP-04](Rulebook__02_LOOP_Main_Loop.md#loop-04-start-up-stalls-are-kept-apart)).
+**Two sensors show today's stalls: "Worst stall today", in seconds, and "Last stall", the time the last stall ended, with a "cause" attribute naming the integration that was running, or "unknown".** Start-up stalls are left out (rule [LOOP-04](Rulebook__02_LOOP_Main_Loop.md#loop-04-start-up-stalls-are-kept-apart)).
 - **They update only when a stall is recorded and at midnight,** never on each check, so they add nothing to Home Assistant's history on a quiet day.
 - **While monitoring is off,** both are unavailable, since nothing is being measured.
 - **Before the first stall of the day,** Worst stall today reads 0 and Last stall has no value.
