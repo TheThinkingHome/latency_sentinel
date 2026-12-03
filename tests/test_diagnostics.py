@@ -35,7 +35,9 @@ async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loade
     assert data["today"]["stalls"] == 1
     assert data["today_stalls"]["listed"] == 1
     assert sum(data["since_monitoring_started"]["lateness"].values()) == data["since_monitoring_started"]["checks"]
-    assert data["own_cost"]["checks_measured"] > 0
+    assert data["own_cost"]["check_on_event_loop"]["checks"] > 0
+    assert data["monitoring"]["watchdog_running"] is True
+    assert data["today_stalls"]["stalls"][0]["cause"]["integration"] == "unknown"
     json.dumps(data)
 
 

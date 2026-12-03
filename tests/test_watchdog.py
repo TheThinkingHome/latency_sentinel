@@ -1,0 +1,166 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_watchdog.py, Version: 0.0.1 (2026-12-01)
+
+"""The watchdog: it sees each stall, times it to within a look, names
+what was running, asks nothing of the loop, and ends when told (rules
+LOOP-03, LOOP-06, LOOP-09, CAUSE-01, CAUSE-02, CAUSE-05)."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import pathlib
+import sys
+import threading
+
+import pytest
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.latency_sentinel.const import DOMAIN, NAME
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, running_callback
+
+from .conftest import watchdog_threads
+from .test_harness_timing import OVER_TOLERANCE_SECONDS, block_the_loop
+
+# A stall's length is the middle of what the looks allow: within one
+# look either way, and the machine's own measured error on top.
+WITHIN = LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+SLOW_ONE = pathlib.Path(__file__).parent / "fixtures" / "custom_components" / "slow_one" / "__init__.py"
+
+
+def _slow_one():
+    spec = importlib.util.spec_from_file_location("slow_one_stand_in", SLOW_ONE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_asyncio_still_runs_each_callback_where_the_watchdog_looks(hass: HomeAssistant) -> None:
+    """The watchdog depends on how this Python's asyncio runs a callback;
+    if that changes, this fails before a house does."""
+    loop = asyncio.get_running_loop()
+    found = loop.create_future()
+
+    def inside_a_callback() -> None:
+        found.set_result(running_callback(sys._current_frames()[threading.get_ident()]))
+
+    loop.call_soon(inside_a_callback)
+    frame = await found
+    assert frame is not None
+    assert frame.f_code.co_name == "_run"
+    assert frame.f_code.co_filename.replace("\\", "/").endswith("asyncio/events.py")
+
+
+@pytest.mark.parametrize("planted", [0.4, 1.0])
+async def test_a_planted_stall_is_timed_to_within_a_look(hass: HomeAssistant, loaded_entry, planted) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    block_the_loop(planted)
+    await asyncio.sleep(0.4)
+    assert watch.today.stalls == 1
+    (stall,) = watch.today_stalls
+    print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - planted) <= WITHIN
+
+
+async def test_at_the_real_once_a_second_check_a_stall_is_not_read_short(hass: HomeAssistant) -> None:
+    """With one check a second, the check alone read a 1.4 s stall as
+    anything from 0.4 to 1.4 s; the watchdog reads it whole."""
+    entry = MockConfigEntry(domain=DOMAIN, title=NAME)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    watch = entry.runtime_data
+    assert watch.interval == 1.0
+    await asyncio.sleep(0.75)
+    block_the_loop(1.4)
+    await asyncio.sleep(0.4)
+    (stall,) = watch.today_stalls
+    print(f"planted 1.400 s at the real interval, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - 1.4) <= WITHIN
+
+
+async def test_a_stall_under_the_floor_is_not_recorded(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    block_the_loop(0.05)
+    await asyncio.sleep(0.4)
+    assert watch.today_stalls == []
+
+
+async def test_a_stall_names_the_integration_that_held_the_loop(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    slow_one.hold_the_loop(0.5)
+    await asyncio.sleep(0.4)
+    (stall,) = watch.today_stalls
+    assert stall.cause.integration == "slow_one"
+    assert stall.cause.where[0].startswith("custom_components/slow_one/__init__.py:")
+    assert stall.cause.where[0].endswith("in hold_the_loop")
+    assert hass.states.get("sensor.latency_sentinel_last_stall").attributes["cause"] == "slow_one"
+
+
+async def test_a_long_stall_takes_a_snapshot_each_second(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    block_the_loop(2.5)
+    await asyncio.sleep(0.4)
+    (stall,) = watch.today_stalls
+    assert 2 <= stall.cause.snapshots <= 3
+
+
+async def test_a_stall_from_code_of_no_integration_is_unknown(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    block_the_loop(0.4)
+    await asyncio.sleep(0.4)
+    (stall,) = watch.today_stalls
+    assert stall.cause.integration is None
+    assert stall.cause.snapshots >= 1
+
+
+async def test_a_quiet_loop_is_looked_at_but_never_asked(hass: HomeAssistant, loaded_entry) -> None:
+    """The thread looks ten times a second and schedules nothing on the
+    loop while there is no stall."""
+    watch = loaded_entry.runtime_data
+    loop = asyncio.get_running_loop()
+    await asyncio.sleep(0.3)
+    looks = watch.watchdog.looks
+    ready_before = len(loop._ready)  # noqa: SLF001
+    await asyncio.sleep(1.0)
+    assert 7 <= watch.watchdog.looks - looks <= 12
+    assert watch.today_stalls == []
+    assert len(loop._ready) <= ready_before + 1  # noqa: SLF001
+
+
+async def test_off_ends_the_thread_without_waiting_on_the_loop(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.2)
+    assert watchdog_threads()
+    watch.stop()
+    assert not watch.watchdog.running
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    assert watchdog_threads() == []
+
+
+async def test_a_stall_reported_after_off_is_dropped(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.stop()
+    watch._stall_ended(0.5, [])
+    assert watch.today_stalls == []
+
+
+async def test_home_assistant_stopping_stops_the_watchdog(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.2)
+    hass.bus.async_fire("homeassistant_stop")
+    await hass.async_block_till_done()
+    assert not watch.monitoring
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    assert watchdog_threads() == []

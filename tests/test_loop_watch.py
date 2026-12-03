@@ -16,6 +16,7 @@ from datetime import timedelta
 
 from homeassistant.core import CoreState, HomeAssistant
 
+from custom_components.latency_sentinel.cause import UNKNOWN
 from custom_components.latency_sentinel.const import STALLS_KEPT_PER_DAY
 from custom_components.latency_sentinel.loop_watch import LoopWatch
 
@@ -138,7 +139,7 @@ async def test_unloading_leaves_nothing_scheduled(hass: HomeAssistant, loaded_en
 async def test_the_list_of_stalls_is_capped(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
     for _ in range(STALLS_KEPT_PER_DAY + 25):
-        watch._count(0.2)
+        watch.record_stall(0.2, UNKNOWN)
     assert len(watch.today_stalls) == STALLS_KEPT_PER_DAY
     assert watch.today.stalls == STALLS_KEPT_PER_DAY + 25
 
@@ -148,5 +149,9 @@ async def test_each_check_counts_its_own_cost(hass: HomeAssistant, loaded_entry)
     await asyncio.sleep(1.0)
     cost = watch.cost()
     print(f"own cost: {cost}")
-    assert cost["checks_measured"] >= 15
-    assert 0 < cost["mean_microseconds_per_check"] <= cost["longest_microseconds"]
+    check = cost["check_on_event_loop"]
+    assert cost["counted_since"] == "Latency Sentinel was loaded"
+    assert check["checks"] >= 15
+    assert 0 < check["mean_microseconds"] <= check["longest_microseconds"]
+    assert cost["watchdog_thread"]["looks"] >= 8
+    assert cost["watchdog_thread"]["processor_milliseconds"] > 0

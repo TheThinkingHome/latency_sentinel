@@ -14,8 +14,11 @@ import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+import threading
+
 from custom_components.latency_sentinel import loop_watch
 from custom_components.latency_sentinel.const import DOMAIN, NAME
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, THREAD_NAME
 
 # Checks twenty times a second in tests, so a test about the schedule
 # runs in a fraction of a second; the code under test is the same.
@@ -101,3 +104,28 @@ async def loaded_entry(hass: HomeAssistant, quick_checks) -> MockConfigEntry:
     yield entry
     if entry.state.recoverable:
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+def watchdog_threads() -> list[threading.Thread]:
+    """The watchdog threads alive in this process."""
+    return [thread for thread in threading.enumerate() if thread.name == THREAD_NAME]
+
+
+@pytest.fixture(autouse=True)
+async def no_watchdog_left_behind(request):
+    """Unload Latency Sentinel and let its watchdog end before the
+    harness checks that no test left a thread running.
+
+    The watchdog ends at its next look after being told to stop
+    (rule LOOP-06); Home Assistant never waits for it, but a test must,
+    or the harness would see it still alive.
+    """
+    yield
+    if "hass" not in request.fixturenames:
+        return
+    hass = request.getfixturevalue("hass")
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state.recoverable:
+            await hass.config_entries.async_unload(entry.entry_id)
+    for thread in watchdog_threads():
+        thread.join(LOOK_SECONDS * 5)
