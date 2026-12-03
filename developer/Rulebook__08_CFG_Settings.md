@@ -38,7 +38,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-05 The Settings Screen
 
-**Latency Sentinel's settings screen, under Configure on its entry, holds one setting: Storage Write Interval, in minutes, from 1 to 60, 15 by default.** It keeps Device Sentinel's name, option key and range, so anyone who has set up Device Sentinel knows it. A change takes effect at once.
+**Latency Sentinel's settings screen, under Configure on its entry, holds one setting: Storage Write Interval, in minutes, from 1 to 20, 5 by default.** It keeps Device Sentinel's name and option key, so anyone who has set up Device Sentinel knows it. The range is shorter than Device Sentinel's because a write here is small (James, 3 December 2026). A change takes effect at once.
 - **The screen says what the setting does** when it is set, and nothing more.
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py).

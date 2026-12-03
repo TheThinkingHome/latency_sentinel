@@ -44,7 +44,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 **What Latency Sentinel measures is held in memory and written to the file in one batch: each Storage Write Interval when there are new stalls, at the top of each hour, at midnight, and when Home Assistant stops cleanly.** A quiet house writes once an hour.
 - **Never on the event loop.** Opening, reading and writing the file run in Home Assistant's worker threads, so the file can never stall Home Assistant (rule [CODE-12](Rulebook__11_CODE_Code_and_Tests.md#code-12-nothing-blocking-on-the-event-loop)).
 - **Each write is one transaction.** A power cut loses only what came after the last write, never the file.
-- **The Storage Write Interval** keeps Device Sentinel's name, key and range: `storage_write_minutes`, 1 to 60 minutes, 15 by default (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
+- **The Storage Write Interval** keeps Device Sentinel's name and key, `storage_write_minutes`, with a shorter range: 1 to 20 minutes, 5 by default (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
 - **Its own cost counts:** the processor time the writes take is added to Latency Sentinel's own cost (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
@@ -87,6 +87,6 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-12 "Last Saved At"
 
-**The diagnostics say when the file was last written.** After a power cut, what is in the file is what was saved by then, and nothing says Latency Sentinel stopped then (Device Sentinel's finding S10).
+**The diagnostics say when the file was last written.** The time is kept in the file itself, written with each save, so it is still there after a restart or a power cut. After a power cut, what is in the file is what was saved by then, and nothing says Latency Sentinel stopped then (Device Sentinel's finding S10).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
