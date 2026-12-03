@@ -47,13 +47,13 @@ A tool that watches for slowness must not cause any. Latency Sentinel measures i
 
 ## Where It Stands
 
-Version 0.0.2 records each time Home Assistant stalls, how long it lasted, and the integration that was running. It shows the day's worst stall, when the last one ended, and what Latency Sentinel itself costs. It keeps each stall for 14 days and each day's totals for a year, so the day's record carries on after a restart. It sends no notifications.
+Version 0.0.3 records each time Home Assistant stalls, how long it lasted, and the integration that was running, including stalls that hold up the whole of Python. It times each automation run in stages and counts the runs that were late against that automation's own normal. It keeps each stall and each run for 14 days and each day's totals for a year, so the day's record carries on after a restart. It sends no notifications.
 
 | Area | Status |
 |---|---|
 | **Home Assistant stalls** | Measured, in development |
 | **What Home Assistant was running** | Named, in development |
-| **Automations and scripts** | Planned |
+| **Automations and scripts** | Automations timed, in development; scripts planned |
 | **Commands** | Planned |
 | **History and counts** | Kept, in development |
 | **Notifications** | Planned |
