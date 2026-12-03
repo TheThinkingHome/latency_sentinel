@@ -25,6 +25,9 @@
       },
       "own_processor_time": {
         "name": "Own processor time per hour"
+      },
+      "late_automations_today": {
+        "name": "Late automations today"
       }
     }
   },
