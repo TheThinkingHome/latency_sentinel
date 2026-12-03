@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/conftest.py, Version: 0.0.2 (2026-12-03)
+# File: tests/conftest.py, Version: 0.0.3 (2026-12-03)
 
 """Shared test fixtures: a failure on any deprecation Home Assistant
 reports, and Latency Sentinel loaded with quick checks

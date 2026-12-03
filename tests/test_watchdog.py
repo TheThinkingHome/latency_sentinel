@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.1 (2026-12-03)
+# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-03)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -16,6 +16,7 @@ import importlib.util
 import pathlib
 import sys
 import threading
+import time
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -202,3 +203,47 @@ async def test_off_cancels_a_late_check_waiting_to_be_settled(hass: HomeAssistan
     assert watch._settling == set()
     await asyncio.sleep(0.7)
     assert watch.today_stalls == []
+
+
+async def test_a_hold_of_all_of_python_is_recorded_and_named(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    held = slow_one.hold_all_of_python(0.4)
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "held"
+    assert stall.cause.integration == "slow_one"
+    assert stall.cause.where[0].endswith("in hold_all_of_python")
+    print(f"held {held:.3f} s, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - held) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+
+async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    from custom_components.latency_sentinel import watchdog
+
+    cleared = [0]
+    monkeypatch.setattr(watchdog, "_oldest_memory_cleared", lambda: cleared[0])
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    cleared[0] = 1
+    _slow_one().hold_all_of_python(0.4)
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "held"
+    assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
+
+
+async def test_a_hold_inside_a_longer_stall_is_recorded_once(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    started = time.perf_counter()
+    slow_one.hold_all_of_python(0.4)
+    slow_one.hold_the_loop(0.4)
+    planted = time.perf_counter() - started
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "watchdog"
+    print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - planted) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS

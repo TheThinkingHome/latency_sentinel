@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_diagnostics.py, Version: 0.0.2 (2026-12-03)
+# File: tests/test_diagnostics.py, Version: 0.0.3 (2026-12-03)
 
 """The diagnostics download: the record, its own cost, and nothing that
 identifies a household (rules STOR-02, LOOP-08)."""
@@ -28,7 +28,7 @@ async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loade
     block_the_loop(0.3)
     await asyncio.sleep(0.12)
     data = await _download(hass, loaded_entry)
-    assert data["latency_sentinel_version"] == "0.0.2"
+    assert data["latency_sentinel_version"] == "0.0.3"
     assert set(data["home_assistant"]) == {"version", "installation_type", "arch", "python_version"}
     assert data["monitoring"]["on"] is True
     assert data["monitoring"]["stall_floor_seconds"] == 0.1

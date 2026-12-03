@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.2 (2026-12-03)
+# File: tests/test_database.py, Version: 0.0.3 (2026-12-03)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -279,3 +279,27 @@ async def test_the_last_save_time_survives_a_restart(hass: HomeAssistant, loaded
     assert data["last_saved_utc"] is not None
     assert data["last_saved_utc"] >= saved.isoformat()
     assert data["writes_since_loaded"] == 0
+
+
+async def test_a_file_of_the_first_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    _file(hass).parent.mkdir(parents=True)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "INSERT INTO meta VALUES ('layout', '1');"
+            "CREATE TABLE stalls (id INTEGER PRIMARY KEY, local_date TEXT NOT NULL, ended_utc TEXT NOT NULL,"
+            " seconds REAL NOT NULL, during_start_up INTEGER NOT NULL, seen_by TEXT NOT NULL, integration TEXT,"
+            " library TEXT, where_lines TEXT NOT NULL, snapshots INTEGER NOT NULL);"
+        )
+        today = dt_util.now().date().isoformat()
+        connection.execute(
+            "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+            " where_lines, snapshots) VALUES (?, ?, 0.41, 0, 'watchdog', 'slow_one', NULL, '[]', 1)",
+            (today, dt_util.utcnow().isoformat()),
+        )
+    connection.close()
+    entry = await _set_up(hass)
+    assert not list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT COUNT(*) FROM automation_runs") == [(0,)]
+    assert [stall.seconds for stall in entry.runtime_data.today_stalls] == [0.41]
