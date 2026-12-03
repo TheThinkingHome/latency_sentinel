@@ -57,6 +57,13 @@ async def _set_up(hass: HomeAssistant) -> MockConfigEntry:
     return entry
 
 
+def _next_hour(minutes: int):
+    """A time past the top of the next hour, the case that once made the
+    quiet-house test depend on the time of day it ran."""
+    top = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return top + timedelta(minutes=minutes)
+
+
 async def _restart(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -94,18 +101,31 @@ async def test_each_stall_is_written_once(hass: HomeAssistant, loaded_entry) -> 
     ]
 
 
+def _only_the_interval_timer(watch) -> None:
+    """Stop the hourly and midnight timers, so a test that moves the
+    clock on sees the Storage Write Interval alone, whatever the time of
+    day it runs at."""
+    for name in ("_unsub_own_cost", "_unsub_midnight"):
+        unsub = getattr(watch, name)
+        if unsub is not None:
+            unsub()
+            setattr(watch, name, None)
+
+
 async def test_a_quiet_house_waits_for_the_hour(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
+    _only_the_interval_timer(watch)
     writes = watch.database.writes
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    async_fire_time_changed(hass, _next_hour(minutes=6))
     await hass.async_block_till_done()
     assert watch.database.writes == writes
 
 
 async def test_new_stalls_are_written_at_the_storage_write_interval(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
+    _only_the_interval_timer(watch)
     watch.record_stall(0.25, SLOW)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    async_fire_time_changed(hass, _next_hour(minutes=6))
     await hass.async_block_till_done()
     assert _rows(hass, "SELECT seconds FROM stalls") == [(0.25,)]
     assert watch.database.last_saved is not None
