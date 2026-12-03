@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.1 (2026-12-01)
+# File: tests/test_cause.py, Version: 0.0.1 (2026-12-03)
 
 """Naming what was running: by integration, the library too, where in
 short paths, names never values, unknown said as unknown (rules
@@ -43,6 +43,17 @@ def test_latency_sentinel_and_device_sentinel_are_named_like_any_other():
 def test_the_library_is_named_when_its_code_is_innermost():
     assert library_of([LIBRARY, HELPER, CORE]) == "jinja2"
     assert library_of([HELPER, LIBRARY]) is None
+
+
+def test_python_own_lines_are_passed_over_to_find_the_library():
+    frozen = ("<frozen abc>", 123, "__subclasscheck__")
+    decoder = ("/usr/local/lib/python3.14/json/decoder.py", 345, "decode")
+    geojson = ("/usr/local/lib/python3.14/site-packages/geojson/mapping.py", 23, "is_mapping")
+    feed = ("/usr/local/lib/python3.14/site-packages/aio_geojson_client/feed.py", 121, "_fetch")
+    usgs = ("/usr/src/homeassistant/homeassistant/components/usgs_earthquakes_feed/geo_location.py", 178, "async_update")
+    cause = name_cause([[frozen, decoder, geojson, feed, usgs]])
+    assert cause.library == "geojson"
+    assert cause.integration == "usgs_earthquakes_feed"
 
 
 def test_the_integration_seen_most_often_is_named():

@@ -2,11 +2,12 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.1 (2026-12-01)
+# File: tests/test_watchdog.py, Version: 0.0.1 (2026-12-03)
 
 """The watchdog: it sees each stall, times it to within a look, names
-what was running, asks nothing of the loop, and ends when told (rules
-LOOP-03, LOOP-06, LOOP-09, CAUSE-01, CAUSE-02, CAUSE-05)."""
+what was running, asks nothing of the loop, and ends when told; a late
+check it did not see is still recorded (rules LOOP-03, LOOP-06,
+LOOP-09, CAUSE-01, CAUSE-02, CAUSE-05)."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.latency_sentinel.const import DOMAIN, NAME
 from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, running_callback
 
-from .conftest import watchdog_threads
+from .conftest import QUICK_INTERVAL_SECONDS, watchdog_threads
 from .test_harness_timing import OVER_TOLERANCE_SECONDS, block_the_loop
 
 # A stall's length is the middle of what the looks allow: within one
@@ -164,3 +165,40 @@ async def test_home_assistant_stopping_stops_the_watchdog(hass: HomeAssistant, l
     assert not watch.monitoring
     await asyncio.sleep(LOOK_SECONDS * 3)
     assert watchdog_threads() == []
+
+
+async def test_a_stall_seen_by_both_is_recorded_once(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    block_the_loop(0.4)
+    await asyncio.sleep(0.9)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "watchdog"
+
+
+async def test_a_late_check_the_watchdog_missed_is_recorded(hass: HomeAssistant, loaded_entry) -> None:
+    """Held where the watchdog could not look: here, the watchdog is
+    stopped, as compiled code holding Python's lock would stop it."""
+    watch = loaded_entry.runtime_data
+    watch.watchdog.stop()
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    block_the_loop(0.4)
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "check"
+    assert stall.cause.integration is None
+    assert 0.4 - QUICK_INTERVAL_SECONDS <= stall.seconds <= 0.4 + OVER_TOLERANCE_SECONDS
+    assert watch.last_stall is stall
+
+
+async def test_off_cancels_a_late_check_waiting_to_be_settled(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.watchdog.stop()
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    block_the_loop(0.3)
+    await asyncio.sleep(0.1)
+    assert watch._settling
+    watch.stop()
+    assert watch._settling == set()
+    await asyncio.sleep(0.7)
+    assert watch.today_stalls == []
