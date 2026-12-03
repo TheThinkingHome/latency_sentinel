@@ -8,15 +8,16 @@
 
 Setting up creates the watch and its entities. The Monitoring switch,
 not setup, starts the watch, so a switch left off stays off across a
-restart (rule CFG-02). Unloading stops it, leaving nothing scheduled
-or listening (rule LOOP-06).
+restart (rule CFG-02). Unloading stops it, and so does Home Assistant
+stopping, leaving nothing scheduled, listening or running
+(rule LOOP-06).
 """
 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 
 from .loop_watch import LoopWatch
 
@@ -27,7 +28,16 @@ type LatencySentinelConfigEntry = ConfigEntry[LoopWatch]
 
 async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> bool:
     """Set up Latency Sentinel from its one config entry."""
-    entry.runtime_data = LoopWatch(hass)
+    watch = LoopWatch(hass)
+    entry.runtime_data = watch
+
+    @callback
+    def _stop_with_home_assistant(event: Event) -> None:
+        watch.stop()
+
+    # An ordinary listener, not a one-time one: unloading after Home
+    # Assistant stopped would otherwise remove a listener already gone.
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_with_home_assistant))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

@@ -4,14 +4,15 @@
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
 # File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.1 (2026-12-01)
 
-"""The once-a-second check of how late Home Assistant's event loop runs.
+"""How late Home Assistant's event loop runs, and each time it stalls.
 
-A check is due each second on a fixed schedule. When Home Assistant is
-busy across the moment a check is due, the check runs late, and how
-late it ran is the measure of the stall (rules LOOP-01, LOOP-02). The
-check does as little as it can: it reads two clocks, counts the
-lateness in its range, and only when the check was a stall does it
-record anything more (rule LOOP-03).
+Two measures run together while monitoring is on. A check is due each
+second on a fixed schedule, and how late it ran is counted in its range:
+that is the spread of how late Home Assistant runs (rules LOOP-01,
+LOOP-02). The watchdog, from a thread of its own, sees each stall, times
+it to within a tenth of a second and brings what Home Assistant was
+running (rules LOOP-03, LOOP-09, CAUSE-01). The check does as little as
+it can: two clocks and a count.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
+from .cause import UNKNOWN, Cause, Frame, name_cause
 from .const import (
     CHECK_INTERVAL_SECONDS,
     LATENESS_RANGE_EDGES,
@@ -37,15 +39,17 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
+from .watchdog import LOOK_SECONDS, Watchdog
 
 
 @dataclass(slots=True)
 class Stall:
-    """One stall: when the check ran, and how late it was."""
+    """One stall: when it ended, how long it lasted, and its cause."""
 
     ended: datetime
     seconds: float
     during_start_up: bool
+    cause: Cause = UNKNOWN
 
 
 @dataclass(slots=True)
@@ -88,6 +92,7 @@ class LoopWatch:
         self._due = 0.0
         self._handle: asyncio.TimerHandle | None = None
         self._unsub_midnight: CALLBACK_TYPE | None = None
+        self.watchdog = Watchdog(hass.loop, self._stall_ended)
 
     @property
     def monitoring(self) -> bool:
@@ -108,13 +113,16 @@ class LoopWatch:
         self._unsub_midnight = async_track_time_change(
             self.hass, self._midnight, hour=0, minute=0, second=0
         )
+        self.watchdog.start()
         LOGGER.debug("Monitoring started, one check each %s s", self.interval)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     @callback
     def stop(self) -> None:
-        """Cancel the check and the midnight listener: nothing is left
-        scheduled or listening (rule LOOP-06)."""
+        """Cancel the check and the midnight listener and tell the
+        watchdog to stop: nothing is left scheduled, listening or
+        running (rule LOOP-06)."""
+        self.watchdog.stop()
         if self._handle is not None:
             self._handle.cancel()
             self._handle = None
@@ -150,22 +158,33 @@ class LoopWatch:
 
     @callback
     def _count(self, lateness: float) -> None:
-        """Count a check in its range, and record it if it was a stall
-        (rules LOOP-03, LOOP-04, LOOP-07)."""
+        """Count a check in its range of lateness (rule LOOP-02)."""
         position = bisect.bisect_right(LATENESS_RANGE_EDGES, lateness)
         for tally in (self.since_start, self.today):
             tally.checks += 1
             tally.ranges[position] += 1
-        if lateness < STALL_FLOOR_SECONDS:
+
+    @callback
+    def _stall_ended(self, seconds: float, snapshots: list[list[Frame]]) -> None:
+        """Take a stall from the watchdog, at or past the floor
+        (rule LOOP-03). One that arrives after monitoring was switched
+        off is dropped."""
+        if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
+        self.record_stall(seconds, name_cause(snapshots))
+
+    @callback
+    def record_stall(self, seconds: float, cause: Cause) -> None:
+        """Record one stall, kept apart while starting, and listed up to
+        the day's limit (rules LOOP-04, LOOP-07)."""
         during_start_up = self.hass.state is not CoreState.running
-        stall = Stall(dt_util.utcnow(), lateness, during_start_up)
+        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause)
         for tally in (self.since_start, self.today):
             if during_start_up:
                 tally.start_up_stalls += 1
             else:
                 tally.stalls += 1
-                tally.worst_seconds = max(tally.worst_seconds, lateness)
+                tally.worst_seconds = max(tally.worst_seconds, seconds)
         if len(self.today_stalls) < STALLS_KEPT_PER_DAY:
             self.today_stalls.append(stall)
         if not during_start_up:
@@ -190,11 +209,20 @@ class LoopWatch:
         self.last_stall = None
 
     def cost(self) -> dict[str, Any]:
-        """Return Latency Sentinel's own cost per check (rule LOOP-08)."""
-        mean = self.cost_total_seconds / self.cost_checks if self.cost_checks else 0.0
+        """Return Latency Sentinel's own cost since it was loaded
+        (rule LOOP-08)."""
+        check_mean = self.cost_total_seconds / self.cost_checks if self.cost_checks else 0.0
         return {
-            "checks_measured": self.cost_checks,
-            "mean_microseconds_per_check": round(mean * 1e6, 2),
-            "longest_microseconds": round(self.cost_longest_seconds * 1e6, 2),
-            "total_milliseconds": round(self.cost_total_seconds * 1e3, 3),
+            "counted_since": "Latency Sentinel was loaded",
+            "check_on_event_loop": {
+                "checks": self.cost_checks,
+                "mean_microseconds": round(check_mean * 1e6, 2),
+                "longest_microseconds": round(self.cost_longest_seconds * 1e6, 2),
+                "total_milliseconds": round(self.cost_total_seconds * 1e3, 3),
+            },
+            "watchdog_thread": {
+                "looks": self.watchdog.looks,
+                "look_seconds": LOOK_SECONDS,
+                "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
+            },
         }

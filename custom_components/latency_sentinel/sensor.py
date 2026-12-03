@@ -81,7 +81,8 @@ class WorstStallTodaySensor(StallSensor):
 
 
 class LastStallSensor(StallSensor):
-    """When the last stall today ended; no value before the first."""
+    """When the last stall today ended; no value before the first. Its
+    cause attribute names the integration that was running."""
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
@@ -89,3 +90,11 @@ class LastStallSensor(StallSensor):
     def native_value(self) -> datetime | None:
         """The end of today's last stall, start-up stalls left out."""
         return self.watch.last_stall.ended if self.watch.last_stall else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        """The integration that was running, or unknown (rule CFG-03)."""
+        stall = self.watch.last_stall
+        if stall is None:
+            return None
+        return {"cause": stall.cause.integration or "unknown"}

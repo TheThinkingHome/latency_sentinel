@@ -1,0 +1,127 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.1 (2026-12-01)
+
+"""What Home Assistant was running when it stalled.
+
+A snapshot is the event loop thread's stack at one moment, innermost
+first, kept as file, line and function names only (rule CAUSE-04). The
+cause is the integration whose code is innermost in it, and the
+library when a library's code is innermost (rule CAUSE-02).
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+
+# The deepest a snapshot goes; a stack deeper than this is cut off at
+# its outer end, which holds only the event loop's own machinery.
+SNAPSHOT_DEPTH = 80
+
+# The innermost lines of a snapshot that are kept to say where.
+WHERE_LINES = 5
+
+INTEGRATION_PATH = re.compile(r"(?:^|[/\\])(?:custom_components|homeassistant[/\\]components)[/\\]([^/\\]+)[/\\]")
+LIBRARY_PATH = re.compile(r"[/\\](?:site|dist)-packages[/\\]([^/\\]+)")
+# The last package folder in a path, so Home Assistant installed at
+# /usr/src/homeassistant/homeassistant/ is named from the inner one.
+SHORT_PATH = re.compile(r"^.*?(?:^|[/\\])((?:custom_components|homeassistant|(?:site|dist)-packages)[/\\](?:(?!custom_components[/\\]|homeassistant[/\\]|(?:site|dist)-packages[/\\]).)*)$")
+
+type Frame = tuple[str, int, str]
+
+
+@dataclass(slots=True, frozen=True)
+class Cause:
+    """What was running: the integration, the library, and where."""
+
+    integration: str | None
+    library: str | None
+    where: tuple[str, ...]
+    snapshots: int
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the cause as plain data, unknown said as unknown
+        (rule CAUSE-05)."""
+        return {
+            "integration": self.integration or "unknown",
+            "library": self.library,
+            "where": list(self.where),
+            "snapshots": self.snapshots,
+        }
+
+
+UNKNOWN = Cause(None, None, (), 0)
+
+
+def take_snapshot(thread_id: int) -> list[Frame]:
+    """Read one thread's stack, innermost first, names only.
+
+    Run from the watchdog's own thread, while the event loop is stuck.
+    It reads the code objects' names and line numbers and nothing else:
+    no source lines, no values (rule CAUSE-04).
+    """
+    frame = sys._current_frames().get(thread_id)
+    frames: list[Frame] = []
+    while frame is not None and len(frames) < SNAPSHOT_DEPTH:
+        code = frame.f_code
+        frames.append((code.co_filename, frame.f_lineno or 0, code.co_name))
+        frame = frame.f_back
+    return frames
+
+
+def short_path(filename: str) -> str:
+    """Name a file from its package, never its full path."""
+    match = SHORT_PATH.search(filename)
+    return match.group(1).replace("\\", "/") if match else filename.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+# Home Assistant's own name for its core, used when the code that held
+# the loop is Home Assistant's but belongs to no integration.
+CORE = "homeassistant"
+
+
+def integration_of(frames: list[Frame]) -> str | None:
+    """The integration whose code is innermost in a snapshot, or
+    Home Assistant's core when only its own code is there (rules
+    CAUSE-02, CAUSE-03)."""
+    for filename, _line, _function in frames:
+        match = INTEGRATION_PATH.search(filename)
+        if match:
+            return match.group(1)
+    for filename, _line, _function in frames:
+        if short_path(filename).startswith(f"{CORE}/"):
+            return CORE
+    return None
+
+
+def library_of(frames: list[Frame]) -> str | None:
+    """The library whose code is innermost, when the very innermost
+    code is a library's."""
+    if not frames:
+        return None
+    match = LIBRARY_PATH.search(frames[0][0])
+    return match.group(1) if match else None
+
+
+def name_cause(snapshots: list[list[Frame]]) -> Cause:
+    """Name the cause of a stall from its snapshots.
+
+    The integration seen most often across the snapshots is named; where
+    and the library come from the first snapshot, taken closest to the
+    start of the stall (rule CAUSE-02). No snapshot, or none showing an
+    integration, is said as unknown (rule CAUSE-05).
+    """
+    snapshots = [snapshot for snapshot in snapshots if snapshot]
+    if not snapshots:
+        return UNKNOWN
+    seen = Counter(name for name in (integration_of(s) for s in snapshots) if name)
+    integration = seen.most_common(1)[0][0] if seen else None
+    first = snapshots[0]
+    where = tuple(f"{short_path(filename)}:{line} in {function}" for filename, line, function in first[:WHERE_LINES])
+    return Cause(integration, library_of(first), where, len(snapshots))

@@ -5,11 +5,13 @@
 # File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.1 (2026-12-01)
 
 """The diagnostics download: any question about a running Latency
-Sentinel, and nothing that identifies a household (rule STOR-02).
+Sentinel. Its own part carries nothing that identifies a household
+(rule STOR-02).
 
-Times are in UTC so the household's time zone stays out. The system
-details are four fields chosen one by one from Home Assistant's own
-system information, never the whole of it.
+Its own times are in UTC. The system details are four fields chosen one
+by one from Home Assistant's own system information, never the whole
+of it. Building it only copies numbers already held, so it never holds
+the event loop.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from homeassistant.loader import async_get_integration
 
 from . import LatencySentinelConfigEntry
 from .const import CHECK_INTERVAL_SECONDS, DOMAIN, STALL_FLOOR_SECONDS, STALLS_KEPT_PER_DAY
+from .watchdog import LOOK_SECONDS
 
 SYSTEM_FIELDS = ("version", "installation_type", "arch", "python_version")
 
@@ -40,6 +43,8 @@ async def async_get_config_entry_diagnostics(
             "on": watch.monitoring,
             "since_utc": watch.monitoring_since.isoformat() if watch.monitoring_since else None,
             "check_interval_seconds": CHECK_INTERVAL_SECONDS,
+            "watchdog_look_seconds": LOOK_SECONDS,
+            "watchdog_running": watch.watchdog.running,
             "stall_floor_seconds": STALL_FLOOR_SECONDS,
         },
         "since_monitoring_started": watch.since_start.as_dict(),
@@ -52,6 +57,7 @@ async def async_get_config_entry_diagnostics(
                     "ended_utc": stall.ended.isoformat(),
                     "seconds": round(stall.seconds, 4),
                     "during_start_up": stall.during_start_up,
+                    "cause": stall.cause.as_dict(),
                 }
                 for stall in watch.today_stalls
             ],
