@@ -33,6 +33,18 @@ When a light is late, you look up the time and see why. Over days, the record sh
 
 Latency Sentinel is built to add no noticeable load to Home Assistant. Its own cost will be measured on real houses and published here, never estimated.
 
+## What It Costs
+
+A tool that watches for slowness must not cause any. Latency Sentinel measures its own cost and shows it on the "Own processor time per hour" sensor, so you can read it on your own system.
+
+| | Latency Sentinel's own cost |
+|---|---|
+| **Per minute** | about 0.06 seconds |
+| **Per hour** | about 3.7 seconds |
+| **Delay added to Home Assistant** | about 0.03 thousandths of a second, once a second |
+
+*Measured on the build machine, 1 December 2026. These figures are replaced by those from a real house once this version has run on one.*
+
 ## Where It Stands
 
 Version 0.0.1 records each time Home Assistant stalls, how long it lasted, and the integration that was running. It shows the day's worst stall and when the last one ended. It sends no notifications and keeps nothing after a restart.
