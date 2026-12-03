@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1 (second build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 

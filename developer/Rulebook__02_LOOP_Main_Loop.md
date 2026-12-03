@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1 (second build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -21,7 +21,8 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-03 What Is Recorded as a Stall
 
-**A heartbeat that Home Assistant answered 0.1 seconds or more late is recorded as a stall: when it ended, how long it lasted, and what Home Assistant was running.**
+**A stall is recorded when the watchdog sees one callback hold the event loop for 0.1 seconds or more: when it ended, how long it lasted, and what Home Assistant was running.**
+- **A late check the watchdog did not see is a stall too.** A check 0.1 seconds or more late, with no watchdog stall reported within half a second either side of it, is recorded as a stall seen by the check: its length is the check's lateness, a lower bound, and its cause is unknown. It was held where the watchdog could not look, such as inside compiled code, or was two shorter stalls back to back. Each stall says which saw it.
 - **The 0.1-second floor is provisional.** The counts of lateness give the real spread, and the floor is set from them before anything is notified.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
@@ -40,7 +41,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-06 Off Means Gone
 
-**When monitoring is switched off, the check is cancelled, the midnight and hourly listeners removed, and the watchdog's thread told to stop; it ends within one heartbeat. Latency Sentinel then has nothing scheduled, nothing listening and nothing running.** Unloading Latency Sentinel does the same. The thread is never waited for on the event loop, since waiting there would itself be a stall.
+**When monitoring is switched off, the check and any late check waiting to be settled are cancelled, the midnight and hourly listeners removed, and the watchdog's thread told to stop; it ends within one heartbeat. Latency Sentinel then has nothing scheduled, nothing listening and nothing running.** Unloading Latency Sentinel does the same. The thread is never waited for on the event loop, since waiting there would itself be a stall.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_switch.py`](../tests/test_switch.py).
 

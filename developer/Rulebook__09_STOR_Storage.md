@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 1 December 2026, on Latency Sentinel 0.0.1 (second build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps and how it can be read. The database rules are written with the release that brings the database.
 
