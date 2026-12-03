@@ -76,7 +76,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 **Some code holds the whole of Python, not only the loop: one long call into compiled code, or Python clearing out memory. The watchdog cannot look while it lasts, so its next look comes late, and a look 0.25 seconds or more after the last is recorded as a stall of that kind.**
 - **Its length:** the hold began after the last look and ended as the late look woke; the middle of what it can have been is recorded, within one look of the truth.
-- **Seen once:** if the same callback is still running at the look after, the stall is timed as an ordinary one (rule [LOOP-09](#loop-09-the-watchdog-times-each-stall)) and not recorded twice. The once-a-second check does not record it again either (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
+- **Seen once:** a hold inside a callback the watchdog was already timing as a stall, or one still running at the late look or the look after, is part of that stall and is timed as an ordinary one (rule [LOOP-09](#loop-09-the-watchdog-times-each-stall)) and not recorded twice. The once-a-second check does not record it again either (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
 - **What saw it:** recorded as seen by "held".
 - **Its cost:** reading how often Python has cleared its oldest memory, at each look, about half a millionth of a second on the build machine.
 
