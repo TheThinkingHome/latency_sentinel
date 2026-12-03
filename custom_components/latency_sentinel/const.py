@@ -44,11 +44,12 @@ LATENESS_RANGE_NAMES: Final = (
 # (rule LOOP-07).
 STALLS_KEPT_PER_DAY: Final = 200
 
-# The Storage Write Interval: Device Sentinel's name, key and range
+# The Storage Write Interval: Device Sentinel's name and key, with a
+# shorter range than Device Sentinel's, since a write here is small
 # (rule CFG-05).
 CONF_STORAGE_WRITE_MINUTES: Final = "storage_write_minutes"
-DEFAULT_STORAGE_WRITE_MINUTES: Final = 15
-STORAGE_WRITE_MINUTES_RANGE: Final = (1, 60)
+DEFAULT_STORAGE_WRITE_MINUTES: Final = 5
+STORAGE_WRITE_MINUTES_RANGE: Final = (1, 20)
 
 # The signal the sensors listen on, sent only when a stall is recorded,
 # at midnight, and when monitoring starts or stops (rule CFG-03).

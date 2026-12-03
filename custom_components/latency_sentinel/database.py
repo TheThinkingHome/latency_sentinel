@@ -160,6 +160,8 @@ class StallDatabase:
                 connection.execute("INSERT INTO meta (key, value) VALUES ('layout', ?)", (str(LAYOUT_VERSION),))
             elif int(row[0]) > LAYOUT_VERSION:
                 raise LayoutTooNew(f"layout {row[0]} is newer than {LAYOUT_VERSION}")
+            saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
+            self.last_saved = datetime.fromisoformat(saved[0]) if saved else None
         except Exception:
             connection.close()
             raise
@@ -206,7 +208,7 @@ class StallDatabase:
         ]
         return day, stalls
 
-    def _write_sync(self, batch: Batch, today: date) -> float:
+    def _write_sync(self, batch: Batch, today: date, saved: datetime) -> float:
         """Write one batch in one transaction, trim old records, and
         return the processor time it took (rules STOR-05, STOR-06)."""
         started = time.thread_time()
@@ -248,6 +250,13 @@ class StallDatabase:
             connection.execute("DELETE FROM stalls WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
+            # The time of this write, kept in the file so it survives a
+            # restart or a power cut (rule STOR-12).
+            connection.execute(
+                "INSERT INTO meta (key, value) VALUES ('last_saved_utc', ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (saved.isoformat(),),
+            )
             connection.execute("COMMIT")
         except Exception:
             connection.execute("ROLLBACK")
@@ -290,10 +299,11 @@ class StallDatabase:
                 self.write_waiting = True
                 return False
             today = dt_util.now().date()
-            spent = await self.hass.async_add_executor_job(self._write_sync, batch, today)
+            saved = dt_util.utcnow()
+            spent = await self.hass.async_add_executor_job(self._write_sync, batch, today, saved)
             self.write_processor_seconds += spent
             self.writes += 1
-            self.last_saved = dt_util.utcnow()
+            self.last_saved = saved
             self.write_waiting = False
             return True
 

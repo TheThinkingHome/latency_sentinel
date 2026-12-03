@@ -31,6 +31,7 @@ from homeassistant.util import dt as dt_util
 
 from .cause import UNKNOWN, Cause, Frame, name_cause
 from .const import (
+    DEFAULT_STORAGE_WRITE_MINUTES,
     CHECK_INTERVAL_SECONDS,
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
@@ -124,7 +125,7 @@ class LoopWatch:
         self._last_watchdog_stall_at: float | None = None
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
-        self.save_minutes = 15
+        self.save_minutes = DEFAULT_STORAGE_WRITE_MINUTES
         self._unsub_save: CALLBACK_TYPE | None = None
         self._unwritten_stalls: list[Stall] = []
         self._unwritten_days: list[DayRecord] = []
