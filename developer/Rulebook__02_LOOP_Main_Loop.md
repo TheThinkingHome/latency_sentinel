@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -56,8 +56,9 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 **Latency Sentinel measures its own cost and the diagnostics download reports it, so its cost on a real house is read, never estimated** (rule [REL-05](Rulebook__10_REL_Releases.md#rel-05-its-own-cost-measured-and-published)).
 - **On the event loop:** the time each check and each heartbeat answer takes, with the count, the mean and the longest of each.
 - **In the watchdog's thread:** the processor time the thread has used.
+- **Writing the database:** the processor time each write takes in Home Assistant's worker thread.
 - **The span:** each figure counts from when Latency Sentinel was loaded, and says so, apart from the "since monitoring started" counts, which start again each time monitoring is switched on.
-- **Per hour and per minute:** on the hour, every hour, the processor time used over that hour, by the checks and the watchdog's thread together, is given as seconds per hour and per minute. The first figure after monitoring starts covers the part of the hour it was on. Once an hour adds nothing to Home Assistant's history worth weighing.
+- **Per hour and per minute:** on the hour, every hour, the processor time used over that hour, by the checks and the watchdog's thread together, is given as seconds per hour and per minute, the database's writes included. The first figure after monitoring starts covers the part of the hour it was on. Once an hour adds nothing to Home Assistant's history worth weighing.
 - **What it leaves out:** the time the operating system spends waking the thread outside it. On the build machine the whole process's processor time was about a tenth more than the two figures together.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).

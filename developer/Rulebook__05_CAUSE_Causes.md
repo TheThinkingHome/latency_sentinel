@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 

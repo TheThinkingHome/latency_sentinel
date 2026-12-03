@@ -1,14 +1,14 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers what Latency Sentinel keeps and how it can be read. The database rules are written with the release that brings the database.
+This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
 ### STOR-01 Nothing Is Written to Disk Yet
 
-**Latency Sentinel holds its record in memory only.** A restart starts it again, apart from the Monitoring switch's state, which Home Assistant keeps.
+Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#stor-03-the-file) to [STOR-12](#stor-12-last-saved-at).
 
-*Proof:* procedure, not code.
+*Proof:* retired.
 
 ### STOR-02 The Diagnostics Download
 
@@ -17,5 +17,76 @@ This section covers what Latency Sentinel keeps and how it can be read. The data
 - **Home Assistant wraps every diagnostics download with its own details,** including the household's time zone, the host and the custom integrations installed. Latency Sentinel cannot leave them out, so the download is sent to James directly, never attached to a public issue.
 - **What Home Assistant was running is given as file, line and function names,** never the values the code was working on (rule [CAUSE-04](Rulebook__05_CAUSE_Causes.md#cause-04-names-never-values)).
 - **The download does not hold the event loop:** building it only copies numbers already held.
+- **The database:** its size, how many stalls and days it holds, when it was last saved, its version, and how many damaged files were set aside.
 
 *Proof:* [`test_diagnostics.py`](../tests/test_diagnostics.py).
+
+### STOR-03 The File
+
+**Latency Sentinel keeps one SQLite file, `/config/latency_sentinel/latency_sentinel.db`, in a folder of its own, the way Device Sentinel keeps its files in `/config/device_sentinel/`.**
+- **Apart from Home Assistant's own history database,** so neither waits on the other.
+- **SQLite is built into Python,** so nothing is installed.
+- **A fixed name and folder;** nothing is written under the public `www` folder.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-04 What It Keeps
+
+**Three kinds of record:**
+- **Each stall:** when it ended, its length, whether Home Assistant was starting, what saw it, and its cause (integration, library, where, snapshots), with the local date.
+- **Daily totals by integration:** for each day and each integration, the stalls, the start-up stalls, the worst and the total seconds stalled.
+- **Each day:** the checks and their spread of lateness, and Latency Sentinel's own processor time that day.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-05 When It Is Written
+
+**What Latency Sentinel measures is held in memory and written to the file in one batch: each Storage Write Interval when there are new stalls, at the top of each hour, at midnight, and when Home Assistant stops cleanly.** A quiet house writes once an hour.
+- **Never on the event loop.** Opening, reading and writing the file run in Home Assistant's worker threads, so the file can never stall Home Assistant (rule [CODE-12](Rulebook__11_CODE_Code_and_Tests.md#code-12-nothing-blocking-on-the-event-loop)).
+- **Each write is one transaction.** A power cut loses only what came after the last write, never the file.
+- **The Storage Write Interval** keeps Device Sentinel's name, key and range: `storage_write_minutes`, 1 to 60 minutes, 15 by default (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
+- **Its own cost counts:** the processor time the writes take is added to Latency Sentinel's own cost (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)).
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-06 How Long Each Is Kept
+
+**Each stall is kept 14 days. Daily totals and each day's record are kept 365 days.** Older records are removed at each write.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-07 Writes Wait for a Backup
+
+**While Home Assistant makes a backup, Latency Sentinel does not write its file,** so a backup never copies it half-written. A write already under way finishes before the backup starts; a write that falls due during the backup waits, and is made when the backup ends.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-08 Today Comes Back After a Restart
+
+**When Home Assistant starts, today's record is read back before monitoring starts:** today's checks, stalls, worst stall and last stall, so the sensors carry on from where they were.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-09 A Damaged File
+
+**A file that cannot be read is set aside, renamed `latency_sentinel.db.damaged-<UTC time>`, and a new file is started.** The house keeps being watched; the warning is logged once, and the diagnostics count the files set aside.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-10 The File's Own Version
+
+**The file records the version of its layout.** A file of an older layout is brought up to date when it is opened. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-11 Removing Latency Sentinel Removes Its File
+
+**When Latency Sentinel is removed from Home Assistant, its file and its folder are deleted,** apart from any damaged files set aside, which are left for the person to look at.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-12 "Last Saved At"
+
+**The diagnostics say when the file was last written.** After a power cut, what is in the file is what was saved by then, and nothing says Latency Sentinel stopped then (Device Sentinel's finding S10).
+
+*Proof:* [`test_database.py`](../tests/test_database.py).

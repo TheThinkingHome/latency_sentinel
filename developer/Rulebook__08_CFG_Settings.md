@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -35,3 +35,10 @@ This section covers what a person sees and sets: the device and its entities, th
 - **Unavailable while monitoring is off,** when Latency Sentinel uses nothing.
 
 *Proof:* [`test_own_cost.py`](../tests/test_own_cost.py).
+
+### CFG-05 The Settings Screen
+
+**Latency Sentinel's settings screen, under Configure on its entry, holds one setting: Storage Write Interval, in minutes, from 1 to 60, 15 by default.** It keeps Device Sentinel's name, option key and range, so anyone who has set up Device Sentinel knows it. A change takes effect at once.
+- **The screen says what the setting does** when it is set, and nothing more.
+
+*Proof:* [`test_settings.py`](../tests/test_settings.py).

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Releases (REL)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.1 (third build). Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how a release is proven and shipped: the Home Assistant releases the suite runs on, the gate, and how files reach the repository.
 
