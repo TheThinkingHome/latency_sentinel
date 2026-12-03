@@ -1,0 +1,337 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.2 (2026-12-03)
+
+"""Latency Sentinel's own SQLite file: each stall, daily totals, each day.
+
+Every touch of the file, opening, reading and writing, runs in Home
+Assistant's worker threads, never on the event loop, so the file can
+never stall the house it watches (rule STOR-05). One write at a time,
+each a single transaction, so a power cut loses only what came after the
+last write (rule STOR-05). Writes wait while a backup runs
+(rule STOR-07).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from .const import LOGGER
+
+FOLDER = "latency_sentinel"
+FILE = "latency_sentinel.db"
+DAMAGED_PREFIX = f"{FILE}.damaged-"
+
+# The layout of the file; a newer one is set aside, never read wrongly
+# (rule STOR-10).
+LAYOUT_VERSION = 1
+
+# How long each record is kept (rule STOR-06).
+STALLS_KEPT_DAYS = 14
+DAYS_KEPT = 365
+
+LAYOUT = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS stalls (
+    id INTEGER PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    ended_utc TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    during_start_up INTEGER NOT NULL,
+    seen_by TEXT NOT NULL,
+    integration TEXT,
+    library TEXT,
+    where_lines TEXT NOT NULL,
+    snapshots INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
+CREATE TABLE IF NOT EXISTS daily_totals (
+    local_date TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    stalls INTEGER NOT NULL,
+    start_up_stalls INTEGER NOT NULL,
+    worst_seconds REAL NOT NULL,
+    total_seconds REAL NOT NULL,
+    PRIMARY KEY (local_date, integration)
+);
+CREATE TABLE IF NOT EXISTS days (
+    local_date TEXT PRIMARY KEY,
+    checks INTEGER NOT NULL,
+    lateness TEXT NOT NULL,
+    processor_seconds REAL NOT NULL
+);
+"""
+
+
+class LayoutTooNew(sqlite3.DatabaseError):
+    """The file was written by a later Latency Sentinel."""
+
+
+@dataclass(slots=True)
+class StoredStall:
+    """One stall as the file keeps it."""
+
+    local_date: str
+    ended_utc: str
+    seconds: float
+    during_start_up: bool
+    seen_by: str
+    integration: str | None
+    library: str | None
+    where: list[str]
+    snapshots: int
+
+
+@dataclass(slots=True)
+class DayRecord:
+    """One day as the file keeps it."""
+
+    local_date: str
+    checks: int
+    lateness: list[int]
+    processor_seconds: float
+    stalls: int = 0
+    start_up_stalls: int = 0
+    worst_seconds: float = 0.0
+
+
+@dataclass(slots=True)
+class Batch:
+    """What one write carries: new stalls, and the days' records."""
+
+    stalls: list[StoredStall] = field(default_factory=list)
+    days: list[DayRecord] = field(default_factory=list)
+
+
+class StallDatabase:
+    """The file and the one connection to it."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        """Name the file; nothing is opened until async_open."""
+        self.hass = hass
+        self.folder = Path(hass.config.path(FOLDER))
+        self.path = self.folder / FILE
+        self.last_saved: datetime | None = None
+        self.damaged_set_aside = 0
+        self.write_processor_seconds = 0.0
+        self.writes = 0
+        self._connection: sqlite3.Connection | None = None
+        self._lock = asyncio.Lock()
+        self._backup_running = False
+        self.write_waiting = False
+
+    # ----------------------------------------------- in a worker thread
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        connection.execute("PRAGMA synchronous=NORMAL")
+        return connection
+
+    def _open_sync(self) -> None:
+        """Open the file, setting aside one that cannot be read or was
+        written by a later Latency Sentinel (rules STOR-09, STOR-10)."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            self._connection = self._prepare(self._connect())
+        except sqlite3.DatabaseError as error:
+            self._set_aside(error)
+            self._connection = self._prepare(self._connect())
+
+    def _prepare(self, connection: sqlite3.Connection) -> sqlite3.Connection:
+        try:
+            if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("the file failed its own check")
+            connection.executescript(LAYOUT)
+            row = connection.execute("SELECT value FROM meta WHERE key = 'layout'").fetchone()
+            if row is None:
+                connection.execute("INSERT INTO meta (key, value) VALUES ('layout', ?)", (str(LAYOUT_VERSION),))
+            elif int(row[0]) > LAYOUT_VERSION:
+                raise LayoutTooNew(f"layout {row[0]} is newer than {LAYOUT_VERSION}")
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    def _set_aside(self, error: Exception) -> None:
+        stamp = dt_util.utcnow().strftime("%Y%m%dT%H%M%SZ")
+        aside = self.folder / f"{DAMAGED_PREFIX}{stamp}"
+        self.path.replace(aside)
+        for extra in (self.folder / f"{FILE}-journal",):
+            with contextlib.suppress(FileNotFoundError):
+                extra.unlink()
+        self.damaged_set_aside += 1
+        LOGGER.warning("The database could not be read (%s); it was set aside as %s and a new one started", error, aside.name)
+
+    def _open_connection(self) -> sqlite3.Connection:
+        if self._connection is None:
+            raise sqlite3.ProgrammingError("the database is not open")
+        return self._connection
+
+    def _load_day_sync(self, local_date: str) -> tuple[DayRecord | None, list[StoredStall]]:
+        """Read one day back: its record, its totals and its stalls
+        (rule STOR-08)."""
+        connection = self._open_connection()
+        row = connection.execute(
+            "SELECT checks, lateness, processor_seconds FROM days WHERE local_date = ?", (local_date,)
+        ).fetchone()
+        totals = connection.execute(
+            "SELECT COALESCE(SUM(stalls), 0), COALESCE(SUM(start_up_stalls), 0), COALESCE(MAX(worst_seconds), 0)"
+            " FROM daily_totals WHERE local_date = ?",
+            (local_date,),
+        ).fetchone()
+        day = None
+        if row is not None or totals[0] or totals[1]:
+            checks, lateness, processor = row if row is not None else (0, "[]", 0.0)
+            day = DayRecord(local_date, checks, json.loads(lateness), processor, totals[0], totals[1], totals[2])
+        stalls = [
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8])
+            for r in connection.execute(
+                "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+                " where_lines, snapshots FROM stalls WHERE local_date = ? ORDER BY id",
+                (local_date,),
+            )
+        ]
+        return day, stalls
+
+    def _write_sync(self, batch: Batch, today: date) -> float:
+        """Write one batch in one transaction, trim old records, and
+        return the processor time it took (rules STOR-05, STOR-06)."""
+        started = time.thread_time()
+        connection = self._open_connection()
+        connection.execute("BEGIN")
+        try:
+            for stall in batch.stalls:
+                connection.execute(
+                    "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
+                    " library, where_lines, snapshots) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
+                        stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO daily_totals (local_date, integration, stalls, start_up_stalls, worst_seconds,"
+                    " total_seconds) VALUES (?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (local_date, integration) DO UPDATE SET"
+                    " stalls = stalls + excluded.stalls,"
+                    " start_up_stalls = start_up_stalls + excluded.start_up_stalls,"
+                    " worst_seconds = MAX(worst_seconds, excluded.worst_seconds),"
+                    " total_seconds = total_seconds + excluded.total_seconds",
+                    (
+                        stall.local_date, stall.integration or "unknown",
+                        0 if stall.during_start_up else 1, 1 if stall.during_start_up else 0,
+                        0.0 if stall.during_start_up else stall.seconds, stall.seconds,
+                    ),
+                )
+            for day in batch.days:
+                connection.execute(
+                    "INSERT INTO days (local_date, checks, lateness, processor_seconds) VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT (local_date) DO UPDATE SET checks = excluded.checks,"
+                    " lateness = excluded.lateness, processor_seconds = excluded.processor_seconds",
+                    (day.local_date, day.checks, json.dumps(day.lateness), day.processor_seconds),
+                )
+            stalls_from = (today - timedelta(days=STALLS_KEPT_DAYS - 1)).isoformat()
+            days_from = (today - timedelta(days=DAYS_KEPT - 1)).isoformat()
+            connection.execute("DELETE FROM stalls WHERE local_date < ?", (stalls_from,))
+            connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
+            connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        return time.thread_time() - started
+
+    def _summary_sync(self) -> dict[str, Any]:
+        connection = self._connection
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if connection is None:
+            return {"bytes": size}
+        return {
+            "bytes": size,
+            "stalls_kept": connection.execute("SELECT COUNT(*) FROM stalls").fetchone()[0],
+            "days_kept": connection.execute("SELECT COUNT(*) FROM days").fetchone()[0],
+        }
+
+    def _close_sync(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
+    # --------------------------------------------------- on the loop
+
+    async def async_open(self) -> None:
+        """Open the file in a worker thread."""
+        async with self._lock:
+            await self.hass.async_add_executor_job(self._open_sync)
+
+    async def async_load_day(self, local_date: date) -> tuple[DayRecord | None, list[StoredStall]]:
+        """Read one day back in a worker thread."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
+
+    async def async_write(self, batch: Batch) -> bool:
+        """Write a batch, unless a backup is running: then say so and
+        leave it for later (rule STOR-07)."""
+        async with self._lock:
+            if self._backup_running or self._connection is None:
+                self.write_waiting = True
+                return False
+            today = dt_util.now().date()
+            spent = await self.hass.async_add_executor_job(self._write_sync, batch, today)
+            self.write_processor_seconds += spent
+            self.writes += 1
+            self.last_saved = dt_util.utcnow()
+            self.write_waiting = False
+            return True
+
+    async def async_summary(self) -> dict[str, Any]:
+        """The file's size and contents, for the diagnostics."""
+        async with self._lock:
+            summary = await self.hass.async_add_executor_job(self._summary_sync)
+        return {
+            "path": f"/config/{FOLDER}/{FILE}",
+            **summary,
+            "layout_version": LAYOUT_VERSION,
+            "last_saved_utc": self.last_saved.isoformat() if self.last_saved else None,
+            "writes_since_loaded": self.writes,
+            "damaged_files_set_aside": self.damaged_set_aside,
+            "backup_running": self._backup_running,
+        }
+
+    async def async_pre_backup(self) -> None:
+        """Hold writes for a backup; a write under way finishes first."""
+        async with self._lock:
+            self._backup_running = True
+
+    def post_backup(self) -> bool:
+        """Release writes; True when a write fell due meanwhile."""
+        self._backup_running = False
+        return self.write_waiting
+
+    async def async_close(self) -> None:
+        """Close the file in a worker thread."""
+        async with self._lock:
+            await self.hass.async_add_executor_job(self._close_sync)
+
+
+def remove_files(folder: Path) -> None:
+    """Delete the file and its folder, leaving any damaged files set
+    aside for the person to look at (rule STOR-11). In a worker thread."""
+    for name in (FILE, f"{FILE}-journal"):
+        with contextlib.suppress(FileNotFoundError):
+            (folder / name).unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.1 (2026-12-03)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.2 (2026-12-03)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -21,12 +21,12 @@ import asyncio
 import bisect
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .cause import UNKNOWN, Cause, Frame, name_cause
@@ -39,6 +39,7 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
+from .database import Batch, DayRecord, StallDatabase, StoredStall
 from .watchdog import LOOK_SECONDS, Watchdog
 
 # How long after a late check the watchdog's report of the same stall
@@ -57,6 +58,25 @@ class Stall:
     during_start_up: bool
     cause: Cause = UNKNOWN
     seen_by: str = "watchdog"
+
+    @property
+    def local_date(self) -> str:
+        """The day the stall ended, in Home Assistant's own time zone."""
+        return dt_util.as_local(self.ended).date().isoformat()
+
+    def stored(self) -> StoredStall:
+        """The stall as the database keeps it."""
+        cause = self.cause
+        return StoredStall(
+            self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
+            cause.integration, cause.library, list(cause.where), cause.snapshots,
+        )
+
+    @classmethod
+    def from_stored(cls, stored: StoredStall) -> Stall:
+        """A stall read back from the database."""
+        cause = Cause(stored.integration, stored.library, tuple(stored.where), stored.snapshots)
+        return cls(datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by)
 
 
 @dataclass(slots=True)
@@ -103,6 +123,14 @@ class LoopWatch:
         self._own_cost_mark: tuple[float, float] | None = None
         self._last_watchdog_stall_at: float | None = None
         self._settling: set[asyncio.TimerHandle] = set()
+        self.database: StallDatabase | None = None
+        self.save_minutes = 15
+        self._unsub_save: CALLBACK_TYPE | None = None
+        self._unwritten_stalls: list[Stall] = []
+        self._unwritten_days: list[DayRecord] = []
+        self._write_lock = asyncio.Lock()
+        self._today_processor_base = 0.0
+        self._today_processor_mark = 0.0
         self.processor_seconds_per_hour: float | None = None
         self.watchdog = Watchdog(hass.loop, self._stall_ended)
 
@@ -132,6 +160,10 @@ class LoopWatch:
         self._unsub_own_cost = async_track_time_change(
             self.hass, self._work_out_own_cost, minute=0, second=0
         )
+        if self.database is not None:
+            self._unsub_save = async_track_time_interval(
+                self.hass, self._save_due, timedelta(minutes=self.save_minutes)
+            )
         LOGGER.debug("Monitoring started, one check each %s s", self.interval)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
@@ -153,6 +185,9 @@ class LoopWatch:
         if self._unsub_own_cost is not None:
             self._unsub_own_cost()
             self._unsub_own_cost = None
+        if self._unsub_save is not None:
+            self._unsub_save()
+            self._unsub_save = None
         self._own_cost_mark = None
         self.processor_seconds_per_hour = None
         self.monitoring_since = None
@@ -240,15 +275,20 @@ class LoopWatch:
                 tally.worst_seconds = max(tally.worst_seconds, seconds)
         if len(self.today_stalls) < STALLS_KEPT_PER_DAY:
             self.today_stalls.append(stall)
+        self._unwritten_stalls.append(stall)
         if not during_start_up:
             self.last_stall = stall
             async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     @callback
     def _midnight(self, now: datetime) -> None:
-        """Start today's record again at local midnight (rule LOOP-05)."""
+        """Start today's record again at local midnight (rule LOOP-05),
+        and write yesterday's to the database (rule STOR-05)."""
+        if self.today_date is not None and self.today_date != dt_util.now().date():
+            self._unwritten_days.append(self._day_record())
         self._start_today_if_new_day()
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+        self._write_soon()
 
     @callback
     def _start_today_if_new_day(self) -> None:
@@ -260,11 +300,15 @@ class LoopWatch:
         self.today = Tally()
         self.today_stalls = []
         self.last_stall = None
+        self._today_processor_base = 0.0
+        self._today_processor_mark = self.own_processor_seconds()
 
     def own_processor_seconds(self) -> float:
         """All the processor time Latency Sentinel has used since it was
-        loaded: its checks on the event loop and its watchdog's thread."""
-        return self.cost_total_seconds + self.watchdog.thread_cpu_seconds
+        loaded: its checks on the event loop, its watchdog's thread and
+        its database writes (rule LOOP-08)."""
+        written = self.database.write_processor_seconds if self.database is not None else 0.0
+        return self.cost_total_seconds + self.watchdog.thread_cpu_seconds + written
 
     @callback
     def _work_out_own_cost(self, now: datetime | None = None) -> None:
@@ -278,6 +322,7 @@ class LoopWatch:
                 self.processor_seconds_per_hour = (used - self._own_cost_mark[1]) / elapsed * 3600
         self._own_cost_mark = (wall, used)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+        self._write_soon()
 
     def check_delay_microseconds(self) -> tuple[float, float]:
         """The mean and the longest time one check held the event loop."""
@@ -301,6 +346,12 @@ class LoopWatch:
                 "look_seconds": LOOK_SECONDS,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
             },
+            "database_writes": {
+                "writes": self.database.writes if self.database is not None else 0,
+                "processor_milliseconds": round(
+                    (self.database.write_processor_seconds if self.database is not None else 0.0) * 1e3, 3
+                ),
+            },
             "processor_seconds_per_hour": (
                 round(self.processor_seconds_per_hour, 3) if self.processor_seconds_per_hour is not None else None
             ),
@@ -308,3 +359,56 @@ class LoopWatch:
                 round(self.processor_seconds_per_hour / 60, 4) if self.processor_seconds_per_hour is not None else None
             ),
         }
+
+    # ------------------------------------------------------ the database
+
+    def restore(self, day: DayRecord | None, stalls: list[StoredStall]) -> None:
+        """Take today's record back from the database before monitoring
+        starts, so the sensors carry on where they were (rule STOR-08)."""
+        self._start_today_if_new_day()
+        if day is not None:
+            if len(day.lateness) == len(self.today.ranges):
+                self.today.ranges = list(day.lateness)
+            self.today.checks = day.checks
+            self.today.stalls = day.stalls
+            self.today.start_up_stalls = day.start_up_stalls
+            self.today.worst_seconds = day.worst_seconds
+            self._today_processor_base = day.processor_seconds
+        restored = [Stall.from_stored(stored) for stored in stalls]
+        self.today_stalls = restored[-STALLS_KEPT_PER_DAY:]
+        self.last_stall = next((stall for stall in reversed(restored) if not stall.during_start_up), None)
+
+    def _day_record(self) -> DayRecord:
+        """Today's record as it stands, for the database."""
+        day = self.today_date or dt_util.now().date()
+        processor = self._today_processor_base + self.own_processor_seconds() - self._today_processor_mark
+        return DayRecord(day.isoformat(), self.today.checks, list(self.today.ranges), processor)
+
+    @callback
+    def _save_due(self, now: datetime | None = None) -> None:
+        """Each Storage Write Interval: write if there are new stalls; a
+        quiet house waits for the hour (rule STOR-05)."""
+        if self._unwritten_stalls or self._unwritten_days:
+            self._write_soon()
+
+    @callback
+    def _write_soon(self) -> None:
+        if self.database is not None:
+            self.hass.async_create_task(self.async_write(), eager_start=False)
+
+    async def async_write(self) -> None:
+        """Write the stalls not yet written and today's record, in one
+        batch, off the event loop. Left for later when a backup is
+        running (rules STOR-05, STOR-07)."""
+        database = self.database
+        if database is None or self.today_date is None:
+            return
+        # One write at a time, so no stall is written twice.
+        async with self._write_lock:
+            stalls = list(self._unwritten_stalls)
+            days = [*self._unwritten_days, self._day_record()]
+            written = await database.async_write(Batch([stall.stored() for stall in stalls], days))
+            if written:
+                del self._unwritten_stalls[: len(stalls)]
+                del self._unwritten_days[: len(days) - 1]
+

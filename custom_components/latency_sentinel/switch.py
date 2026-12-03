@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/switch.py, Version: 0.0.1 (2026-12-01)
+# File: custom_components/latency_sentinel/switch.py, Version: 0.0.2 (2026-12-03)
 
 """The Monitoring switch: all of Latency Sentinel's watching, on or off.
 
@@ -68,6 +68,7 @@ class MonitoringSwitch(LatencySentinelEntity, SwitchEntity, RestoreEntity):
         await self._check_administrator()
         self.watch.stop()
         self.async_write_ha_state()
+        await self.watch.async_write()
 
     async def _check_administrator(self) -> None:
         """Refuse a person who is not an administrator (rule CFG-02)."""

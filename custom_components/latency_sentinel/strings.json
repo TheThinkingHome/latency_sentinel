@@ -27,5 +27,18 @@
         "name": "Own processor time per hour"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Latency Sentinel settings",
+        "data": {
+          "storage_write_minutes": "Storage Write Interval"
+        },
+        "data_description": {
+          "storage_write_minutes": "How long new stalls are held in memory before they are written to disk. Set it longer for slower hardware or a system writing to an SD card. A power cut loses only the stalls since the last write."
+        }
+      }
+    }
   }
 }
