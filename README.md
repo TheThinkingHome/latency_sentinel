@@ -39,15 +39,15 @@ A tool that watches for slowness must not cause any. Latency Sentinel measures i
 
 | | Latency Sentinel's own cost |
 |---|---|
-| **Per minute** | about 0.06 seconds |
-| **Per hour** | about 3.7 seconds |
-| **Delay added to Home Assistant** | about 0.03 thousandths of a second, once a second |
+| **Per minute** | about 0.1 seconds |
+| **Per hour** | about 5.9 seconds |
+| **Delay added to Home Assistant** | about 0.05 thousandths of a second, once a second |
 
-*Measured on the build machine, 1 December 2026. These figures are replaced by those from a real house once this version has run on one.*
+*Measured on a real house: Home Assistant 2026.12.0 on Home Assistant OS, on an x86-64 machine, 3 December 2026. Your own system's figure is on the sensor.*
 
 ## Where It Stands
 
-Version 0.0.1 records each time Home Assistant stalls, how long it lasted, and the integration that was running. It shows the day's worst stall and when the last one ended. It sends no notifications and keeps nothing after a restart.
+Version 0.0.1 records each time Home Assistant stalls, how long it lasted, and the integration that was running. It shows the day's worst stall, when the last one ended, and what Latency Sentinel itself costs. It sends no notifications and keeps nothing after a restart.
 
 | Area | Status |
 |---|---|
