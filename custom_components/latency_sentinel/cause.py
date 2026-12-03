@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.1 (2026-12-01)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.1 (2026-12-03)
 
 """What Home Assistant was running when it stalled.
 
@@ -101,12 +101,18 @@ def integration_of(frames: list[Frame]) -> str | None:
 
 
 def library_of(frames: list[Frame]) -> str | None:
-    """The library whose code is innermost, when the very innermost
-    code is a library's."""
-    if not frames:
-        return None
-    match = LIBRARY_PATH.search(frames[0][0])
-    return match.group(1) if match else None
+    """The innermost library in a snapshot, when a library's code ran
+    inside the integration's: walking out from the innermost line, the
+    first library met before any integration's or Home Assistant's own
+    code. Python's own lines, such as `<frozen abc>`, are passed over
+    (rule CAUSE-02)."""
+    for filename, _line, _function in frames:
+        if INTEGRATION_PATH.search(filename) or short_path(filename).startswith(f"{CORE}/"):
+            return None
+        match = LIBRARY_PATH.search(filename)
+        if match:
+            return match.group(1)
+    return None
 
 
 def name_cause(snapshots: list[list[Frame]]) -> Cause:

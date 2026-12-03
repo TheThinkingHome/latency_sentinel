@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.1 (2026-12-01)
+# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.1 (2026-12-03)
 
 """The diagnostics download: any question about a running Latency
 Sentinel. Its own part carries nothing that identifies a household
@@ -57,6 +57,7 @@ async def async_get_config_entry_diagnostics(
                     "ended_utc": stall.ended.isoformat(),
                     "seconds": round(stall.seconds, 4),
                     "during_start_up": stall.during_start_up,
+                    "seen_by": stall.seen_by,
                     "cause": stall.cause.as_dict(),
                 }
                 for stall in watch.today_stalls

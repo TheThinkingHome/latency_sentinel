@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.1 (2026-12-01)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.1 (2026-12-03)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -41,6 +41,12 @@ from .const import (
 )
 from .watchdog import LOOK_SECONDS, Watchdog
 
+# How long after a late check the watchdog's report of the same stall
+# is waited for, and how far apart the two may be and still be one
+# stall: the watchdog reports a look or two after a stall ends
+# (rule LOOP-03).
+CHECK_STALL_SETTLE_SECONDS = 0.5
+
 
 @dataclass(slots=True)
 class Stall:
@@ -50,6 +56,7 @@ class Stall:
     seconds: float
     during_start_up: bool
     cause: Cause = UNKNOWN
+    seen_by: str = "watchdog"
 
 
 @dataclass(slots=True)
@@ -94,6 +101,8 @@ class LoopWatch:
         self._unsub_midnight: CALLBACK_TYPE | None = None
         self._unsub_own_cost: CALLBACK_TYPE | None = None
         self._own_cost_mark: tuple[float, float] | None = None
+        self._last_watchdog_stall_at: float | None = None
+        self._settling: set[asyncio.TimerHandle] = set()
         self.processor_seconds_per_hour: float | None = None
         self.watchdog = Watchdog(hass.loop, self._stall_ended)
 
@@ -132,6 +141,9 @@ class LoopWatch:
         watchdog to stop: nothing is left scheduled, listening or
         running (rule LOOP-06)."""
         self.watchdog.stop()
+        for handle in self._settling:
+            handle.cancel()
+        self._settling = set()
         if self._handle is not None:
             self._handle.cancel()
             self._handle = None
@@ -172,11 +184,37 @@ class LoopWatch:
 
     @callback
     def _count(self, lateness: float) -> None:
-        """Count a check in its range of lateness (rule LOOP-02)."""
+        """Count a check in its range of lateness (rule LOOP-02). A check
+        late by the floor or more is held up against the watchdog's
+        stalls a moment later (rule LOOP-03)."""
         position = bisect.bisect_right(LATENESS_RANGE_EDGES, lateness)
         for tally in (self.since_start, self.today):
             tally.checks += 1
             tally.ranges[position] += 1
+        if lateness >= STALL_FLOOR_SECONDS:
+            ran_at = self.hass.loop.time()
+            handle = self.hass.loop.call_later(CHECK_STALL_SETTLE_SECONDS, self._settle_late_check, ran_at, lateness)
+            self._settling.add(handle)
+
+    @callback
+    def _settle_late_check(self, ran_at: float, lateness: float) -> None:
+        """Record a late check as a stall when the watchdog reported none
+        across it (rule LOOP-03).
+
+        The watchdog reports a stall a look or two after it ends, and the
+        check runs as it ends, so a watchdog stall reported within the
+        settling time either side of the check is the same stall. One
+        that is not was held where the watchdog could not look, or was
+        two shorter stalls back to back, so its cause is unknown and its
+        length is the check's lateness, a lower bound.
+        """
+        self._settling = {handle for handle in self._settling if not handle.cancelled() and handle.when() > self.hass.loop.time()}
+        if not self.monitoring:
+            return
+        last = self._last_watchdog_stall_at
+        if last is not None and abs(last - ran_at) <= CHECK_STALL_SETTLE_SECONDS:
+            return
+        self.record_stall(lateness, UNKNOWN, seen_by="check")
 
     @callback
     def _stall_ended(self, seconds: float, snapshots: list[list[Frame]]) -> None:
@@ -185,14 +223,15 @@ class LoopWatch:
         off is dropped."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
+        self._last_watchdog_stall_at = self.hass.loop.time()
         self.record_stall(seconds, name_cause(snapshots))
 
     @callback
-    def record_stall(self, seconds: float, cause: Cause) -> None:
+    def record_stall(self, seconds: float, cause: Cause, seen_by: str = "watchdog") -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
         during_start_up = self.hass.state is not CoreState.running
-        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause)
+        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause, seen_by)
         for tally in (self.since_start, self.today):
             if during_start_up:
                 tally.start_up_stalls += 1
