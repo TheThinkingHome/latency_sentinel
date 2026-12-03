@@ -40,7 +40,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-06 Off Means Gone
 
-**When monitoring is switched off, the check is cancelled, the midnight listener removed, and the watchdog's thread told to stop; it ends within one heartbeat. Latency Sentinel then has nothing scheduled, nothing listening and nothing running.** Unloading Latency Sentinel does the same. The thread is never waited for on the event loop, since waiting there would itself be a stall.
+**When monitoring is switched off, the check is cancelled, the midnight and hourly listeners removed, and the watchdog's thread told to stop; it ends within one heartbeat. Latency Sentinel then has nothing scheduled, nothing listening and nothing running.** Unloading Latency Sentinel does the same. The thread is never waited for on the event loop, since waiting there would itself be a stall.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_switch.py`](../tests/test_switch.py).
 
@@ -52,10 +52,12 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-08 Its Own Cost Is Counted
 
-**Latency Sentinel measures its own cost and the diagnostics download reports it, so its cost on a real house is read, never estimated** (rule [REL-05](Rulebook__10_REL_Releases.md#rel-05-its-own-cost-measured)).
+**Latency Sentinel measures its own cost and the diagnostics download reports it, so its cost on a real house is read, never estimated** (rule [REL-05](Rulebook__10_REL_Releases.md#rel-05-its-own-cost-measured-and-published)).
 - **On the event loop:** the time each check and each heartbeat answer takes, with the count, the mean and the longest of each.
 - **In the watchdog's thread:** the processor time the thread has used.
 - **The span:** each figure counts from when Latency Sentinel was loaded, and says so, apart from the "since monitoring started" counts, which start again each time monitoring is switched on.
+- **Per hour and per minute:** on the hour, every hour, the processor time used over that hour, by the checks and the watchdog's thread together, is given as seconds per hour and per minute. The first figure after monitoring starts covers the part of the hour it was on. Once an hour adds nothing to Home Assistant's history worth weighing.
+- **What it leaves out:** the time the operating system spends waking the thread outside it. On the build machine the whole process's processor time was about a tenth more than the two figures together.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
 

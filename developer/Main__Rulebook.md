@@ -16,7 +16,7 @@
 
 ## Sections
 
-41 rules in all.
+42 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@
 | 05 | CAUSE | Causes | 5 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
 | 06 | NOTE | Notifications | not yet written | |
 | 07 | REP | Repairs | not yet written | |
-| 08 | CFG | Settings | 3 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
+| 08 | CFG | Settings | 4 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
 | 09 | STOR | Storage | 2 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |
 | 10 | REL | Releases | 8 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
 | 11 | CODE | Code and Tests | 14 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |

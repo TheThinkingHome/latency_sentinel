@@ -6,7 +6,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-01 The Device and Its Entities
 
-**Latency Sentinel appears as one service device, "Latency Sentinel", made by The Thinking Home, and each entity is named under it.** Home Assistant joins the device's name and the entity's: "Latency Sentinel Monitoring", "Latency Sentinel Worst stall today", "Latency Sentinel Last stall". Entity names use Home Assistant's sentence case.
+**Latency Sentinel appears as one service device, "Latency Sentinel", made by The Thinking Home, and each entity is named under it.** Home Assistant joins the device's name and the entity's: "Latency Sentinel Monitoring", "Latency Sentinel Worst stall today", "Latency Sentinel Last stall", "Latency Sentinel Own processor time per hour". Entity names use Home Assistant's sentence case.
 
 *Proof:* [`test_switch.py`](../tests/test_switch.py), [`test_sensor.py`](../tests/test_sensor.py).
 
@@ -25,3 +25,13 @@ This section covers what a person sees and sets: the device and its entities, th
 - **Before the first stall of the day,** Worst stall today reads 0 and Last stall has no value.
 
 *Proof:* [`test_sensor.py`](../tests/test_sensor.py).
+
+### CFG-04 The Own Processor Time Sensor
+
+**"Own processor time per hour" shows how much processor time Latency Sentinel itself uses, in seconds per hour, so each house can see what watching costs it** (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)).
+- **Beside it:** the same figure in seconds per minute, and the delay each check adds to Home Assistant's event loop, the mean and the longest, in microseconds. The delay is the part that is latency; the processor time is load.
+- **Updated on the hour, every hour,** as the average over that hour (James, 1 December 2026, 19:31), with no value until the first hour after monitoring starts.
+- **A diagnostic entity,** so it stays off dashboards unless added.
+- **Unavailable while monitoring is off,** when Latency Sentinel uses nothing.
+
+*Proof:* [`test_own_cost.py`](../tests/test_own_cost.py).

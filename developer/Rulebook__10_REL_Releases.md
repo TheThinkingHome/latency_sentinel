@@ -37,9 +37,11 @@ This section covers how a release is proven and shipped: the Home Assistant rele
 
 *Proof:* procedure, not code.
 
-### REL-05 Its Own Cost, Measured
+### REL-05 Its Own Cost, Measured and Published
 
-**Before each Latest, Latency Sentinel's own cost on the main loop is measured on James's house and on the slowest tester's house that agrees, and the number is published.** A number that has not been measured is not reported.
+**Latency Sentinel's own processor time, per minute and per hour, is published in the README and refreshed with each release, measured on James's house when it can be.** A number that has not been measured is not reported.
+- **Where it comes from:** the "Own processor time per hour" sensor on James's house after a night (rule [CFG-04](Rulebook__08_CFG_Settings.md#cfg-04-the-own-processor-time-sensor)). Until a release has run there, the README gives the build machine's figure from `tools/measure_cost.py` and says that is where it came from.
+- **Before each Latest,** the slowest tester's house that agrees is measured too.
 
 *Proof:* procedure, not code.
 
