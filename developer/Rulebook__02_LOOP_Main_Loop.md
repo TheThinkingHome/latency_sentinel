@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -57,17 +57,27 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **On the event loop:** the time each check and each heartbeat answer takes, with the count, the mean and the longest of each.
 - **In the watchdog's thread:** the processor time the thread has used.
 - **Writing the database:** the processor time each write takes in Home Assistant's worker thread.
+- **Reading automation runs:** the time spent on the event loop hearing each run start and reading its trace (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-heard-as-it-starts-read-once-finished)).
 - **The span:** each figure counts from when Latency Sentinel was loaded, and says so, apart from the "since monitoring started" counts, which start again each time monitoring is switched on.
 - **Per hour and per minute:** on the hour, every hour, the processor time used over that hour, by the checks and the watchdog's thread together, is given as seconds per hour and per minute, the database's writes included. The first figure after monitoring starts covers the part of the hour it was on. Once an hour adds nothing to Home Assistant's history worth weighing.
 - **What it leaves out:** the time the operating system spends waking the thread outside it. On the build machine the whole process's processor time was about a tenth more than the two figures together.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
 
-### LOOP-09 The Heartbeat Times Each Stall
+### LOOP-09 The Watchdog Times Each Stall
 
-**While monitoring is on, a watchdog thread asks Home Assistant's event loop for an answer each 0.1 seconds, and times how long the answer takes.** A loop that is free answers within a millisecond or two. A stalled loop answers when the stall ends, so the wait is the stall's length, short by at most one heartbeat.
-- **The thread asks again only after the last question is answered,** so questions never pile up on a stalled loop.
-- **The thread does nothing else while the loop answers,** apart from waiting.
-- **Limit:** code that holds Python's lock inside a C library keeps the thread waiting too; the stall and its length are still recorded when it ends.
+**While monitoring is on, a watchdog thread looks each 0.1 seconds at which callback Home Assistant's event loop is running.** The same callback seen at two looks in a row has held the loop for at least a tenth of a second: a stall. When it is no longer seen, the stall is over.
+- **Its length:** the looks bound its start and its end to within one look each; the middle of the shortest and longest it can have been is recorded, within one look of the truth.
+- **The thread asks nothing of the loop.** It reads which code the loop is running from outside it, so a free loop is never woken for it; the loop hears from the thread only when a stall has ended.
+
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
+
+### LOOP-10 A Stall That Holds All of Python
+
+**Some code holds the whole of Python, not only the loop: one long call into compiled code, or Python clearing out memory. The watchdog cannot look while it lasts, so its next look comes late, and a look 0.25 seconds or more after the last is recorded as a stall of that kind.**
+- **Its length:** the hold began after the last look and ended as the late look woke; the middle of what it can have been is recorded, within one look of the truth.
+- **Seen once:** if the same callback is still running at the look after, the stall is timed as an ordinary one (rule [LOOP-09](#loop-09-the-watchdog-times-each-stall)) and not recorded twice. The once-a-second check does not record it again either (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
+- **What saw it:** recorded as seen by "held".
+- **Its cost:** reading how often Python has cleared its oldest memory, at each look, about half a millionth of a second on the build machine.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).

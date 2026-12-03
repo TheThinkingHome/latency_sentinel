@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -24,7 +24,9 @@ This section covers what a person sees and sets: the device and its entities, th
 - **While monitoring is off,** both are unavailable, since nothing is being measured.
 - **Before the first stall of the day,** Worst stall today reads 0 and Last stall has no value.
 
-*Proof:* [`test_sensor.py`](../tests/test_sensor.py).
+- **"Late automations today"** counts the automation runs today that were late against their own normal (rule [AUTO-07](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-07-what-is-shown)).
+
+*Proof:* [`test_sensor.py`](../tests/test_sensor.py), [`test_automations.py`](../tests/test_automations.py).
 
 ### CFG-04 The Own Processor Time Sensor
 

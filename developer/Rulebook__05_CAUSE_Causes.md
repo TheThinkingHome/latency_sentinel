@@ -1,12 +1,12 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
 ### CAUSE-01 A Stall Names What Was Running
 
-**When a heartbeat goes unanswered for 0.1 seconds, the watchdog's thread takes a snapshot of what Home Assistant's event loop is running at that moment, and the stall carries it.** While the stall lasts, it takes another each second, up to five, since a long stall can move through more than one piece of code.
+**When the watchdog sees the same callback at two looks in a row, its thread takes a snapshot of what Home Assistant's event loop is running at that moment, and the stall carries it.** While the stall lasts, it takes another each second, up to five, since a long stall can move through more than one piece of code.
 - **The snapshot is taken while the loop is stuck,** never after, so it shows the code that held it.
 - **A stall shorter than the moment of the first snapshot can end before it is taken,** and is then recorded with its cause unknown (rule [CAUSE-05](#cause-05-an-unknown-cause-is-said-to-be-unknown)).
 
@@ -38,3 +38,18 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 **When no snapshot was taken, or none shows an integration's code or Home Assistant's own, the stall's integration is recorded as unknown,** never guessed.
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py), [`test_watchdog.py`](../tests/test_watchdog.py).
+
+### CAUSE-06 A Hold of All of Python Is Named on Waking
+
+**When the whole of Python was held (rule [LOOP-10](Rulebook__02_LOOP_Main_Loop.md#loop-10-a-stall-that-holds-all-of-python)), the watchdog takes its snapshot the moment it wakes, and the stall is named from it as CAUSE-02 describes.** The code that held Python hands it back at its next step, so the snapshot is taken while that code is still running.
+- **Recorded as seen by "held",** so the diagnostics show the cause was read on waking, not while the stall lasted.
+
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
+
+### CAUSE-07 Python Clearing Out Memory
+
+**When Python cleared out its oldest memory between the look before a hold and the look after it, the stall's cause is named `python`, with the library `gc`,** since no integration's code runs while it does.
+- **Python counts each clearing itself;** the watchdog reads the count at each look and compares.
+
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
+

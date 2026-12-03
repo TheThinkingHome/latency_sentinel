@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
@@ -32,10 +32,11 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-04 What It Keeps
 
-**Three kinds of record:**
+**Four kinds of record:**
 - **Each stall:** when it ended, its length, whether Home Assistant was starting, what saw it, and its cause (integration, library, where, snapshots), with the local date.
 - **Daily totals by integration:** for each day and each integration, the stalls, the start-up stalls, the worst and the total seconds stalled.
 - **Each day:** the checks and their spread of lateness, and Latency Sentinel's own processor time that day.
+- **Each automation run:** the automation, when it started, its stages, its own time, its normal and whether it was late, its slowest step, and the integrations whose stalls held it up (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -51,7 +52,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-06 How Long Each Is Kept
 
-**Each stall is kept 14 days. Daily totals and each day's record are kept 365 days.** Older records are removed at each write.
+**Each stall and each automation run is kept 14 days. Daily totals and each day's record are kept 365 days.** Older records are removed at each write.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -75,7 +76,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-10 The File's Own Version
 
-**The file records the version of its layout.** A file of an older layout is brought up to date when it is opened. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
+**The file records the version of its layout, 2 since Latency Sentinel 0.0.3, which added automation runs.** A file of an older layout is brought up to date when it is opened, keeping all it holds. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
