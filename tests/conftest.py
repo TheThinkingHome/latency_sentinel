@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/conftest.py, Version: 0.0.1 (2026-12-01)
+# File: tests/conftest.py, Version: 0.0.2 (2026-12-03)
 
 """Shared test fixtures: a failure on any deprecation Home Assistant
 reports, and Latency Sentinel loaded with quick checks
@@ -102,7 +102,7 @@ async def loaded_entry(hass: HomeAssistant, quick_checks) -> MockConfigEntry:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     yield entry
-    if entry.state.recoverable:
+    if hass.config_entries.async_get_entry(entry.entry_id) and entry.state.recoverable:
         await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -129,3 +129,12 @@ async def no_watchdog_left_behind(request):
             await hass.config_entries.async_unload(entry.entry_id)
     for thread in watchdog_threads():
         thread.join(LOOK_SECONDS * 5)
+
+
+@pytest.fixture(autouse=True)
+def config_folder_of_its_own(request, tmp_path):
+    """Give each test that uses Home Assistant a config folder of its
+    own, so the database is written there, never into the harness."""
+    if "hass" in request.fixturenames:
+        request.getfixturevalue("hass").config.config_dir = str(tmp_path)
+    yield

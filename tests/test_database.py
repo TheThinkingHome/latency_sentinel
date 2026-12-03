@@ -1,0 +1,250 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_database.py, Version: 0.0.2 (2026-12-03)
+
+"""The database: where it lives, what it keeps, when it writes, how long
+it keeps it, and what happens to a damaged file, a backup and a removal
+(rules STOR-03 to STOR-12)."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from datetime import timedelta
+from pathlib import Path
+
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+
+from custom_components.latency_sentinel import backup
+from custom_components.latency_sentinel.cause import Cause
+from custom_components.latency_sentinel.const import DOMAIN, NAME
+from custom_components.latency_sentinel.database import (
+    DAMAGED_PREFIX,
+    FILE,
+    FOLDER,
+    LAYOUT_VERSION,
+    Batch,
+    DayRecord,
+    StallDatabase,
+    StoredStall,
+)
+from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+SLOW = Cause("slow_one", "slowlib", ("slow_one/__init__.py:12 crunch",), 3)
+WORST = "sensor.latency_sentinel_worst_stall_today"
+LAST = "sensor.latency_sentinel_last_stall"
+
+
+def _file(hass: HomeAssistant) -> Path:
+    return Path(hass.config.path(FOLDER)) / FILE
+
+
+def _rows(hass: HomeAssistant, query: str) -> list[tuple]:
+    with sqlite3.connect(_file(hass)) as connection:
+        return connection.execute(query).fetchall()
+
+
+async def _set_up(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, title=NAME)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _restart(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_the_file_is_in_its_own_folder_in_the_config_folder(hass: HomeAssistant, loaded_entry) -> None:
+    assert _file(hass).is_file()
+    assert _file(hass).parent.parent == Path(hass.config.config_dir)
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+
+
+async def test_a_stall_survives_a_restart(hass: HomeAssistant, loaded_entry) -> None:
+    loaded_entry.runtime_data.record_stall(0.41, SLOW)
+    await _restart(hass, loaded_entry)
+    watch = loaded_entry.runtime_data
+    assert watch.today.stalls == 1
+    assert watch.today.worst_seconds == 0.41
+    assert watch.last_stall.cause == SLOW
+    assert float(hass.states.get(WORST).state) == 0.41
+    assert hass.states.get(LAST).attributes["cause"] == "slow_one"
+
+
+async def test_each_stall_is_written_once(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.2, SLOW)
+    await hass.async_block_till_done()
+    await watch.async_write()
+    await watch.async_write()
+    watch.record_stall(0.3, SLOW)
+    await watch.async_write()
+    assert _rows(hass, "SELECT seconds FROM stalls ORDER BY id") == [(0.2,), (0.3,)]
+    assert _rows(hass, "SELECT integration, stalls, worst_seconds, total_seconds FROM daily_totals") == [
+        ("slow_one", 2, 0.3, 0.5)
+    ]
+
+
+async def test_a_quiet_house_waits_for_the_hour(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    writes = watch.database.writes
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    await hass.async_block_till_done()
+    assert watch.database.writes == writes
+
+
+async def test_new_stalls_are_written_at_the_storage_write_interval(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.25, SLOW)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.25,)]
+    assert watch.database.last_saved is not None
+
+
+async def test_writing_never_runs_on_the_event_loop(hass: HomeAssistant, loaded_entry) -> None:
+    database = loaded_entry.runtime_data.database
+    threads: list[threading.Thread] = []
+    write = database._write_sync
+
+    def watched(*args):
+        threads.append(threading.current_thread())
+        return write(*args)
+
+    database._write_sync = watched
+    loaded_entry.runtime_data.record_stall(0.2, SLOW)
+    await loaded_entry.runtime_data.async_write()
+    assert threads and threading.main_thread() not in threads
+
+
+async def test_its_writes_count_in_its_own_cost(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    before = watch.own_processor_seconds()
+    watch.record_stall(0.2, SLOW)
+    await watch.async_write()
+    assert watch.database.write_processor_seconds > 0
+    assert watch.own_processor_seconds() > before
+    assert watch.cost()["database_writes"]["writes"] >= 1
+
+
+async def test_yesterday_is_written_at_midnight(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    yesterday = dt_util.now().date() - timedelta(days=1)
+    watch.today_date = yesterday
+    watch.today.checks = 86400
+    watch._midnight(dt_util.now())
+    await hass.async_block_till_done()
+    assert _rows(hass, f"SELECT checks FROM days WHERE local_date = '{yesterday.isoformat()}'") == [(86400,)]
+    assert watch.today_date == dt_util.now().date()
+
+
+async def test_old_records_are_trimmed(hass: HomeAssistant, loaded_entry) -> None:
+    database = loaded_entry.runtime_data.database
+    today = dt_util.now().date()
+
+    def stall_on(days_ago: int) -> StoredStall:
+        day = (today - timedelta(days=days_ago)).isoformat()
+        return StoredStall(day, f"{day}T12:00:00+00:00", 0.2, False, "watchdog", "slow_one", None, [], 1)
+
+    def day_on(days_ago: int) -> DayRecord:
+        return DayRecord((today - timedelta(days=days_ago)).isoformat(), 10, [10, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0.1)
+
+    await database.async_write(
+        Batch([stall_on(13), stall_on(14), stall_on(364), stall_on(365)], [day_on(364), day_on(365)])
+    )
+    kept = {row[0] for row in _rows(hass, "SELECT local_date FROM stalls")}
+    assert kept == {(today - timedelta(days=13)).isoformat()}
+    totals = {row[0] for row in _rows(hass, "SELECT local_date FROM daily_totals")}
+    assert (today - timedelta(days=364)).isoformat() in totals
+    assert (today - timedelta(days=365)).isoformat() not in totals
+    assert _rows(hass, "SELECT local_date FROM days") == [((today - timedelta(days=364)).isoformat(),)]
+
+
+async def test_a_damaged_file_is_set_aside_and_a_new_one_started(hass: HomeAssistant) -> None:
+    _file(hass).parent.mkdir(parents=True)
+    _file(hass).write_bytes(b"this is not a database" * 100)
+    entry = await _set_up(hass)
+    aside = list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))
+    assert len(aside) == 1
+    assert aside[0].read_bytes().startswith(b"this is not a database")
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert data["database"]["damaged_files_set_aside"] == 1
+
+
+async def test_a_file_from_a_later_version_is_set_aside_unread(hass: HomeAssistant) -> None:
+    _file(hass).parent.mkdir(parents=True)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        connection.execute("INSERT INTO meta VALUES ('layout', ?)", (str(LAYOUT_VERSION + 1),))
+    connection.close()
+    await _set_up(hass)
+    assert len(list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))) == 1
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+
+
+async def test_writes_wait_for_a_backup(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await backup.async_pre_backup(hass)
+    watch.record_stall(0.3, SLOW)
+    await watch.async_write()
+    assert _rows(hass, "SELECT COUNT(*) FROM stalls") == [(0,)]
+    assert watch.database.write_waiting
+    await backup.async_post_backup(hass)
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.3,)]
+    assert not watch.database.write_waiting
+
+
+async def test_removing_it_deletes_the_file_and_keeps_damaged_ones(hass: HomeAssistant, loaded_entry) -> None:
+    folder = _file(hass).parent
+    (folder / f"{DAMAGED_PREFIX}20261203T120000Z").write_bytes(b"old")
+    assert await hass.config_entries.async_remove(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert not _file(hass).exists()
+    assert [path.name for path in folder.iterdir()] == [f"{DAMAGED_PREFIX}20261203T120000Z"]
+
+
+async def test_removing_it_with_nothing_set_aside_removes_the_folder(hass: HomeAssistant, loaded_entry) -> None:
+    assert await hass.config_entries.async_remove(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert not _file(hass).parent.exists()
+
+
+async def test_the_diagnostics_say_when_it_last_saved(hass: HomeAssistant, loaded_entry) -> None:
+    loaded_entry.runtime_data.record_stall(0.2, SLOW)
+    await loaded_entry.runtime_data.async_write()
+    data = (await async_get_config_entry_diagnostics(hass, loaded_entry))["database"]
+    assert data["path"] == "/config/latency_sentinel/latency_sentinel.db"
+    assert data["last_saved_utc"].endswith("+00:00")
+    assert data["stalls_kept"] == 1
+    assert data["bytes"] > 0
+
+
+async def test_a_closed_database_writes_nothing(hass: HomeAssistant) -> None:
+    database = StallDatabase(hass)
+    assert not await database.async_write(Batch())
+    assert database.write_waiting
+
+
+async def test_held_stalls_are_written_on_the_hour(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.2, SLOW)
+    watch._work_out_own_cost(dt_util.now())
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.2,)]
+
+
+async def test_held_stalls_are_written_when_home_assistant_stops(hass: HomeAssistant, loaded_entry) -> None:
+    loaded_entry.runtime_data.record_stall(0.2, SLOW)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.2,)]
