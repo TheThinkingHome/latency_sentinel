@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.1 (2026-12-01)
+# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.3 (2026-12-03)
 
 """A stand-in for a custom integration that holds the event loop, so a
 test can check that the stall names it (rule CAUSE-02). It lives under a
@@ -16,3 +16,20 @@ def hold_the_loop(seconds: float) -> None:
     end = time.perf_counter() + seconds
     while time.perf_counter() < end:
         pass
+
+
+def hold_all_of_python(seconds: float) -> float:
+    """One long call into compiled code, which no other thread can
+    interrupt, the watchdog's included (rule LOOP-10). Returns how long
+    the call held Python, since its speed is only estimated."""
+    per_million = float("inf")
+    for _ in range(3):
+        # The fastest of three: a sample slowed by another thread would
+        # make the hold too short.
+        started = time.perf_counter()
+        sum(range(1_000_000))
+        per_million = min(per_million, time.perf_counter() - started)
+    started = time.perf_counter()
+    sum(range(int(1_000_000 * seconds / per_million)))
+    return time.perf_counter() - started
+
