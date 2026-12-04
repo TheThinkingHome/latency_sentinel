@@ -1,8 +1,8 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 4 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel times each automation run and judges it against its own normal. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
+This section covers how Latency Sentinel times each automation run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
 ### AUTO-01 Timed From Home Assistant's Own Trace
 
@@ -14,7 +14,7 @@ This section covers how Latency Sentinel times each automation run and judges it
 
 ### AUTO-02 Heard as It Starts, Read Once Finished
 
-**Latency Sentinel hears each run from the event Home Assistant fires as the run's actions start, and reads its trace 5 seconds later, then each 5 seconds until the run has been finished for a second.** The second lets a stall that ended with the run be recorded first (rule [AUTO-08](#auto-08-a-stall-that-held-it-up)).
+**Latency Sentinel hears each run from the event Home Assistant fires as the run's actions start, and reads its trace 5 seconds later, then each 5 seconds until the run has been finished for a second.** The second lets a stall that ended with the run be recorded first (rule [AUTO-08](#auto-08-delayed-or-delaying)).
 - **The run's trace is found by the run id the event carries,** or, before Home Assistant 2026.11 added it, by the context the run and its trace share.
 - **The timer runs only while a run is waiting to be read,** so a house where no automation runs gives it nothing to do.
 - **A run still going after 6 hours is let go;** at most 500 runs wait to be read at once.
@@ -29,23 +29,24 @@ This section covers how Latency Sentinel times each automation run and judges it
 - **Trigger to start:** from the change that triggered it, a state change or an event, to the moment the automation began. A trigger that waits on purpose, `for:` a while, or one with no change behind it, such as a time, has no figure here.
 - **Conditions:** from the moment it began to the moment its actions started, its variables and conditions included.
 - **Actions:** from the moment its actions started to the moment it finished.
-- **Each step:** from the step's own moment in the trace to the next step's, the last to the end of the run. The slowest step is kept, by where it is in the automation and what it was: the action it called, such as `light.turn_on`, or "step" for any other.
+- **Each step:** from the step's own moment in the trace to the next step of its own list, since those run one after another; the last of a list ends with the step that holds it, and the last of the run with the run. The slowest step is kept, by where it is in the automation and what it was: the action it called, such as `light.turn_on`, or "step" for any other.
+- **Steps in `parallel`:** the branches run side by side, so a step never ends at another branch's step. The last step of a branch is known to end only by the end of the whole block: it is marked "at most", and a step known exactly is named the slowest before it.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
 
 ### AUTO-04 Waiting on Purpose Is Not Counted
 
 **A `delay`, a `wait_template` or a `wait_for_trigger` is time the automation waits on purpose, and is left out of its own time.** What it is, is read from the automation's own configuration at the step's place in it. Steps that only hold others, such as `choose` or `if`, are never the slowest step.
-- **Its own time:** trigger to start, conditions and actions together, less the waiting.
+- **A delay's length** is the one Home Assistant recorded for it.
+- **Its own time:** trigger to start, conditions and actions together, less the time when some step waited on purpose and none worked, so a branch working while another waits counts as working.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
 
-### AUTO-05 Judged Against Its Own Normal
+### AUTO-05 Its Normal Is Kept Beside It
 
-**An automation's normal is the middle of the own times of its last 30 runs, once it has run at least 10 times. A run is late when its own time is at least three times its normal and at least half a second more than it.**
-- **Each automation has its own normal,** so a slow one is never late for being slow, only for being slower than it usually is.
-- **Until it has run 10 times,** a run has no normal and is never late.
-- **The run is judged before it joins the normal.**
+**An automation's normal is the middle of the own times of its last 30 runs, once it has run at least 10 times, and each run keeps the normal it was measured against.** A run is never flagged for its time alone: being slower than usual is shown beside the normal, and what flags a run is a stall (rule [AUTO-08](#auto-08-delayed-or-delaying)). James dropped the test of "three times its normal" on 4 December 2026, since some automations normally take over 20 seconds.
+- **Until it has run 10 times,** a run has no normal.
+- **The run's normal is taken before it joins the normal.**
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
 
@@ -57,14 +58,17 @@ This section covers how Latency Sentinel times each automation run and judges it
 
 ### AUTO-07 What Is Shown
 
-**The "Late automations today" sensor counts today's late runs, and starts again at midnight.** Its attributes describe the last late run: the automation, when it started, its own time, its normal, its slowest step and any stall that held it up.
-- **The diagnostics download lists** today's runs and late runs, the slowest run today, and up to 100 late runs with all their stages.
-- **It updates only when a late run is found, and at midnight,** never on a timer or for a run on time, so it adds nothing to Home Assistant's history on a day with no late run.
+**The "Automations delayed or delaying today" sensor counts today's runs that a stall delayed or that caused one, and starts again at midnight.** Its attributes describe the last such run: the automation, when it started, its own time, its normal, its slowest step, the integrations that delayed it, and those it caused to stall.
+- **The diagnostics download lists** today's runs and how many were delayed or delaying, the slowest run today, and up to 100 such runs with all their stages.
+- **It updates only when such a run is found, and at midnight,** never on a timer or for a run with no stall, so it adds nothing to Home Assistant's history on a day without one.
 
 *Proof:* [`test_sensor.py`](../tests/test_sensor.py), [`test_automations.py`](../tests/test_automations.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
 
-### AUTO-08 A Stall That Held It Up
+### AUTO-08 Delayed or Delaying
 
-**When a stall of the whole of Home Assistant overlapped a run, from its trigger to its end, the run names the stall's cause.** A run held up by another integration's stall is then explained by it, not blamed on the automation.
+**The purpose of timing automations is to show whether a run was delayed because Home Assistant was busy with something else, or held something else up (James, 4 December 2026). Each stall of the whole of Home Assistant during a run's own time, from its trigger to its end, is named by its cause, in one of two lists.**
+- **Delaying:** the stall was the run's own doing: in the automation's or a script's own code, such as a template, or in the integration of a step the run was running then, such as `llmvision` during an `llmvision.image_analyzer` step.
+- **Delayed by:** any other stall. The run was waiting on Home Assistant, not working slowly.
+- **Not while it only waits:** a stall wholly inside time the run spent only waiting on purpose delayed nothing, and is left out.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).

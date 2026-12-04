@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 4 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -8,7 +8,8 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 **When the watchdog sees the same callback at two looks in a row, its thread takes a snapshot of what Home Assistant's event loop is running at that moment, and the stall carries it.** While the stall lasts, it takes another each second, up to five, since a long stall can move through more than one piece of code.
 - **The snapshot is taken while the loop is stuck,** never after, so it shows the code that held it.
-- **A stall shorter than the moment of the first snapshot can end before it is taken,** and is then recorded with its cause unknown (rule [CAUSE-05](#cause-05-an-unknown-cause-is-said-to-be-unknown)).
+- **A callback seen at one look only** is too short for the watchdog to time. The look that saw it takes a snapshot, which costs nothing while the loop is waiting, as it is at most looks; the last 8 are kept. A stall the check then records names what that look saw, when the look fell within it (rule [LOOP-03](Rulebook__02_LOOP_Main_Loop.md#loop-03-what-is-recorded-as-a-stall)).
+- **A stall no look saw** is recorded with its cause unknown (rule [CAUSE-05](#cause-05-an-unknown-cause-is-said-to-be-unknown)).
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
 
@@ -52,5 +53,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 **Python reports when it starts and stops clearing out memory; Latency Sentinel times each clearing and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept clearing overlapped is named `python`, with the library `gc`,** and the age of the memory cleared and how long it took, since no integration's code runs while Python clears memory.
 - **Its cost:** two clock readings for each clearing, on whichever thread Python clears memory from. The diagnostics count the clearings heard, so the cost on a house can be worked out.
 - **Named first:** a kept clearing names the hold even if the loop was waiting or running other code.
+- **Known from its start:** a clearing still going when the watchdog wakes, 0.05 seconds or more so far, names the hold too. The watchdog can wake while Python's report of the end is being written down, or while code Python runs as part of the clearing is running; either way the clearing is the cause, not that code.
+- **Never named itself:** the clock's own line is taken off the snapshot before the cause is named, so a hold is never blamed on Latency Sentinel's clock.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).

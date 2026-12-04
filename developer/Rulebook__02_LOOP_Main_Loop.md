@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 4 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -21,8 +21,8 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-03 What Is Recorded as a Stall
 
-**A stall is recorded when the watchdog sees one callback hold the event loop for 0.1 seconds or more: when it ended, how long it lasted, and what Home Assistant was running.**
-- **A late check the watchdog did not see is a stall too.** A check 0.1 seconds or more late, with no watchdog stall reported within half a second either side of it, is recorded as a stall seen by the check: its length is the check's lateness, a lower bound, and its cause is unknown. It was held where the watchdog could not look, such as inside compiled code, or was two shorter stalls back to back. Each stall says which saw it.
+**A stall is recorded when the watchdog sees one callback hold the event loop at two looks in a row: when it ended, how long it lasted, and what Home Assistant was running.**
+- **A late check the watchdog did not see is a stall too.** A check 0.1 seconds or more late, with no watchdog stall reported within half a second either side of it, is recorded as a stall seen by the check: its length is the check's lateness, a lower bound. It was shorter than two looks, held where the watchdog could not look, such as inside compiled code, or was two shorter stalls back to back. Its cause is the code one look saw running during it, if any (rule [CAUSE-01](Rulebook__05_CAUSE_Causes.md#cause-01-a-stall-names-what-was-running)), and otherwise unknown. Each stall says which saw it.
 - **The 0.1-second floor is provisional.** The counts of lateness give the real spread, and the floor is set from them before the dashboard shows a count of stalls.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
@@ -66,7 +66,8 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-09 The Watchdog Times Each Stall
 
-**While monitoring is on, a watchdog thread looks each 0.1 seconds at which callback Home Assistant's event loop is running.** The same callback seen at two looks in a row has held the loop for at least a tenth of a second: a stall. When it is no longer seen, the stall is over.
+**While monitoring is on, a watchdog thread looks each 0.2 seconds at which callback Home Assistant's event loop is running.** The same callback seen at two looks in a row has held the loop for at least a fifth of a second: a stall. When it is no longer seen, the stall is over.
+- **Why 0.2 seconds** (James, 4 December 2026): the looks are most of Latency Sentinel's cost, and looking half as often roughly halves the watchdog's. A stall too short to be seen at two looks is timed by the check, and named by the one look that saw it, if one did (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
 - **Its length:** the looks bound its start and its end to within one look each; the middle of the shortest and longest it can have been is recorded, within one look of the truth.
 - **The thread asks nothing of the loop.** It reads which code the loop is running from outside it, so a free loop is never woken for it; the loop hears from the thread only when a stall has ended.
 - **An idle loop is not walked.** When the loop's innermost frame is its wait for the next event, the look ends there.
@@ -75,7 +76,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-10 A Stall That Holds All of Python
 
-**Some code holds the whole of Python, not only the loop: one long call into compiled code, or Python clearing out memory. The watchdog cannot look while it lasts, so its next look comes late, and a look 0.25 seconds or more after the last is recorded as a stall of that kind.**
+**Some code holds the whole of Python, not only the loop: one long call into compiled code, or Python clearing out memory. The watchdog cannot look while it lasts, so its next look comes late, and a look 0.35 seconds or more after the last, more than half a look late, is recorded as a stall of that kind.**
 - **Its length:** the hold began after the last look and ended as the late look woke; the middle of what it can have been is recorded, within one look of the truth.
 - **Seen once:** a hold inside a callback the watchdog was already timing as a stall, or one still running at the late look or the look after, is part of that stall and is timed as an ordinary one (rule [LOOP-09](#loop-09-the-watchdog-times-each-stall)) and not recorded twice. The once-a-second check does not record it again either (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
 - **What saw it:** recorded as seen by "held".
