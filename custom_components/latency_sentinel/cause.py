@@ -58,9 +58,15 @@ class Cause:
 
 UNKNOWN = Cause(None, None, (), 0)
 
-# Python clearing out its oldest memory holds every thread, the loop's
-# included; no integration's code is running then (rule CAUSE-07).
-MEMORY_CLEARED = Cause("python", "gc", ("Python clearing out its oldest memory",), 0)
+# Code on another thread held all of Python while the event loop was
+# waiting for work: no code of the loop's is to blame (rule CAUSE-06).
+ANOTHER_THREAD = Cause("another_thread", None, ("held by code outside the event loop, which was waiting",), 0)
+
+
+def memory_cleared(seconds: float, generation: int) -> Cause:
+    """Python clearing out memory holds every thread, the loop's included;
+    no integration's code is running then (rule CAUSE-07)."""
+    return Cause("python", "gc", (f"Python clearing out memory: generation {generation}, {seconds:.3f} s",), 0)
 
 
 def take_snapshot(thread_id: int) -> list[Frame]:

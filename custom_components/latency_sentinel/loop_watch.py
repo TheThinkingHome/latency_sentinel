@@ -29,7 +29,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
-from .cause import MEMORY_CLEARED, UNKNOWN, Cause, Frame, name_cause
+from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
     DEFAULT_STORAGE_WRITE_MINUTES,
     CHECK_INTERVAL_SECONDS,
@@ -267,15 +267,23 @@ class LoopWatch:
         self.record_stall(seconds, name_cause(snapshots))
 
     @callback
-    def _python_held(self, seconds: float, snapshot: list[Frame], memory_cleared: bool) -> None:
+    def _python_held(
+        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None
+    ) -> None:
         """Take a stall that held the whole of Python, from the watchdog's
-        late look (rule LOOP-10). Python clearing out its oldest memory
-        meanwhile is named as the cause (rule CAUSE-07); otherwise the
-        snapshot taken on waking names it (rule CAUSE-06)."""
+        late look (rule LOOP-10). Python clearing out memory meanwhile is
+        named as the cause (rule CAUSE-07); a hold the loop's own thread
+        took little part in names another thread; otherwise the snapshot taken on waking
+        names it (rule CAUSE-06)."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
         self._last_watchdog_stall_at = self.hass.loop.time()
-        cause = MEMORY_CLEARED if memory_cleared else name_cause([snapshot])
+        if cleanup is not None:
+            cause = memory_cleared(*cleanup)
+        elif elsewhere:
+            cause = ANOTHER_THREAD
+        else:
+            cause = name_cause([snapshot])
         self.record_stall(seconds, cause, seen_by="held")
 
     @callback
@@ -366,6 +374,7 @@ class LoopWatch:
                 "looks": self.watchdog.looks,
                 "look_seconds": LOOK_SECONDS,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
+                "memory_clearings_heard": self.watchdog.cleanups.count,
             },
             "automation_runs": {
                 "runs_read": self.automations.runs_read,
