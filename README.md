@@ -56,7 +56,7 @@ Version 0.0.3 records each time Home Assistant stalls, how long it lasted, and t
 | **Automations and scripts** | Automations timed, in development; scripts planned |
 | **Commands** | Planned |
 | **History and counts** | Kept, in development |
-| **Notifications** | Planned |
+| **Notifications** | None, by design: a database and a dashboard |
 
 ## Installation
 
