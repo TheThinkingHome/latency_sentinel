@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.3 (2026-12-04)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -54,6 +54,6 @@ STORAGE_WRITE_MINUTES_RANGE: Final = (1, 20)
 # The signal the sensors listen on, sent only when a stall is recorded,
 # at midnight, and when monitoring starts or stops (rule CFG-03).
 SIGNAL_UPDATED: Final = f"{DOMAIN}_updated"
-# Sent only when a late automation run is found, so only the sensor that
-# shows them redraws (rule AUTO-07).
-SIGNAL_LATE_AUTOMATION: Final = f"{DOMAIN}_late_automation"
+# Sent only when a run delayed by a stall, or causing one, is found, so
+# only the sensor that shows them redraws (rule AUTO-07).
+SIGNAL_AUTOMATION_STALLED: Final = f"{DOMAIN}_automation_stalled"

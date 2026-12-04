@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.3 (2026-12-04)
 
 """What Home Assistant was running when it stalled.
 
@@ -76,7 +76,11 @@ def take_snapshot(thread_id: int) -> list[Frame]:
     It reads the code objects' names and line numbers and nothing else:
     no source lines, no values (rule CAUSE-04).
     """
-    frame = sys._current_frames().get(thread_id)
+    return snapshot_of(sys._current_frames().get(thread_id))
+
+
+def snapshot_of(frame: Any) -> list[Frame]:
+    """A stack from its innermost frame, names only (rule CAUSE-04)."""
     frames: list[Frame] = []
     while frame is not None and len(frames) < SNAPSHOT_DEPTH:
         code = frame.f_code

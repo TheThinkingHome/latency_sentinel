@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.3 (2026-12-04)
 
 """The two sensors that show today's stalls (rule CFG-03).
 
@@ -28,7 +28,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.loader import async_get_integration
 
 from . import LatencySentinelConfigEntry
-from .const import DOMAIN, SIGNAL_LATE_AUTOMATION, SIGNAL_UPDATED
+from .const import DOMAIN, SIGNAL_AUTOMATION_STALLED, SIGNAL_UPDATED
 from .entity import LatencySentinelEntity
 
 
@@ -45,7 +45,7 @@ async def async_setup_entry(
             WorstStallTodaySensor(watch, entry.entry_id, "worst_stall_today", version),
             LastStallSensor(watch, entry.entry_id, "last_stall", version),
             OwnProcessorTimeSensor(watch, entry.entry_id, "own_processor_time", version),
-            LateAutomationsTodaySensor(watch, entry.entry_id, "late_automations_today", version),
+            StalledAutomationsTodaySensor(watch, entry.entry_id, "automations_delayed_or_delaying_today", version),
         ]
     )
 
@@ -134,29 +134,30 @@ class OwnProcessorTimeSensor(StallSensor):
         }
 
 
-class LateAutomationsTodaySensor(StallSensor):
-    """How many automation runs today were late against their own normal,
+class StalledAutomationsTodaySensor(StallSensor):
+    """How many automation runs today a stall delayed, or that caused one,
     with the last one's details beside it (rule AUTO-07)."""
 
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
 
     async def async_added_to_hass(self) -> None:
-        """Also redraw when a late run is found."""
+        """Also redraw when such a run is found."""
         await super().async_added_to_hass()
         self.async_on_remove(
-            async_dispatcher_connect(self.hass, SIGNAL_LATE_AUTOMATION, self._updated)
+            async_dispatcher_connect(self.hass, SIGNAL_AUTOMATION_STALLED, self._updated)
         )
 
     @property
     def native_value(self) -> int:
-        """Late runs today; 0 at midnight."""
-        return self.watch.automations.late_today
+        """Such runs today; 0 at midnight."""
+        return self.watch.automations.stalled_today
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        """The last late run: which automation, when, its own time, its
-        normal, its slowest step, and any stall that held it up."""
-        run = self.watch.automations.last_late
+        """The last such run: which automation, when, its own time, its
+        normal, its slowest step, and the stalls that delayed it or that
+        it caused."""
+        run = self.watch.automations.last_stalled
         if run is None:
             return None
         return {
@@ -165,6 +166,7 @@ class LateAutomationsTodaySensor(StallSensor):
             "own_seconds": round(run.own_seconds, 3),
             "normal_seconds": None if run.normal_seconds is None else round(run.normal_seconds, 3),
             "slowest_step": None if run.slowest is None else run.slowest.kind,
-            "held_up_by": ", ".join(run.held_up_by) or None,
+            "delayed_by": ", ".join(run.delayed_by) or None,
+            "delaying": ", ".join(run.delaying) or None,
         }
 

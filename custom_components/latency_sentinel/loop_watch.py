@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-04)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -10,7 +10,7 @@ Two measures run together while monitoring is on. A check is due each
 second on a fixed schedule, and how late it ran is counted in its range:
 that is the spread of how late Home Assistant runs (rules LOOP-01,
 LOOP-02). The watchdog, from a thread of its own, sees each stall, times
-it to within a tenth of a second and brings what Home Assistant was
+it to within a fifth of a second and brings what Home Assistant was
 running (rules LOOP-03, LOOP-09, CAUSE-01). The check does as little as
 it can: two clocks and a count.
 """
@@ -254,7 +254,15 @@ class LoopWatch:
         last = self._last_watchdog_stall_at
         if last is not None and abs(last - ran_at) <= CHECK_STALL_SETTLE_SECONDS:
             return
-        self.record_stall(lateness, UNKNOWN, seen_by="check")
+        self.record_stall(lateness, self._seen_once_during(ran_at - lateness, ran_at), seen_by="check")
+
+    def _seen_once_during(self, began: float, ended: float) -> Cause:
+        """The cause from a look that saw the loop busy once inside this
+        stretch, or unknown (rules CAUSE-01, CAUSE-05)."""
+        for seen_at, snapshot in reversed(list(self.watchdog.seen_once)):
+            if began - LOOK_SECONDS <= seen_at <= ended:
+                return name_cause([snapshot])
+        return UNKNOWN
 
     @callback
     def _stall_ended(self, seconds: float, snapshots: list[list[Frame]]) -> None:

@@ -2,14 +2,14 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-04)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
 Home Assistant's event loop runs one callback at a time, and each runs
-inside asyncio's own `Handle._run`. Each 0.1 seconds the thread looks
+inside asyncio's own `Handle._run`. Each 0.2 seconds the thread looks
 at which callback the loop thread is running. The same callback seen at
-two looks in a row has held the loop for at least a tenth of a second:
+two looks in a row has held the loop for at least a fifth of a second:
 a stall. When it is no longer seen, the stall is over, and the looks
 bound its start and its end to within one look each (rule LOOP-09).
 While it lasts, the thread keeps snapshots of what the loop is running,
@@ -41,11 +41,12 @@ import time
 from collections.abc import Callable
 from types import FrameType
 
-from .cause import Frame, take_snapshot
+from .cause import Frame, snapshot_of, take_snapshot
 from .const import LOGGER
 
-# One look each 0.1 seconds (rule LOOP-09).
-LOOK_SECONDS = 0.1
+# One look each 0.2 seconds (rule LOOP-09). Stalls shorter than two
+# looks are timed by the check alone, without a cause.
+LOOK_SECONDS = 0.2
 
 # Snapshots: the first at the second sighting of a stall, then one each
 # second while it lasts, up to five (rule CAUSE-01).
@@ -54,9 +55,12 @@ SNAPSHOTS_PER_STALL = 5
 
 THREAD_NAME = "latency_sentinel_watchdog"
 
+# The callbacks seen at one look that are kept, the newest last.
+SEEN_ONCE_KEPT = 8
+
 # A look this late means the whole of Python was held: the thread could
 # not run at all (rule LOOP-10).
-HELD_LOOK_SECONDS = 0.25
+HELD_LOOK_SECONDS = 0.35
 
 # How asyncio names the frames that run one callback on the loop; a
 # test checks these against the Python each harness runs.
@@ -119,17 +123,22 @@ class CleanupClock:
         self.long: deque[tuple[float, float, int]] = deque(maxlen=CLEANUPS_KEPT)
         self.count = 0
         self._began = 0.0
+        self.running: tuple[float, int] | None = None
         self._installed = False
 
     def __call__(self, phase: str, info: dict) -> None:
-        """Python's report: the start or the stop of one clearing."""
+        """Python's report: the start or the stop of one clearing. The
+        clearing is known from its start, so the watchdog waking before
+        the stop is written down still finds it (rule CAUSE-07)."""
         if phase == "start":
             self._began = time.monotonic()
+            self.running = (self._began, int(info.get("generation", -1)))
             return
         ended = time.monotonic()
         self.count += 1
         if ended - self._began >= CLEANUP_KEPT_SECONDS:
             self.long.append((ended, ended - self._began, int(info.get("generation", -1))))
+        self.running = None
 
     def start(self) -> None:
         """Ask Python for its reports."""
@@ -142,6 +151,7 @@ class CleanupClock:
         if self._installed:
             gc.callbacks.remove(self)
             self._installed = False
+        self.running = None
 
     def during(self, began: float, ended: float) -> tuple[float, int] | None:
         """The longest clearing that overlapped a stretch of time: its
@@ -150,7 +160,28 @@ class CleanupClock:
         for end, seconds, generation in list(self.long):
             if end - seconds <= ended and end >= began and (found is None or seconds > found[0]):
                 found = (seconds, generation)
+        # A clearing not yet reported as stopped, long enough so far.
+        running = self.running
+        if running is not None:
+            so_far = ended - running[0]
+            if so_far >= CLEANUP_KEPT_SECONDS and (found is None or so_far > found[0]):
+                found = (so_far, running[1])
         return found
+
+
+def without_the_clock(snapshot: list[Frame]) -> list[Frame]:
+    """A snapshot without the clearing clock's own line at its innermost
+    end: the clock runs only as Python clears memory, and is never the
+    cause (rule CAUSE-07)."""
+    code = CleanupClock.__call__.__code__
+    start = 0
+    while (
+        start < len(snapshot)
+        and snapshot[start][2] == code.co_name
+        and snapshot[start][0] == code.co_filename
+    ):
+        start += 1
+    return snapshot[start:] if start else snapshot
 
 
 class Watchdog:
@@ -176,6 +207,10 @@ class Watchdog:
         self.looks = 0
         self.thread_cpu_seconds = 0.0
         self.cleanups = CleanupClock()
+        # Callbacks seen at one look only: when, and what was running.
+        # Too short for the watchdog to time; the check times them and
+        # these name them (rule CAUSE-01).
+        self.seen_once: deque[tuple[float, list[Frame]]] = deque(maxlen=SEEN_ONCE_KEPT)
         self._loop_cpu_clock: int | None = None
 
     @property
@@ -215,7 +250,7 @@ class Watchdog:
         self.cleanups.stop()
 
     def _run(self, stopping: list[bool], cpu_before: float) -> None:
-        """Look each tenth of a second; report each stall as it ends."""
+        """Look each fifth of a second; report each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
         loop_clock = self._loop_cpu_clock
@@ -223,6 +258,7 @@ class Watchdog:
         first_seen = last_seen = previous_look = before_first = time.monotonic()
         sightings = 0
         snapshots: list[list[Frame]] = []
+        first_snapshot: list[Frame] = []
         next_snapshot = 0.0
         pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, FrameType | None] | None = None
         while not stopping[0]:
@@ -256,14 +292,16 @@ class Watchdog:
                 else:
                     elsewhere = loop_frame is not None and is_waiting(loop_frame)
                 cleanup = self.cleanups.during(previous_look, now)
-                pending_hold = (gap - LOOK_SECONDS / 2, take_snapshot(thread_id), elsewhere, cleanup, callback)
+                pending_hold = (gap - LOOK_SECONDS / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, callback)
             if callback is not None and callback is held:
                 sightings += 1
                 last_seen = now
                 if len(snapshots) < SNAPSHOTS_PER_STALL and now >= next_snapshot:
-                    snapshots.append(take_snapshot(thread_id))
+                    snapshots.append(without_the_clock(take_snapshot(thread_id)))
                     next_snapshot = now + SNAPSHOT_EVERY_SECONDS
             else:
+                if sightings == 1 and first_snapshot:
+                    self.seen_once.append((first_seen, first_snapshot))
                 if sightings >= 2:
                     # Started between the look before the first sighting
                     # and the first; ended between the last sighting and
@@ -279,6 +317,8 @@ class Watchdog:
                 # the last look (rule LOOP-10).
                 first_seen = previous_look + LOOK_SECONDS if gap >= HELD_LOOK_SECONDS else now
                 sightings = 1 if callback is not None else 0
+                # Read only when the loop is busy at a look, which is rare.
+                first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
                 snapshots = []
                 next_snapshot = 0.0
             del loop_frame, callback

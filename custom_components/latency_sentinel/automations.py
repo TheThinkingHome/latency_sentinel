@@ -2,10 +2,10 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.3 (2026-12-04)
 
-"""Late automations: each run timed in stages and judged against its own
-normal.
+"""Automations delayed or delaying: each run timed in stages, and the
+stalls during it named, as holding it up or as caused by it.
 
 Home Assistant already times each automation run for its trace: the
 moment it was triggered, each step and the moment it finished. Latency
@@ -17,7 +17,9 @@ only while a run is waiting to be read (rule AUTO-02).
 
 Time an automation spends waiting on purpose, a delay or a wait, is
 not counted against it (rule AUTO-04). What is left is its own time,
-judged against the same automation's normal (rule AUTO-05).
+kept beside the same automation's normal (rule AUTO-05). A stall during
+that time either delayed the run, or was caused by the run's own steps
+(rule AUTO-08).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
-from .const import LOGGER, SIGNAL_LATE_AUTOMATION
+from .const import LOGGER, SIGNAL_AUTOMATION_STALLED
 
 if TYPE_CHECKING:
     from .loop_watch import Stall
@@ -61,13 +63,14 @@ RUNS_WAITING_AT_MOST = 500
 # once it has at least the fewest (rule AUTO-05).
 RUNS_FOR_NORMAL = 30
 FEWEST_RUNS_FOR_NORMAL = 10
-# Late: at least three times its normal and at least half a second over
-# it (rule AUTO-05).
-LATE_TIMES_NORMAL = 3.0
-LATE_SECONDS_OVER_NORMAL = 0.5
 
-# Late runs listed in the diagnostics each day (rule AUTO-07).
-LATE_RUNS_KEPT_PER_DAY = 100
+# Runs delayed or delaying listed in the diagnostics each day
+# (rule AUTO-07).
+STALLED_RUNS_KEPT_PER_DAY = 100
+
+# A stall in these names the run's own machinery: its templates and
+# conditions, or the script it is (rule AUTO-08).
+OWN_CODE = ("automation", "script")
 
 # Steps that wait on purpose (rule AUTO-04).
 WAIT_STEPS = ("delay", "wait_template", "wait_for_trigger")
@@ -81,6 +84,9 @@ class Step:
     path: str
     kind: str
     seconds: float
+    # True when the step was the last of a branch of `parallel`: its end
+    # is known only as the end of the whole block (rule AUTO-04).
+    at_most: bool = False
 
 
 @dataclass(slots=True)
@@ -97,8 +103,18 @@ class AutomationRun:
     own_seconds: float
     slowest: Step | None
     normal_seconds: float | None = None
-    late: bool = False
-    held_up_by: list[str] = field(default_factory=list)
+    delayed_by: list[str] = field(default_factory=list)
+    delaying: list[str] = field(default_factory=list)
+    # Read from the trace, used to judge the stalls, not kept: each
+    # working step with its integration, and the stretches when the
+    # run only waited on purpose.
+    working: list[tuple[datetime, datetime, str]] = field(default_factory=list, repr=False)
+    waiting_only: list[tuple[datetime, datetime]] = field(default_factory=list, repr=False)
+
+    @property
+    def stalled(self) -> bool:
+        """Delayed by a stall, or the cause of one (rule AUTO-08)."""
+        return bool(self.delayed_by or self.delaying)
 
     @property
     def local_date(self) -> str:
@@ -113,7 +129,6 @@ class AutomationRun:
             "started_utc": self.started.isoformat(),
             "own_seconds": round(self.own_seconds, 4),
             "normal_seconds": None if self.normal_seconds is None else round(self.normal_seconds, 4),
-            "late": self.late,
             "stages": {
                 "trigger_to_start": None if self.trigger_seconds is None else round(self.trigger_seconds, 4),
                 "conditions": round(self.conditions_seconds, 4),
@@ -122,8 +137,14 @@ class AutomationRun:
             },
             "slowest_step": None
             if self.slowest is None
-            else {"path": self.slowest.path, "kind": self.slowest.kind, "seconds": round(self.slowest.seconds, 4)},
-            "held_up_by": self.held_up_by,
+            else {
+                "path": self.slowest.path,
+                "kind": self.slowest.kind,
+                "seconds": round(self.slowest.seconds, 4),
+                "at_most": self.slowest.at_most,
+            },
+            "delayed_by": self.delayed_by,
+            "delaying": self.delaying,
         }
 
 
@@ -150,8 +171,8 @@ class AutomationWatch:
         self._unsub_event: CALLBACK_TYPE | None = None
         self._unsub_read: CALLBACK_TYPE | None = None
         self.runs_today = 0
-        self.late_today = 0
-        self.late_runs: list[AutomationRun] = []
+        self.stalled_today = 0
+        self.stalled_runs: list[AutomationRun] = []
         self.slowest_today: AutomationRun | None = None
         self.unwritten: list[AutomationRun] = []
         self.runs_read = 0
@@ -185,8 +206,8 @@ class AutomationWatch:
     def new_day(self) -> None:
         """Start the day's counts again at midnight (rule AUTO-07)."""
         self.runs_today = 0
-        self.late_today = 0
-        self.late_runs = []
+        self.stalled_today = 0
+        self.stalled_runs = []
         self.slowest_today = None
 
     def restore(self, normals: dict[str, list[float]], today: Iterable[AutomationRun]) -> None:
@@ -233,7 +254,7 @@ class AutomationWatch:
         self._unsub_read = None
         started = time.perf_counter()
         traces = self.hass.data.get(TRACE_DATA) or {}
-        late = False
+        stalled = False
         for wait_id, waiting in list(self._waiting.items()):
             trace = _find_trace(traces, waiting)
             if trace is None:
@@ -259,25 +280,24 @@ class AutomationWatch:
                 continue
             if run is not None:
                 self._judge(run)
-                late = late or run.late
+                stalled = stalled or run.stalled
         if self._waiting:
             self._unsub_read = async_call_later(self.hass, READ_AFTER_SECONDS, self._read_finished)
         self.processor_seconds += time.perf_counter() - started
-        if late:
-            async_dispatcher_send(self.hass, SIGNAL_LATE_AUTOMATION)
+        if stalled:
+            async_dispatcher_send(self.hass, SIGNAL_AUTOMATION_STALLED)
 
     # ------------------------------------------------------------ judging
 
     def _judge(self, run: AutomationRun) -> None:
-        """Judge a run against its own normal, then add it to the normal
-        (rule AUTO-05), and name any stall that held it up (rule AUTO-08)."""
+        """Keep the run's normal beside it, then add the run to the
+        normal (rule AUTO-05), and name the stalls during it, as delaying
+        it or caused by it (rule AUTO-08)."""
         history = self._normals.setdefault(run.entity_id, deque(maxlen=RUNS_FOR_NORMAL))
         if len(history) >= FEWEST_RUNS_FOR_NORMAL:
-            normal = statistics.median(history)
-            run.normal_seconds = normal
-            run.late = run.own_seconds >= max(normal * LATE_TIMES_NORMAL, normal + LATE_SECONDS_OVER_NORMAL)
+            run.normal_seconds = statistics.median(history)
         history.append(run.own_seconds)
-        run.held_up_by = stalls_during(self._stalls(), run)
+        run.delayed_by, run.delaying = stalls_during(self._stalls(), run)
         self.runs_read += 1
         self._count(run)
         self.unwritten.append(run)
@@ -286,32 +306,32 @@ class AutomationWatch:
         self.runs_today += 1
         if self.slowest_today is None or run.own_seconds > self.slowest_today.own_seconds:
             self.slowest_today = run
-        if run.late:
-            self.late_today += 1
-            if len(self.late_runs) < LATE_RUNS_KEPT_PER_DAY:
-                self.late_runs.append(run)
+        if run.stalled:
+            self.stalled_today += 1
+            if len(self.stalled_runs) < STALLED_RUNS_KEPT_PER_DAY:
+                self.stalled_runs.append(run)
 
     @property
-    def last_late(self) -> AutomationRun | None:
-        """Today's most recent late run."""
-        return self.late_runs[-1] if self.late_runs else None
+    def last_stalled(self) -> AutomationRun | None:
+        """Today's most recent run delayed or delaying."""
+        return self.stalled_runs[-1] if self.stalled_runs else None
 
     def summary(self) -> dict[str, Any]:
         """For the diagnostics (rule AUTO-07)."""
         return {
             "watching": self.watching,
             "runs_today": self.runs_today,
-            "late_today": self.late_today,
+            "delayed_or_delaying_today": self.stalled_today,
             "automations_with_a_normal": sum(
                 1 for history in self._normals.values() if len(history) >= FEWEST_RUNS_FOR_NORMAL
             ),
             "waiting_to_be_read": len(self._waiting),
             "runs_let_go": self.runs_let_go,
             "slowest_today": None if self.slowest_today is None else self.slowest_today.as_dict(),
-            "late_runs": {
-                "listed": len(self.late_runs),
-                "kept_at_most": LATE_RUNS_KEPT_PER_DAY,
-                "runs": [run.as_dict() for run in self.late_runs],
+            "delayed_or_delaying_runs": {
+                "listed": len(self.stalled_runs),
+                "kept_at_most": STALLED_RUNS_KEPT_PER_DAY,
+                "runs": [run.as_dict() for run in self.stalled_runs],
             },
         }
 
@@ -342,29 +362,35 @@ def measure(waiting: _Waiting, trace: Any, short: dict[str, Any]) -> AutomationR
         return None
     elements = sorted(_elements(trace), key=lambda item: item[0])
     trigger_seconds = None
-    steps: list[tuple[datetime, str]] = []
+    steps: list[tuple[datetime, str, Any]] = []
     for stamp, path, element in elements:
         if path.startswith("trigger"):
             source = _trigger_time(element)
             if source is not None and started >= source:
                 trigger_seconds = (started - source).total_seconds()
         elif path.startswith("action/"):
-            steps.append((stamp, path))
+            steps.append((stamp, path, element))
     actions_started = max(waiting.actions_started, started)
     conditions_seconds = (actions_started - started).total_seconds()
     actions_seconds = max((finished - actions_started).total_seconds(), 0.0)
     config = getattr(trace, "_config", None) or {}
-    waiting_seconds = 0.0
+    waits: list[tuple[datetime, datetime]] = []
+    working: list[tuple[datetime, datetime, str]] = []
     slowest: Step | None = None
-    for index, (stamp, path) in enumerate(steps):
-        until = steps[index + 1][0] if index + 1 < len(steps) else finished
-        seconds = max((until - stamp).total_seconds(), 0.0)
+    for (stamp, path, element), (ended, at_most) in zip(steps, step_ends(steps, finished), strict=True):
         kind = step_kind(config, path)
         if kind == "wait":
-            waiting_seconds += seconds
-        elif kind != "group" and (slowest is None or seconds > slowest.seconds):
-            slowest = Step(path, kind, seconds)
-    waiting_seconds = min(waiting_seconds, actions_seconds)
+            waits.append((stamp, _wait_end(element, stamp, ended)))
+            continue
+        if kind == "group":
+            continue
+        working.append((stamp, ended, kind.split(".", 1)[0] if "." in kind else ""))
+        step = Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most)
+        if slowest is None or _slower(step, slowest):
+            slowest = step
+    # Waiting on purpose is the time some branch waited and none worked.
+    waiting_only = _less(waits, [(start, end) for start, end, _domain in working])
+    waiting_seconds = min(sum((end - start).total_seconds() for start, end in waiting_only), actions_seconds)
     own = (trigger_seconds or 0.0) + conditions_seconds + actions_seconds - waiting_seconds
     return AutomationRun(
         waiting.entity_id,
@@ -376,7 +402,106 @@ def measure(waiting: _Waiting, trace: Any, short: dict[str, Any]) -> AutomationR
         waiting_seconds,
         own,
         slowest,
+        working=working,
+        waiting_only=waiting_only,
     )
+
+
+def _slower(step: Step, than: Step) -> bool:
+    """A step known exactly ranks before one known only to within its
+    block; then the longer is the slower (rule AUTO-04)."""
+    if step.at_most != than.at_most:
+        return not step.at_most
+    return step.seconds > than.seconds
+
+
+def step_ends(steps: list[tuple[datetime, str, Any]], finished: datetime) -> list[tuple[datetime, bool]]:
+    """When each step ended, from the steps in time order: at the next
+    step of its own list, since the steps of a list run one after
+    another, or else with the step that holds it. Branches of `parallel`
+    run side by side, so a branch's last step is known to end only by
+    the end of the whole block: at most (rule AUTO-04)."""
+    ends: dict[int, tuple[datetime, bool]] = {}
+
+    def end_of(index: int) -> tuple[datetime, bool]:
+        if index in ends:
+            return ends[index]
+        stamp, path, _element = steps[index]
+        in_list, _position = path.rsplit("/", 1)
+        side_by_side = in_list.rsplit("/", 1)[-1] == "parallel"
+        if not side_by_side:
+            for later_stamp, later_path, _later in steps[index + 1 :]:
+                if later_path.rsplit("/", 1)[0] == in_list:
+                    ends[index] = (later_stamp, False)
+                    return ends[index]
+        holder = _holder(steps, index)
+        if holder is None:
+            found = (finished, False)
+        else:
+            holder_end, holder_at_most = end_of(holder)
+            found = (holder_end, holder_at_most or _in_parallel(path, steps[holder][1]))
+        ends[index] = found
+        return found
+
+    return [end_of(index) for index in range(len(steps))]
+
+
+def _holder(steps: list[tuple[datetime, str, Any]], index: int) -> int | None:
+    """The latest step started at or before this one whose path holds it."""
+    stamp, path, _element = steps[index]
+    best: int | None = None
+    for other, (other_stamp, other_path, _other) in enumerate(steps[:index]):
+        if other_stamp <= stamp and path.startswith(other_path + "/") and (
+            best is None or len(other_path) >= len(steps[best][1])
+        ):
+            best = other
+    return best
+
+
+def _in_parallel(path: str, holder_path: str) -> bool:
+    """Whether a `parallel` lies between a step and the step holding it."""
+    return "/parallel/" in "/" + path[len(holder_path) :] + "/"
+
+
+def _wait_end(element: Any, stamp: datetime, ended: datetime) -> datetime:
+    """A delay's own end, from the length Home Assistant recorded for it,
+    or else the end of its place in the run (rule AUTO-04)."""
+    result = getattr(element, "_result", None) or {}
+    delay = result.get("delay") if isinstance(result, dict) else None
+    if isinstance(delay, (int, float)) and delay >= 0:
+        return min(stamp + timedelta(seconds=delay), ended)
+    return ended
+
+
+def _less(spans: list[tuple[datetime, datetime]], less: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """The stretches covered by the spans and not by any of the others."""
+    removed = _merged(less)
+    left: list[tuple[datetime, datetime]] = []
+    for start, end in _merged(spans):
+        cursor = start
+        for cut_start, cut_end in removed:
+            if cut_end <= cursor or cut_start >= end:
+                continue
+            if cut_start > cursor:
+                left.append((cursor, cut_start))
+            cursor = max(cursor, cut_end)
+            if cursor >= end:
+                break
+        if cursor < end:
+            left.append((cursor, end))
+    return left
+
+
+def _merged(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(spans):
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _elements(trace: Any) -> Iterable[tuple[datetime, str, Any]]:
@@ -434,16 +559,26 @@ def step_kind(config: dict[str, Any], path: str) -> str:
     return "step"
 
 
-def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> list[str]:
-    """The integrations whose stalls overlapped the run's own time
-    (rule AUTO-08)."""
+def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str], list[str]]:
+    """The integrations whose stalls fell in the run's own time, not
+    while it only waited on purpose: those that delayed it, and those the
+    run caused, its own machinery or the integration of a step it was
+    running then (rule AUTO-08)."""
     began = run.started - timedelta(seconds=run.trigger_seconds or 0.0)
     ended = run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds)
-    names: list[str] = []
+    delayed_by: list[str] = []
+    delaying: list[str] = []
     for stall in stalls:
         stall_began = stall.ended - timedelta(seconds=stall.seconds)
-        if stall_began <= ended and stall.ended >= began:
-            name = stall.cause.integration or "unknown"
-            if name not in names:
-                names.append(name)
-    return names
+        if stall_began > ended or stall.ended < began:
+            continue
+        if any(start <= stall_began and stall.ended <= end for start, end in run.waiting_only):
+            continue
+        name = stall.cause.integration or "unknown"
+        caused = name in OWN_CODE or any(
+            domain == name and start <= stall.ended and end >= stall_began for start, end, domain in run.working
+        )
+        names = delaying if caused else delayed_by
+        if name not in names:
+            names.append(name)
+    return delayed_by, delaying
