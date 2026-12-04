@@ -42,14 +42,15 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 ### CAUSE-06 A Hold of All of Python Is Named on Waking
 
 **When the whole of Python was held (rule [LOOP-10](Rulebook__02_LOOP_Main_Loop.md#loop-10-a-stall-that-holds-all-of-python)), the watchdog takes its snapshot the moment it wakes, and the stall is named from it as CAUSE-02 describes.** The code that held Python hands it back at its next step, so the snapshot is taken while that code is still running.
+- **Another thread's hold is named as such.** The watchdog reads the event loop thread's own processor time at each look, about a quarter of a millionth of a second on the build machine. If the loop's thread used less than half of a hold, the code that held Python was on another thread, and the cause is `another_thread`, never what the loop ran next. Where a system cannot give a thread's processor time, a loop found waiting for its next event names another thread instead.
 - **Recorded as seen by "held",** so the diagnostics show the cause was read on waking, not while the stall lasted.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
 
 ### CAUSE-07 Python Clearing Out Memory
 
-**When Python cleared out its oldest memory between the look before a hold and the look after it, the stall's cause is named `python`, with the library `gc`,** since no integration's code runs while it does.
-- **Python counts each clearing itself;** the watchdog reads the count at each look and compares.
+**Python reports when it starts and stops clearing out memory; Latency Sentinel times each clearing and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept clearing overlapped is named `python`, with the library `gc`,** and the age of the memory cleared and how long it took, since no integration's code runs while Python clears memory.
+- **Its cost:** two clock readings for each clearing, on whichever thread Python clears memory from. The diagnostics count the clearings heard, so the cost on a house can be worked out.
+- **Named first:** a kept clearing names the hold even if the loop was waiting or running other code.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
-

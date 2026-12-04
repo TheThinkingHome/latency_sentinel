@@ -25,7 +25,7 @@
 | 03 | AUTO | Automations and Scripts | 8 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
 | 05 | CAUSE | Causes | 7 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
-| 06 | NOTE | Notifications | not yet written | |
+| 06 | NOTE | Notifications | none by design: Latency Sentinel sends no notifications (James, 4 December 2026) | |
 | 07 | REP | Repairs | not yet written | |
 | 08 | CFG | Settings | 5 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
 | 09 | STOR | Storage | 12 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |
