@@ -212,26 +212,81 @@ async def test_a_hold_of_all_of_python_is_recorded_and_named(hass: HomeAssistant
     held = slow_one.hold_all_of_python(0.4)
     await asyncio.sleep(0.8)
     (stall,) = watch.today_stalls
-    assert stall.seen_by == "held"
+    # A hold the watchdog woke into while the same callback still ran is
+    # timed as that callback's stall (rule LOOP-10); either way it is
+    # recorded once, named, and timed.
+    assert stall.seen_by in ("held", "watchdog")
     assert stall.cause.integration == "slow_one"
     assert stall.cause.where[0].endswith("in hold_all_of_python")
     print(f"held {held:.3f} s, recorded {stall.seconds:.4f} s")
     assert abs(stall.seconds - held) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS
 
 
-async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
-    from custom_components.latency_sentinel import watchdog
-
-    cleared = [0]
-    monkeypatch.setattr(watchdog, "_oldest_memory_cleared", lambda: cleared[0])
+async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     await asyncio.sleep(0.3)
-    cleared[0] = 1
-    _slow_one().hold_all_of_python(0.4)
+    # Python's report of a clearing of memory that lasts through the hold.
+    ends = time.monotonic() + 0.5
+    watch.watchdog.cleanups.long.append((ends, 0.5, 2))
+    _slow_one().hold_all_of_python(0.5)
     await asyncio.sleep(0.8)
     (stall,) = watch.today_stalls
     assert stall.seen_by == "held"
     assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
+    assert "generation 2" in stall.cause.where[0]
+
+
+async def test_a_hold_from_another_thread_is_not_blamed_on_the_loop(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    await hass.async_add_executor_job(_slow_one().hold_all_of_python, 0.4)
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "held"
+    assert stall.cause.integration == "another_thread"
+
+
+def test_python_reports_each_clearing_of_memory(monkeypatch) -> None:
+    import gc
+
+    from custom_components.latency_sentinel import watchdog
+
+    monkeypatch.setattr(watchdog, "CLEANUP_KEPT_SECONDS", 0.0)
+    clock = watchdog.CleanupClock()
+    clock.start()
+    try:
+        gc.collect()
+    finally:
+        clock.stop()
+    assert clock.count >= 1
+    assert clock not in gc.callbacks
+    ended, seconds, generation = clock.long[-1]
+    assert generation == 2
+    assert clock.during(ended - seconds, ended) == (seconds, 2)
+    assert clock.during(ended + 1, ended + 2) is None
+
+
+def test_an_idle_loop_is_not_walked() -> None:
+    import selectors
+
+    from custom_components.latency_sentinel.watchdog import is_waiting, running_callback
+
+    selector = selectors.DefaultSelector()
+    seen = []
+
+    def trace(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == "select":
+            seen.append(frame)
+        return None
+
+    sys.setprofile(trace)
+    try:
+        selector.select(0)
+    finally:
+        sys.setprofile(None)
+        selector.close()
+    assert seen and is_waiting(seen[0])
+    assert running_callback(seen[0]) is None
 
 
 async def test_a_hold_inside_a_longer_stall_is_recorded_once(hass: HomeAssistant, loaded_entry) -> None:
