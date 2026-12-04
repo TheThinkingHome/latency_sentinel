@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-03)
+# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-04)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -108,6 +108,19 @@ async def test_a_stall_names_the_integration_that_held_the_loop(hass: HomeAssist
     assert hass.states.get("sensor.latency_sentinel_last_stall").attributes["cause"] == "slow_one"
 
 
+async def test_a_stall_seen_at_one_look_is_still_named(hass: HomeAssistant, loaded_entry) -> None:
+    """Too short to be seen at two looks: the check times it, and the one
+    look that saw it names it (rule CAUSE-01)."""
+    from custom_components.latency_sentinel.loop_watch import CHECK_STALL_SETTLE_SECONDS
+
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    _slow_one().hold_the_loop(LOOK_SECONDS * 1.2)
+    await asyncio.sleep(CHECK_STALL_SETTLE_SECONDS + LOOK_SECONDS)
+    (stall,) = watch.today_stalls
+    assert stall.cause.integration == "slow_one"
+
+
 async def test_a_long_stall_takes_a_snapshot_each_second(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     await asyncio.sleep(0.3)
@@ -128,7 +141,7 @@ async def test_a_stall_from_code_of_no_integration_is_unknown(hass: HomeAssistan
 
 
 async def test_a_quiet_loop_is_looked_at_but_never_asked(hass: HomeAssistant, loaded_entry) -> None:
-    """The thread looks ten times a second and schedules nothing on the
+    """The thread looks once each look and schedules nothing on the
     loop while there is no stall."""
     watch = loaded_entry.runtime_data
     loop = asyncio.get_running_loop()
@@ -136,7 +149,8 @@ async def test_a_quiet_loop_is_looked_at_but_never_asked(hass: HomeAssistant, lo
     looks = watch.watchdog.looks
     ready_before = len(loop._ready)  # noqa: SLF001
     await asyncio.sleep(1.0)
-    assert 7 <= watch.watchdog.looks - looks <= 12
+    looks_a_second = 1 / LOOK_SECONDS
+    assert 0.7 * looks_a_second <= watch.watchdog.looks - looks <= 1.2 * looks_a_second
     assert watch.today_stalls == []
     assert len(loop._ready) <= ready_before + 1  # noqa: SLF001
 
@@ -234,6 +248,47 @@ async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant,
     assert stall.seen_by == "held"
     assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
     assert "generation 2" in stall.cause.where[0]
+
+
+async def test_a_clearing_of_memory_still_going_when_the_watchdog_wakes_is_named(
+    hass: HomeAssistant, loaded_entry
+) -> None:
+    import gc
+
+    watch = loaded_entry.runtime_data
+    clock = watch.watchdog.cleanups
+    await asyncio.sleep(0.3)
+    # Python's own clearings would start and stop the clock meanwhile.
+    gc.disable()
+    try:
+        clock("start", {"generation": 2})
+        _slow_one().hold_all_of_python(0.5)
+        # The watchdog wakes before Python's report that the clearing ended.
+        await asyncio.sleep(0.3)
+        clock("stop", {"generation": 2})
+    finally:
+        gc.enable()
+    await asyncio.sleep(0.5)
+    (stall,) = watch.today_stalls
+    assert stall.seen_by == "held"
+    assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
+    assert "generation 2" in stall.cause.where[0]
+
+
+def test_the_clearing_clock_is_never_named_as_a_cause() -> None:
+    from custom_components.latency_sentinel.cause import name_cause
+    from custom_components.latency_sentinel.watchdog import CleanupClock, without_the_clock
+
+    code = CleanupClock.__call__.__code__
+    snapshot = [
+        (code.co_filename, code.co_firstlineno, code.co_name),
+        ("/usr/lib/python3.14/site-packages/paho/mqtt/reasoncodes.py", 169, "getName"),
+        ("/usr/src/homeassistant/homeassistant/components/mqtt/client.py", 900, "_handle"),
+    ]
+    cause = name_cause([without_the_clock(snapshot)])
+    assert cause.integration == "mqtt"
+    assert cause.library == "paho"
+    assert not any("latency_sentinel" in line for line in cause.where)
 
 
 async def test_a_hold_from_another_thread_is_not_blamed_on_the_loop(hass: HomeAssistant, loaded_entry) -> None:

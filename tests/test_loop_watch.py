@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_loop_watch.py, Version: 0.0.3 (2026-12-03)
+# File: tests/test_loop_watch.py, Version: 0.0.3 (2026-12-04)
 
 """The once-a-second check: it sees a stall at its length, keeps its
 schedule, keeps start-up stalls apart, starts today again at midnight,
@@ -23,6 +23,12 @@ from custom_components.latency_sentinel.loop_watch import LoopWatch
 
 from .conftest import QUICK_INTERVAL_SECONDS
 from .test_harness_timing import OVER_TOLERANCE_SECONDS, block_the_loop
+
+# Long enough for the watchdog's next look to report a stall that ended.
+AFTER_A_LOOK = LOOK_SECONDS + 0.05
+
+# A stall long enough to be seen at two looks, so the watchdog times it.
+SEEN_TWICE = 2 * LOOK_SECONDS + 0.1
 
 
 def _watch(entry) -> LoopWatch:
@@ -47,17 +53,17 @@ async def test_a_quiet_loop_records_no_stall(hass: HomeAssistant, loaded_entry) 
 
 async def test_a_planted_stall_is_recorded_at_its_length(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
-    await asyncio.sleep(0.12)
-    block_the_loop(0.4)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
+    block_the_loop(SEEN_TWICE)
+    await asyncio.sleep(AFTER_A_LOOK)
     assert watch.today.stalls == 1
     (stall,) = watch.today_stalls
     # The watchdog records it, within one look of its length
     # (rule LOOP-09); the check, had it recorded it, within one interval
     # (rule LOOP-02).
-    low = 0.4 - max(QUICK_INTERVAL_SECONDS, LOOK_SECONDS)
-    high = 0.4 + OVER_TOLERANCE_SECONDS
-    print(f"planted 0.400 s, recorded {stall.seconds:.4f} s")
+    low = SEEN_TWICE - max(QUICK_INTERVAL_SECONDS, LOOK_SECONDS)
+    high = SEEN_TWICE + OVER_TOLERANCE_SECONDS
+    print(f"planted {SEEN_TWICE:.3f} s, recorded {stall.seconds:.4f} s")
     assert low <= stall.seconds <= high
     assert stall.during_start_up is False
     assert watch.last_stall is stall
@@ -66,7 +72,7 @@ async def test_a_planted_stall_is_recorded_at_its_length(hass: HomeAssistant, lo
 
 async def test_a_late_check_is_not_followed_by_catch_up_checks(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
     before = watch.since_start.checks
     block_the_loop(0.5)
     await asyncio.sleep(0.01)
@@ -82,9 +88,9 @@ async def test_a_stall_while_starting_is_kept_apart(hass: HomeAssistant, loaded_
     watch = _watch(loaded_entry)
     hass.set_state(CoreState.starting)
     try:
-        await asyncio.sleep(0.12)
-        block_the_loop(0.3)
-        await asyncio.sleep(0.12)
+        await asyncio.sleep(AFTER_A_LOOK)
+        block_the_loop(SEEN_TWICE)
+        await asyncio.sleep(AFTER_A_LOOK)
     finally:
         hass.set_state(CoreState.running)
     assert watch.today.start_up_stalls == 1
@@ -96,9 +102,9 @@ async def test_a_stall_while_starting_is_kept_apart(hass: HomeAssistant, loaded_
 
 async def test_midnight_starts_today_again(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
-    await asyncio.sleep(0.12)
-    block_the_loop(0.3)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
+    block_the_loop(SEEN_TWICE)
+    await asyncio.sleep(AFTER_A_LOOK)
     assert watch.today.stalls == 1
     watch.today_date = watch.today_date - timedelta(days=1)
     watch._midnight(None)
@@ -111,16 +117,16 @@ async def test_midnight_starts_today_again(hass: HomeAssistant, loaded_entry) ->
 
 async def test_the_same_day_is_not_started_again(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
-    await asyncio.sleep(0.12)
-    block_the_loop(0.3)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
+    block_the_loop(SEEN_TWICE)
+    await asyncio.sleep(AFTER_A_LOOK)
     watch._midnight(None)
     assert watch.today.stalls == 1
 
 
 async def test_off_leaves_nothing_scheduled_or_listening(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
     assert _scheduled_checks(hass, watch) == 1
     watch.stop()
     assert _scheduled_checks(hass, watch) == 0
@@ -155,5 +161,5 @@ async def test_each_check_counts_its_own_cost(hass: HomeAssistant, loaded_entry)
     assert cost["counted_since"] == "Latency Sentinel was loaded"
     assert check["checks"] >= 15
     assert 0 < check["mean_microseconds"] <= check["longest_microseconds"]
-    assert cost["watchdog_thread"]["looks"] >= 8
+    assert cost["watchdog_thread"]["looks"] >= 0.8 / LOOK_SECONDS
     assert cost["watchdog_thread"]["processor_milliseconds"] > 0

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.3 (2026-12-03)
+# File: tests/test_automations.py, Version: 0.0.3 (2026-12-04)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -31,7 +31,7 @@ from custom_components.latency_sentinel.automations import (
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
 
 SLOW_ONE = pathlib.Path(__file__).parent / "fixtures" / "custom_components" / "slow_one" / "__init__.py"
-LATE = "sensor.latency_sentinel_late_automations_today"
+STALLED = "sensor.latency_sentinel_automations_delayed_or_delaying_today"
 
 
 def _slow_one():
@@ -57,7 +57,7 @@ async def slow_service(hass: HomeAssistant):
     async def handle(call: ServiceCall) -> None:
         if how_long["hold"]:
             _slow_one().hold_the_loop(how_long["hold"])
-        await asyncio.sleep(how_long["seconds"])
+        await asyncio.sleep(call.data.get("seconds", how_long["seconds"]))
 
     hass.services.async_register("test", "slow", handle)
     return how_long
@@ -102,7 +102,7 @@ async def test_a_run_is_timed_in_stages(hass: HomeAssistant, loaded_entry, slow_
     assert run.slowest.kind == "test.slow"
     assert run.slowest.path == "action/0"
     assert 0.14 <= run.own_seconds < 0.35
-    assert not run.late
+    assert run.delayed_by == [] and run.delaying == []
 
 
 async def test_waiting_on_purpose_is_not_counted(hass: HomeAssistant, loaded_entry, slow_service) -> None:
@@ -116,42 +116,99 @@ async def test_waiting_on_purpose_is_not_counted(hass: HomeAssistant, loaded_ent
     assert run.slowest.kind == "test.slow"
 
 
-async def test_a_run_slower_than_its_normal_is_late(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+async def test_steps_in_parallel_end_within_their_own_branch(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """The other branch's steps start while this one's command runs; the
+    command still ends at the next step of its own branch (rule AUTO-04)."""
+    await _automations(
+        hass,
+        _automation(
+            "parallel",
+            [
+                {
+                    "parallel": [
+                        {"sequence": [{"action": "test.slow", "data": {"seconds": 0.3}}, {"delay": {"milliseconds": 10}}]},
+                        {
+                            "sequence": [
+                                {"delay": {"milliseconds": 100}},
+                                {"action": "test.slow", "data": {"seconds": 0.05}},
+                                {"delay": {"milliseconds": 10}},
+                            ]
+                        },
+                    ]
+                }
+            ],
+        ),
+    )
+    await _run(hass, 1.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.slowest.path == "action/0/parallel/0/sequence/0"
+    assert 0.28 <= run.slowest.seconds < 0.4
+    assert run.slowest.at_most is False
+
+
+async def test_a_run_slower_than_its_normal_is_not_flagged_for_that_alone(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
     await _automations(hass, _automation("three", [{"action": "test.slow"}]))
     watch = loaded_entry.runtime_data.automations
     for _ in range(FEWEST_RUNS_FOR_NORMAL):
         await _run(hass, 0.1)
     await asyncio.sleep(0.5)
     assert watch.runs_today == FEWEST_RUNS_FOR_NORMAL
-    assert watch.late_today == 0
     slow_service["seconds"] = 0.7
     await _run(hass, 1.3)
-    assert watch.late_today == 1
-    state = hass.states.get(LATE)
-    assert state.state == "1"
-    assert state.attributes["automation"] == "automation.test_three"
-    assert state.attributes["slowest_step"] == "test.slow"
-    assert state.attributes["own_seconds"] >= 0.7
+    assert watch.stalled_today == 0
+    run = watch.slowest_today
+    assert run.own_seconds >= 0.7
+    assert run.normal_seconds is not None and run.normal_seconds < 0.1
 
 
-async def test_no_run_is_late_before_it_has_a_normal(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+async def test_there_is_no_normal_before_enough_runs(hass: HomeAssistant, loaded_entry, slow_service) -> None:
     await _automations(hass, _automation("four", [{"action": "test.slow"}]))
-    slow_service["seconds"] = 0.7
-    await _run(hass, 1.3)
+    await _run(hass, 0.5)
     watch = loaded_entry.runtime_data.automations
     assert watch.runs_today == 1
-    assert watch.late_today == 0
     assert watch.slowest_today.normal_seconds is None
 
 
-async def test_a_stall_that_held_it_up_is_named(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+async def test_a_stall_from_elsewhere_delays_the_run(hass: HomeAssistant, loaded_entry, slow_service) -> None:
     await _automations(hass, _automation("five", [{"action": "test.slow"}]))
     await asyncio.sleep(0.3)
-    slow_service["hold"] = 0.4
-    await _run(hass, 1.2)
+    slow_service["seconds"] = 0.8
+    hass.loop.call_later(0.1, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 1.8)
+    watch = loaded_entry.runtime_data.automations
+    run = watch.slowest_today
+    assert run.delayed_by == ["slow_one"]
+    assert run.delaying == []
+    assert watch.stalled_today == 1
+    state = hass.states.get(STALLED)
+    assert state.state == "1"
+    assert state.attributes["automation"] == "automation.test_five"
+    assert state.attributes["delayed_by"] == "slow_one"
+    assert state.attributes["delaying"] is None
+
+
+async def test_a_stall_in_the_runs_own_step_is_one_it_caused(hass: HomeAssistant, loaded_entry) -> None:
+    async def handle(call: ServiceCall) -> None:
+        _slow_one().hold_the_loop(0.5)
+
+    hass.services.async_register("slow_one", "hold", handle)
+    await _automations(hass, _automation("seven", [{"action": "slow_one.hold"}]))
+    await asyncio.sleep(0.3)
+    await _run(hass, 1.6)
     run = loaded_entry.runtime_data.automations.slowest_today
-    assert run is not None
-    assert run.held_up_by == ["slow_one"]
+    assert run.delaying == ["slow_one"]
+    assert run.delayed_by == []
+
+
+async def test_a_stall_while_the_run_only_waits_is_not_counted(hass: HomeAssistant, loaded_entry) -> None:
+    await _automations(hass, _automation("eight", [{"delay": {"milliseconds": 900}}]))
+    await asyncio.sleep(0.3)
+    hass.loop.call_later(0.2, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 2.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.delayed_by == [] and run.delaying == []
 
 
 async def test_an_automation_with_no_id_is_passed_over(hass: HomeAssistant, loaded_entry, slow_service) -> None:
@@ -165,7 +222,7 @@ async def test_runs_are_not_heard_while_monitoring_is_off(hass: HomeAssistant, l
     await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True)
     await _run(hass)
     assert loaded_entry.runtime_data.automations.runs_today == 0
-    assert hass.states.get(LATE).state == "unavailable"
+    assert hass.states.get(STALLED).state == "unavailable"
 
 
 async def test_a_trace_already_let_go_is_counted_never_guessed(hass: HomeAssistant, loaded_entry, slow_service) -> None:

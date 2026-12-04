@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_diagnostics.py, Version: 0.0.3 (2026-12-03)
+# File: tests/test_diagnostics.py, Version: 0.0.3 (2026-12-04)
 
 """The diagnostics download: the record, its own cost, and nothing that
 identifies a household (rules STOR-02, LOOP-08)."""
@@ -17,6 +17,13 @@ from homeassistant.core import HomeAssistant
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
 
 from .test_harness_timing import block_the_loop
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS
+
+# Long enough for the watchdog's next look to report a stall that ended.
+AFTER_A_LOOK = LOOK_SECONDS + 0.05
+
+# A stall long enough to be seen at two looks, so the watchdog times it.
+SEEN_TWICE = 2 * LOOK_SECONDS + 0.1
 
 
 async def _download(hass: HomeAssistant, entry) -> dict:
@@ -24,9 +31,9 @@ async def _download(hass: HomeAssistant, entry) -> dict:
 
 
 async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loaded_entry) -> None:
-    await asyncio.sleep(0.12)
-    block_the_loop(0.3)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
+    block_the_loop(SEEN_TWICE)
+    await asyncio.sleep(AFTER_A_LOOK)
     data = await _download(hass, loaded_entry)
     assert data["latency_sentinel_version"] == "0.0.3"
     assert set(data["home_assistant"]) == {"version", "installation_type", "arch", "python_version"}
@@ -45,9 +52,9 @@ async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loade
 
 async def test_times_are_in_utc(hass: HomeAssistant, loaded_entry) -> None:
     await hass.config.async_update(time_zone="America/Guayaquil")
-    await asyncio.sleep(0.12)
-    block_the_loop(0.3)
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(AFTER_A_LOOK)
+    block_the_loop(SEEN_TWICE)
+    await asyncio.sleep(AFTER_A_LOOK)
     data = await _download(hass, loaded_entry)
     assert data["monitoring"]["since_utc"].endswith("+00:00")
     assert data["today_stalls"]["stalls"][0]["ended_utc"].endswith("+00:00")

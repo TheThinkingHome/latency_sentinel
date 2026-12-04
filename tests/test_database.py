@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.3 (2026-12-03)
+# File: tests/test_database.py, Version: 0.0.3 (2026-12-04)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -303,3 +303,39 @@ async def test_a_file_of_the_first_layout_is_brought_up_to_date(hass: HomeAssist
     assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
     assert _rows(hass, "SELECT COUNT(*) FROM automation_runs") == [(0,)]
     assert [stall.seconds for stall in entry.runtime_data.today_stalls] == [0.41]
+
+
+async def test_a_file_of_the_second_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    _file(hass).parent.mkdir(parents=True)
+    today = dt_util.now().date().isoformat()
+    started = dt_util.utcnow().isoformat()
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "INSERT INTO meta VALUES ('layout', '2');"
+            "CREATE TABLE automation_runs (id INTEGER PRIMARY KEY, local_date TEXT NOT NULL,"
+            " entity_id TEXT NOT NULL, name TEXT NOT NULL, started_utc TEXT NOT NULL, own_seconds REAL NOT NULL,"
+            " normal_seconds REAL, late INTEGER NOT NULL, trigger_seconds REAL, conditions_seconds REAL NOT NULL,"
+            " actions_seconds REAL NOT NULL, waiting_seconds REAL NOT NULL, slowest_path TEXT, slowest_kind TEXT,"
+            " slowest_seconds REAL, held_up_by TEXT NOT NULL);"
+        )
+        for late, held_up_by in ((0, '["slow_one"]'), (1, "[]")):
+            connection.execute(
+                "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds, normal_seconds,"
+                " late, trigger_seconds, conditions_seconds, actions_seconds, waiting_seconds, slowest_path,"
+                " slowest_kind, slowest_seconds, held_up_by) VALUES (?, 'automation.test', 'Test', ?, 1.0, NULL,"
+                " ?, 0.0, 0.0, 1.0, 0.0, 'action/0', 'test.slow', 1.0, ?)",
+                (today, started, late, held_up_by),
+            )
+    connection.close()
+    entry = await _set_up(hass)
+    assert not list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT stalled, delayed_by, delaying, slowest_at_most FROM automation_runs ORDER BY id") == [
+        (1, '["slow_one"]', "[]", 0),
+        (0, "[]", "[]", 0),
+    ]
+    automations = entry.runtime_data.automations
+    assert automations.runs_today == 2
+    assert automations.stalled_today == 1
+    assert automations.last_stalled.delayed_by == ["slow_one"]
