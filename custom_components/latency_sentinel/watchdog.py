@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-04)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-05)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -35,11 +35,13 @@ from __future__ import annotations
 import asyncio
 import gc
 import sys
-from collections import deque
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from types import FrameType
+from typing import Any
 
 from .cause import Frame, snapshot_of, take_snapshot
 from .const import LOGGER
@@ -206,6 +208,12 @@ class Watchdog:
         self._loop_thread_id = 0
         self.looks = 0
         self.thread_cpu_seconds = 0.0
+        # Where a look's time goes, in nanoseconds summed over all looks
+        # (rule LOOP-11): reading every thread's position, walking the
+        # loop's stack, reading the loop's processor clock, and the whole
+        # of a look from waking to sleeping again; and how much later
+        # than asked the thread woke, in seconds.
+        self.look_parts = LookParts()
         self.cleanups = CleanupClock()
         # Callbacks seen at one look only: when, and what was running.
         # Too short for the watchdog to time; the check times them and
@@ -261,11 +269,16 @@ class Watchdog:
         first_snapshot: list[Frame] = []
         next_snapshot = 0.0
         pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, FrameType | None] | None = None
+        parts = self.look_parts
+        clock = time.perf_counter_ns
         while not stopping[0]:
             time.sleep(LOOK_SECONDS)
+            woke = clock()
             now = time.monotonic()
             loop_frame = sys._current_frames().get(thread_id)
+            read = clock()
             callback = running_callback(loop_frame)
+            walked = clock()
             if pending_hold is not None:
                 # Reported a look later: if the same callback is still
                 # running, it is an ordinary stall and is reported as one.
@@ -275,6 +288,7 @@ class Watchdog:
                 pending_hold = None
             gap = now - previous_look
             loop_cpu_before, loop_cpu = loop_cpu, _thread_cpu(loop_clock)
+            clocked = clock()
             # A hold inside a callback still running, or inside one
             # already timed as a stall, is part of that stall and is
             # timed when it ends; only a hold no stall will cover is
@@ -321,10 +335,18 @@ class Watchdog:
                 first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
                 snapshots = []
                 next_snapshot = 0.0
+            callback_seen = callback is not None
             del loop_frame, callback
+            parts.reading_positions += read - woke
+            parts.walking_stack += walked - read
+            if callback_seen:
+                parts.busy_looks += 1
+            parts.loop_clock += clocked - walked
+            parts.overslept += max(gap - LOOK_SECONDS, 0.0) if self.looks else 0.0
             previous_look = now
             self.looks += 1
             self.thread_cpu_seconds = cpu_before + time.thread_time()
+            parts.awake += clock() - woke
         LOGGER.debug("Watchdog thread ended")
 
     def _report_held(
@@ -346,6 +368,36 @@ class Watchdog:
         except RuntimeError:
             return False
         return True
+
+
+@dataclass(slots=True)
+class LookParts:
+    """Where the watchdog's looks spend their time (rule LOOP-11)."""
+
+    reading_positions: int = 0
+    walking_stack: int = 0
+    loop_clock: int = 0
+    awake: int = 0
+    busy_looks: int = 0
+    overslept: float = 0.0
+
+    def as_dict(self, looks: int, processor_seconds: float) -> dict[str, Any]:
+        """Each part per look, in microseconds. The rest of a look's
+        processor time is the thread going to sleep and waking."""
+        if not looks:
+            return {}
+        per_look = processor_seconds * 1e6 / looks
+        awake = self.awake / 1e3 / looks
+        return {
+            "processor_per_look": round(per_look, 2),
+            "reading_every_threads_position": round(self.reading_positions / 1e3 / looks, 2),
+            "walking_the_loops_stack": round(self.walking_stack / 1e3 / looks, 2),
+            "reading_the_loops_processor_clock": round(self.loop_clock / 1e3 / looks, 2),
+            "awake_in_python": round(awake, 2),
+            "sleeping_and_waking": round(max(per_look - awake, 0.0), 2),
+            "busy_looks_share": round(self.busy_looks / looks, 4),
+            "woke_late_by_milliseconds": round(self.overslept * 1e3 / looks, 3),
+        }
 
 
 def _thread_cpu(clock: int | None) -> float | None:

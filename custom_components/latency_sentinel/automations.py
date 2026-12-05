@@ -36,6 +36,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
@@ -78,6 +79,9 @@ STALLED_RUNS_KEPT_PER_DAY = 100
 # A stall in these names the run's own machinery: its templates and
 # conditions, or the script it is (rule AUTO-08).
 OWN_CODE = ("automation", "script")
+
+# The longest steps kept for each run (rule AUTO-03).
+SLOWEST_STEPS_KEPT = 3
 
 # Script runs kept to be tied to the run that called them (rule AUTO-09).
 SCRIPT_RUNS_KEPT = 50
@@ -136,6 +140,8 @@ class AutomationRun:
     called_by: str | None = None
     context_id: str = field(default="", repr=False)
     finished: datetime | None = field(default=None, repr=False)
+    # The longest steps, longest first; the first is `slowest`.
+    slowest_steps: list[Step] = field(default_factory=list)
     # Read from the trace, used to judge the stalls, not kept: each
     # working step with its integration, and the stretches when the
     # run only waited on purpose.
@@ -168,6 +174,7 @@ class AutomationRun:
                 "waiting_on_purpose": round(self.waiting_seconds, 4),
             },
             "slowest_step": None if self.slowest is None else self.slowest.as_dict(),
+            "slowest_steps": [step.as_dict() for step in self.slowest_steps],
             "delayed_by": self.delayed_by,
             "delaying": self.delaying,
         }
@@ -444,11 +451,13 @@ def measure(
     config = getattr(trace, "_config", None) or {}
     waits: list[tuple[datetime, datetime]] = []
     working: list[tuple[datetime, datetime, str]] = []
-    slowest: Step | None = None
+    timed: list[Step] = []
     context_id = waiting.context_id
     callees = [run for run in scripts if run.context_id == context_id and run.called_by is None]
     for (stamp, path, element), (ended, at_most) in zip(steps, step_ends(steps, finished), strict=True):
         kind = step_kind(config, path)
+        if "{" in kind:
+            kind = _ran(element) or kind
         if kind == "wait":
             waits.append((stamp, _wait_end(element, stamp, ended)))
             continue
@@ -464,9 +473,10 @@ def measure(
             working.extend(script.working)
         else:
             working.append((stamp, ended, kind.split(".", 1)[0] if "." in kind else ""))
-        step = Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most, inside)
-        if slowest is None or _slower(step, slowest):
-            slowest = step
+        timed.append(Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most, inside))
+    slowest_steps = sorted(timed, key=cmp_to_key(_ranked))
+    slowest_steps = slowest_steps[:SLOWEST_STEPS_KEPT]
+    slowest = slowest_steps[0] if slowest_steps else None
     # Waiting on purpose is the time some branch waited and none worked.
     waiting_only = _less(waits, [(start, end) for start, end, _domain in working])
     waiting_seconds = min(sum((end - start).total_seconds() for start, end in waiting_only), actions_seconds)
@@ -484,9 +494,20 @@ def measure(
         kind=waiting.kind,
         context_id=context_id,
         finished=finished,
+        slowest_steps=slowest_steps,
         working=working,
         waiting_only=waiting_only,
     )
+
+
+def _ran(element: Any) -> str | None:
+    """The action a templated step ran, from what Home Assistant recorded
+    of the call (rule AUTO-03)."""
+    result = getattr(element, "_result", None) or {}
+    params = result.get("params") if isinstance(result, dict) else None
+    if isinstance(params, dict) and params.get("domain") and params.get("service"):
+        return f"{params['domain']}.{params['service']}"
+    return None
 
 
 def _called_script(
@@ -508,6 +529,13 @@ def _slower(step: Step, than: Step) -> bool:
     if step.seconds != than.seconds:
         return step.seconds > than.seconds
     return than.at_most and not step.at_most
+
+
+def _ranked(one: Step, other: Step) -> int:
+    """The slower step first (rule AUTO-04)."""
+    if _slower(one, other):
+        return -1
+    return 1 if _slower(other, one) else 0
 
 
 def step_ends(steps: list[tuple[datetime, str, Any]], finished: datetime) -> list[tuple[datetime, bool]]:

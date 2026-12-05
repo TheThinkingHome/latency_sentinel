@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-04)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-05)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -26,13 +26,17 @@ from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.util import dt as dt_util
 
+from .automations import AutomationWatch
 from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
-    DEFAULT_STORAGE_WRITE_MINUTES,
     CHECK_INTERVAL_SECONDS,
+    DEFAULT_STORAGE_WRITE_MINUTES,
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
     LOGGER,
@@ -40,7 +44,6 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
-from .automations import AutomationWatch
 from .database import Batch, DayRecord, StallDatabase, StoredStall
 from .watchdog import LOOK_SECONDS, Watchdog
 
@@ -383,6 +386,9 @@ class LoopWatch:
                 "look_seconds": LOOK_SECONDS,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
                 "memory_clearings_heard": self.watchdog.cleanups.count,
+                "look_microseconds": self.watchdog.look_parts.as_dict(
+                    self.watchdog.looks, self.watchdog.thread_cpu_seconds
+                ),
             },
             "automation_runs": {
                 "runs_read": self.automations.runs_read,

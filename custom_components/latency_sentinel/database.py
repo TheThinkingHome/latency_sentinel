@@ -40,8 +40,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # The layout of the file; a newer one is set aside, never read wrongly,
 # and an older one is brought up to date (rule STOR-10). Layout 2 added
 # automation runs; layout 3 keeps the stalls during a run as delaying it
-# or caused by it; layout 4 keeps script runs beside them.
-LAYOUT_VERSION = 4
+# or caused by it; layout 4 keeps script runs beside them; layout 5 keeps
+# each run's three longest steps.
+LAYOUT_VERSION = 5
 
 # How long each record is kept (rule STOR-06).
 STALLS_KEPT_DAYS = 14
@@ -94,7 +95,8 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     called_by TEXT,
     inside_path TEXT,
     inside_kind TEXT,
-    inside_seconds REAL
+    inside_seconds REAL,
+    slowest_steps TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS runs_by_automation ON automation_runs (entity_id, id);
 CREATE INDEX IF NOT EXISTS runs_by_date ON automation_runs (local_date);
@@ -166,6 +168,7 @@ def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
         ("inside_path", "TEXT"),
         ("inside_kind", "TEXT"),
         ("inside_seconds", "REAL"),
+        ("slowest_steps", "TEXT NOT NULL DEFAULT '[]'"),
     ):
         if name not in columns:
             connection.execute(f"ALTER TABLE automation_runs ADD COLUMN {name} {kind}")  # noqa: S608 - names fixed above
@@ -306,8 +309,8 @@ class StallDatabase:
                     "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds,"
                     " normal_seconds, stalled, trigger_seconds, conditions_seconds, actions_seconds,"
                     " waiting_seconds, slowest_path, slowest_kind, slowest_seconds, delayed_by, delaying,"
-                    " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds, slowest_steps)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run.local_date, run.entity_id, run.name, run.started.isoformat(), run.own_seconds,
                         run.normal_seconds, int(run.stalled), run.trigger_seconds, run.conditions_seconds,
@@ -317,6 +320,7 @@ class StallDatabase:
                         int(slowest.at_most) if slowest else 0, run.kind, run.called_by,
                         inside.path if inside else None, inside.kind if inside else None,
                         inside.seconds if inside else None,
+                        json.dumps([[step.path, step.kind, step.seconds, step.at_most] for step in run.slowest_steps]),
                     ),
                 )
             for day in batch.days:
@@ -364,12 +368,13 @@ class StallDatabase:
                 if r[8] is not None
                 else None,
                 r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
+                slowest_steps=[Step(path, kind, seconds, bool(at_most)) for path, kind, seconds, at_most in json.loads(r[20])],
             )
             for r in connection.execute(
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
                 " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
-                " inside_seconds FROM automation_runs WHERE local_date = ? ORDER BY id",
+                " inside_seconds, slowest_steps FROM automation_runs WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
