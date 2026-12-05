@@ -16,12 +16,12 @@
 
 ## Sections
 
-65 rules in all.
+66 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
 | 01 | GEN | General | not yet written | |
-| 02 | LOOP | Main Loop | 10 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
+| 02 | LOOP | Main Loop | 11 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
 | 03 | AUTO | Automations and Scripts | 9 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
 | 05 | CAUSE | Causes | 7 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |

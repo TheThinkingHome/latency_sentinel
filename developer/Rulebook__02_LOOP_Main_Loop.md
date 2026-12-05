@@ -84,3 +84,11 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Its cost:** nothing at each look beyond the look itself; the clock of rule [CAUSE-07](Rulebook__05_CAUSE_Causes.md#cause-07-python-clearing-out-memory) runs only when Python clears out memory.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
+
+### LOOP-11 Where a Look's Time Goes
+
+**Each look times its own parts, and the diagnostics download shows each per look, in millionths of a second, beside the look's whole processor time: reading every thread's position, walking the event loop's stack, reading the loop's processor clock, the whole of the look awake in Python, and the rest, which is the thread going to sleep and waking. It also shows how often a look finds the loop busy, and how much later than asked the thread wakes, on average.** The watchdog is most of Latency Sentinel's cost, so what is cut from it is chosen from these figures, measured on a real house, not guessed (James, 5 December 2026).
+- **Its own cost:** four readings of a fast clock a look, each well under a millionth of a second.
+- **Waking late** includes any time the thread waited for Python while another thread held it, so it rises with holds and stalls.
+
+*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).

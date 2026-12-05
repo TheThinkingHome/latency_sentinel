@@ -36,7 +36,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 - **Each stall:** when it ended, its length, whether Home Assistant was starting, what saw it, and its cause (integration, library, where, snapshots), with the local date.
 - **Daily totals by integration:** for each day and each integration, the stalls, the start-up stalls, the worst and the total seconds stalled.
 - **Each day:** the checks and their spread of lateness, and Latency Sentinel's own processor time that day.
-- **Each automation and script run:** which it was, when it started, its stages, its own time, its normal, its slowest step and whether that step's time is "at most", the slowest step inside a script it waited for, the run that called a script, and the integrations whose stalls delayed it and those it caused (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)).
+- **Each automation and script run:** which it was, when it started, its stages, its own time, its normal, its three longest steps and whether each one's time is "at most", the slowest step inside a script it waited for, the run that called a script, and the integrations whose stalls delayed it and those it caused (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -76,7 +76,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-10 The File's Own Version
 
-**The file records the version of its layout: 4, which keeps script runs beside automation runs, with the run that called each and the slowest step inside a called script. Layout 3 kept the stalls during a run as delaying it or caused by it; layout 2 added automation runs.** Every run in an older file is an automation's. A layout-2 file's runs are brought up to date with each run that a stall held up counted as delayed, since layout 2 kept no stall a run caused. A file of an older layout is brought up to date when it is opened, keeping all it holds. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
+**The file records the version of its layout: 5, which keeps each run's three longest steps. Layout 4 kept script runs beside automation runs, with the run that called each and the slowest step inside a called script; layout 3 kept the stalls during a run as delaying it or caused by it; layout 2 added automation runs.** Every run in an older file is an automation's. A layout-2 file's runs are brought up to date with each run that a stall held up counted as delayed, since layout 2 kept no stall a run caused. A file of an older layout is brought up to date when it is opened, keeping all it holds. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
