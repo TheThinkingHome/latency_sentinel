@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.3 (2026-12-04)
+# File: tests/test_automations.py, Version: 0.0.3 (2026-12-05)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -144,6 +144,31 @@ async def test_steps_in_parallel_end_within_their_own_branch(hass: HomeAssistant
     assert run.slowest.path == "action/0/parallel/0/sequence/0"
     assert 0.28 <= run.slowest.seconds < 0.4
     assert run.slowest.at_most is False
+
+
+async def test_the_three_slowest_steps_are_kept(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """The three longest steps, longest first, so a run's time is
+    accounted for beyond its single slowest step (rule AUTO-03)."""
+    await _automations(
+        hass,
+        _automation(
+            "three_steps",
+            [{"action": "test.slow", "data": {"seconds": seconds}} for seconds in (0.1, 0.3, 0.05, 0.2)],
+        ),
+    )
+    await _run(hass, 1.5)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert [step.path for step in run.slowest_steps] == ["action/1", "action/3", "action/0"]
+    assert run.slowest is run.slowest_steps[0]
+
+
+async def test_a_templated_action_is_named_by_what_it_ran(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """An action named by a template is named by the action the template
+    gave when it ran, not by the template's text (rule AUTO-03)."""
+    await _automations(hass, _automation("templated", [{"action": "{{ 'test' }}.slow"}]))
+    await _run(hass, 1.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.slowest.kind == "test.slow"
 
 
 async def test_a_condition_ends_when_its_branch_begins(hass: HomeAssistant, loaded_entry, slow_service) -> None:

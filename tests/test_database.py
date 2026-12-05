@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.3 (2026-12-04)
+# File: tests/test_database.py, Version: 0.0.3 (2026-12-05)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -379,6 +379,7 @@ async def test_a_script_run_and_its_caller_survive_a_restart(hass: HomeAssistant
     automation = AutomationRun(
         "automation.test", "Test", now, 0.0, 0.0, 9.0, 0.0, 9.0, Step("action/0", "script.camera", 8.5, False, inside)
     )
+    automation.slowest_steps = [automation.slowest]
     script = AutomationRun(
         "script.camera", "Camera", now, None, 0.0, 8.5, 0.0, 8.5, inside, kind="script", called_by="automation.test"
     )
@@ -391,3 +392,4 @@ async def test_a_script_run_and_its_caller_survive_a_restart(hass: HomeAssistant
     assert automations.scripts_today == 1
     assert automations.slowest_today.entity_id == "automation.test"
     assert automations.slowest_today.slowest.inside.kind == "camera.record"
+    assert [step.kind for step in automations.slowest_today.slowest_steps] == ["script.camera"]
