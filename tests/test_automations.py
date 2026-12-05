@@ -146,6 +146,37 @@ async def test_steps_in_parallel_end_within_their_own_branch(hass: HomeAssistant
     assert run.slowest.at_most is False
 
 
+async def test_a_condition_ends_when_its_branch_begins(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """A `choose` checks its conditions, then runs its branch: the
+    condition ends at the branch's first step, and the branch's wait
+    counts as waiting (rules AUTO-03, AUTO-04)."""
+    await _automations(
+        hass,
+        _automation(
+            "choose",
+            [
+                {
+                    "choose": [
+                        {
+                            "conditions": [{"condition": "template", "value_template": "{{ true }}"}],
+                            "sequence": [
+                                {"delay": {"milliseconds": 500}},
+                                {"action": "test.slow", "data": {"seconds": 0.1}},
+                            ],
+                        }
+                    ]
+                }
+            ],
+        ),
+    )
+    await _run(hass, 1.2)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.slowest.kind == "test.slow"
+    assert 0.08 <= run.slowest.seconds < 0.3
+    assert 0.45 <= run.waiting_seconds < 0.6
+    assert run.own_seconds < 0.3
+
+
 async def test_the_slowest_step_is_the_longest_even_when_known_only_to_within_its_block(
     hass: HomeAssistant, loaded_entry, slow_service
 ) -> None:
