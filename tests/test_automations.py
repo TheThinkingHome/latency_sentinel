@@ -146,6 +146,37 @@ async def test_steps_in_parallel_end_within_their_own_branch(hass: HomeAssistant
     assert run.slowest.at_most is False
 
 
+async def test_the_slowest_step_is_the_longest_even_when_known_only_to_within_its_block(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """The last step of a branch is known to end only with its block; it
+    is still the slowest when it is the longest (rule AUTO-04)."""
+    await _automations(
+        hass,
+        _automation(
+            "longest",
+            [
+                {
+                    "parallel": [
+                        {"sequence": [{"action": "test.slow", "data": {"seconds": 0.4}}]},
+                        {
+                            "sequence": [
+                                {"action": "test.slow", "data": {"seconds": 0.02}},
+                                {"delay": {"milliseconds": 500}},
+                            ]
+                        },
+                    ]
+                }
+            ],
+        ),
+    )
+    await _run(hass, 1.2)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.slowest.path == "action/0/parallel/0/sequence/0"
+    assert run.slowest.at_most is True
+    assert 0.38 <= run.slowest.seconds < 0.7
+
+
 async def test_a_run_slower_than_its_normal_is_not_flagged_for_that_alone(
     hass: HomeAssistant, loaded_entry, slow_service
 ) -> None:

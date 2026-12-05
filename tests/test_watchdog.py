@@ -108,15 +108,21 @@ async def test_a_stall_names_the_integration_that_held_the_loop(hass: HomeAssist
     assert hass.states.get("sensor.latency_sentinel_last_stall").attributes["cause"] == "slow_one"
 
 
-async def test_a_stall_seen_at_one_look_is_still_named(hass: HomeAssistant, loaded_entry) -> None:
+async def test_a_stall_seen_at_one_look_is_still_named(
+    hass: HomeAssistant, loaded_entry, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Too short to be seen at two looks: the check times it, and the one
-    look that saw it names it (rule CAUSE-01)."""
+    look that saw it names it (rule CAUSE-01). Looks a fifth of a second
+    apart make a stall of 1.2 looks long enough for the check to time."""
+    from custom_components.latency_sentinel import watchdog as watchdog_module
     from custom_components.latency_sentinel.loop_watch import CHECK_STALL_SETTLE_SECONDS
 
+    monkeypatch.setattr(watchdog_module, "LOOK_SECONDS", 0.2)
+    monkeypatch.setattr(watchdog_module, "HELD_LOOK_SECONDS", 0.35)
     watch = loaded_entry.runtime_data
-    await asyncio.sleep(0.3)
-    _slow_one().hold_the_loop(LOOK_SECONDS * 1.2)
-    await asyncio.sleep(CHECK_STALL_SETTLE_SECONDS + LOOK_SECONDS)
+    await asyncio.sleep(0.5)
+    _slow_one().hold_the_loop(0.2 * 1.2)
+    await asyncio.sleep(CHECK_STALL_SETTLE_SECONDS + 0.2)
     (stall,) = watch.today_stalls
     assert stall.cause.integration == "slow_one"
 

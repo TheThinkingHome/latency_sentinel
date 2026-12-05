@@ -339,3 +339,55 @@ async def test_a_file_of_the_second_layout_is_brought_up_to_date(hass: HomeAssis
     assert automations.runs_today == 2
     assert automations.stalled_today == 1
     assert automations.last_stalled.delayed_by == ["slow_one"]
+
+
+async def test_a_file_of_the_third_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    _file(hass).parent.mkdir(parents=True)
+    today = dt_util.now().date().isoformat()
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "INSERT INTO meta VALUES ('layout', '3');"
+            "CREATE TABLE automation_runs (id INTEGER PRIMARY KEY, local_date TEXT NOT NULL,"
+            " entity_id TEXT NOT NULL, name TEXT NOT NULL, started_utc TEXT NOT NULL, own_seconds REAL NOT NULL,"
+            " normal_seconds REAL, stalled INTEGER NOT NULL, trigger_seconds REAL, conditions_seconds REAL NOT NULL,"
+            " actions_seconds REAL NOT NULL, waiting_seconds REAL NOT NULL, slowest_path TEXT, slowest_kind TEXT,"
+            " slowest_seconds REAL, delayed_by TEXT NOT NULL, delaying TEXT NOT NULL DEFAULT '[]',"
+            " slowest_at_most INTEGER NOT NULL DEFAULT 0);"
+        )
+        connection.execute(
+            "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds, normal_seconds,"
+            " stalled, trigger_seconds, conditions_seconds, actions_seconds, waiting_seconds, slowest_path,"
+            " slowest_kind, slowest_seconds, delayed_by) VALUES (?, 'automation.test', 'Test', ?, 1.0, NULL,"
+            " 0, 0.0, 0.0, 1.0, 0.0, 'action/0', 'test.slow', 1.0, '[]')",
+            (today, dt_util.utcnow().isoformat()),
+        )
+    connection.close()
+    entry = await _set_up(hass)
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT run_kind, called_by, inside_kind FROM automation_runs") == [("automation", None, None)]
+    assert entry.runtime_data.automations.runs_today == 1
+
+
+async def test_a_script_run_and_its_caller_survive_a_restart(hass: HomeAssistant) -> None:
+    from custom_components.latency_sentinel.automations import AutomationRun, Step
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    now = dt_util.utcnow()
+    inside = Step("sequence/0", "camera.record", 8.0)
+    automation = AutomationRun(
+        "automation.test", "Test", now, 0.0, 0.0, 9.0, 0.0, 9.0, Step("action/0", "script.camera", 8.5, False, inside)
+    )
+    script = AutomationRun(
+        "script.camera", "Camera", now, None, 0.0, 8.5, 0.0, 8.5, inside, kind="script", called_by="automation.test"
+    )
+    watch.automations.unwritten.extend([script, automation])
+    await watch.async_write()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    automations = entry.runtime_data.automations
+    assert automations.runs_today == 1
+    assert automations.scripts_today == 1
+    assert automations.slowest_today.entity_id == "automation.test"
+    assert automations.slowest_today.slowest.inside.kind == "camera.record"
