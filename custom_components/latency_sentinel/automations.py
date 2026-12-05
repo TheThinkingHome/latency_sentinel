@@ -511,51 +511,36 @@ def _slower(step: Step, than: Step) -> bool:
 
 
 def step_ends(steps: list[tuple[datetime, str, Any]], finished: datetime) -> list[tuple[datetime, bool]]:
-    """When each step ended, from the steps in time order: at the next
-    step of its own list, since the steps of a list run one after
-    another, or else with the step that holds it. Branches of `parallel`
-    run side by side, so a branch's last step is known to end only by
-    the end of the whole block: at most (rule AUTO-04)."""
-    ends: dict[int, tuple[datetime, bool]] = {}
-
-    def end_of(index: int) -> tuple[datetime, bool]:
-        if index in ends:
-            return ends[index]
-        stamp, path, _element = steps[index]
-        in_list, _position = path.rsplit("/", 1)
-        side_by_side = in_list.rsplit("/", 1)[-1] == "parallel"
-        if not side_by_side:
-            for later_stamp, later_path, _later in steps[index + 1 :]:
-                if later_path.rsplit("/", 1)[0] == in_list:
-                    ends[index] = (later_stamp, False)
-                    return ends[index]
-        holder = _holder(steps, index)
-        if holder is None:
-            found = (finished, False)
-        else:
-            holder_end, holder_at_most = end_of(holder)
-            found = (holder_end, holder_at_most or _in_parallel(path, steps[holder][1]))
-        ends[index] = found
-        return found
-
-    return [end_of(index) for index in range(len(steps))]
+    """When each step ended, from the steps in time order: at the start
+    of the next step that is neither one of its own sub-steps nor in
+    another branch of a `parallel` it is in, or else at the end of the
+    run. Branches of `parallel` run side by side, so a step whose end is
+    found only outside its block is known to end only by then: at most
+    (rule AUTO-04)."""
+    ends: list[tuple[datetime, bool]] = []
+    for index, (stamp, path, _element) in enumerate(steps):
+        blocks = _parallel_blocks(path)
+        found: tuple[datetime, bool] = (finished, bool(blocks))
+        for later_stamp, later_path, _later in steps[index + 1 :]:
+            if later_stamp < stamp or later_path.startswith(path + "/"):
+                continue
+            if any(later_path.startswith(block) and not later_path.startswith(branch) for block, branch in blocks):
+                continue
+            found = (later_stamp, any(not later_path.startswith(block) for block, _branch in blocks))
+            break
+        ends.append(found)
+    return ends
 
 
-def _holder(steps: list[tuple[datetime, str, Any]], index: int) -> int | None:
-    """The latest step started at or before this one whose path holds it."""
-    stamp, path, _element = steps[index]
-    best: int | None = None
-    for other, (other_stamp, other_path, _other) in enumerate(steps[:index]):
-        if other_stamp <= stamp and path.startswith(other_path + "/") and (
-            best is None or len(other_path) >= len(steps[best][1])
-        ):
-            best = other
-    return best
-
-
-def _in_parallel(path: str, holder_path: str) -> bool:
-    """Whether a `parallel` lies between a step and the step holding it."""
-    return "/parallel/" in "/" + path[len(holder_path) :] + "/"
+def _parallel_blocks(path: str) -> list[tuple[str, str]]:
+    """Each `parallel` a step is in: the block's path, and the path of
+    the step's own branch in it."""
+    parts = path.split("/")
+    return [
+        ("/".join(parts[: at + 1]) + "/", "/".join(parts[: at + 2]) + "/")
+        for at, part in enumerate(parts[:-1])
+        if part == "parallel"
+    ]
 
 
 def _wait_end(element: Any, stamp: datetime, ended: datetime) -> datetime:
