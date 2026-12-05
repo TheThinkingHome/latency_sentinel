@@ -1,8 +1,8 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 4 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 5 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel times each automation run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
+This section covers how Latency Sentinel times each automation and script run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
 ### AUTO-01 Timed From Home Assistant's Own Trace
 
@@ -30,7 +30,7 @@ This section covers how Latency Sentinel times each automation run, and names th
 - **Conditions:** from the moment it began to the moment its actions started, its variables and conditions included.
 - **Actions:** from the moment its actions started to the moment it finished.
 - **Each step:** from the step's own moment in the trace to the next step of its own list, since those run one after another; the last of a list ends with the step that holds it, and the last of the run with the run. The slowest step is kept, by where it is in the automation and what it was: the action it called, such as `light.turn_on`, or "step" for any other.
-- **Steps in `parallel`:** the branches run side by side, so a step never ends at another branch's step. The last step of a branch is known to end only by the end of the whole block: it is marked "at most", and a step known exactly is named the slowest before it.
+- **Steps in `parallel`:** the branches run side by side, so a step never ends at another branch's step. The last step of a branch is known to end only by the end of the whole block: it is marked "at most". The longest step is the slowest, whether its end is known exactly or only "at most"; ranking exact steps first named a condition of a thousandth of a second as the slowest step of a 58-second run.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
 
@@ -59,7 +59,8 @@ This section covers how Latency Sentinel times each automation run, and names th
 ### AUTO-07 What Is Shown
 
 **The "Automations delayed or delaying today" sensor counts today's runs that a stall delayed or that caused one, and starts again at midnight.** Its attributes describe the last such run: the automation, when it started, its own time, its normal, its slowest step, the integrations that delayed it, and those it caused to stall.
-- **The diagnostics download lists** today's runs and how many were delayed or delaying, the slowest run today, and up to 100 such runs with all their stages.
+- **A script run counts here when nothing called it**, such as one started from a dashboard. One an automation waited for is counted through that automation, never twice (rule [AUTO-09](#auto-09-scripts-on-their-own-and-within-their-caller)).
+- **The diagnostics download lists** today's automation and script runs and how many were delayed or delaying, the slowest run today, and up to 100 such runs with all their stages.
 - **It updates only when such a run is found, and at midnight,** never on a timer or for a run with no stall, so it adds nothing to Home Assistant's history on a day without one.
 
 *Proof:* [`test_sensor.py`](../tests/test_sensor.py), [`test_automations.py`](../tests/test_automations.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
@@ -72,3 +73,14 @@ This section covers how Latency Sentinel times each automation run, and names th
 - **Not while it only waits:** a stall wholly inside time the run spent only waiting on purpose delayed nothing, and is left out.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
+
+### AUTO-09 Scripts, on Their Own and Within Their Caller
+
+**Each script run is timed the same way as an automation run: from its own trace, in steps, with its waits left out, its own normal, and the stalls during it named. When an automation, or another script, called it by name and waited for it, the script's run is also part of the caller's (James, 4 December 2026: "It should be timed on its own, but contribute to the automation that called it because it is part of the automation too").**
+- **Tied by the shared context:** Home Assistant runs a script an automation calls under the automation's own context. A script run under that context, started within the caller's step that names it, is that step's script.
+- **The step ends with the script:** the caller's step is timed to the script's own finish, so it is exact even as the last step of a `parallel` branch, and shows the script's own slowest step inside it.
+- **Its waits are the caller's waits,** and its steps are the caller's steps when a stall is judged: a stall in an integration the script was using then is one the caller caused.
+- **`script.turn_on` does not wait,** so the script it starts stands on its own: the caller's step is the start alone.
+- **A script is read before the run that called it,** and counted and kept once that run has been read.
+
+*Proof:* [`test_scripts.py`](../tests/test_scripts.py).
