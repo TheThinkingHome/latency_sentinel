@@ -10,7 +10,7 @@ Two measures run together while monitoring is on. A check is due each
 second on a fixed schedule, and how late it ran is counted in its range:
 that is the spread of how late Home Assistant runs (rules LOOP-01,
 LOOP-02). The watchdog, from a thread of its own, sees each stall, times
-it to within a fifth of a second and brings what Home Assistant was
+it to within a tenth of a second and brings what Home Assistant was
 running (rules LOOP-03, LOOP-09, CAUSE-01). The check does as little as
 it can: two clocks and a count.
 """

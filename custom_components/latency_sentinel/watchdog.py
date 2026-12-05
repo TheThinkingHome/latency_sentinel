@@ -7,9 +7,9 @@
 """The watchdog: a thread that sees each stall, times it and names it.
 
 Home Assistant's event loop runs one callback at a time, and each runs
-inside asyncio's own `Handle._run`. Each 0.2 seconds the thread looks
+inside asyncio's own `Handle._run`. Each 0.1 seconds the thread looks
 at which callback the loop thread is running. The same callback seen at
-two looks in a row has held the loop for at least a fifth of a second:
+two looks in a row has held the loop for at least a tenth of a second:
 a stall. When it is no longer seen, the stall is over, and the looks
 bound its start and its end to within one look each (rule LOOP-09).
 While it lasts, the thread keeps snapshots of what the loop is running,
@@ -44,9 +44,9 @@ from types import FrameType
 from .cause import Frame, snapshot_of, take_snapshot
 from .const import LOGGER
 
-# One look each 0.2 seconds (rule LOOP-09). Stalls shorter than two
-# looks are timed by the check alone, without a cause.
-LOOK_SECONDS = 0.2
+# One look each 0.1 seconds (rule LOOP-09). A stall seen at one look
+# only is timed by the check and named by that look.
+LOOK_SECONDS = 0.1
 
 # Snapshots: the first at the second sighting of a stall, then one each
 # second while it lasts, up to five (rule CAUSE-01).
@@ -60,7 +60,7 @@ SEEN_ONCE_KEPT = 8
 
 # A look this late means the whole of Python was held: the thread could
 # not run at all (rule LOOP-10).
-HELD_LOOK_SECONDS = 0.35
+HELD_LOOK_SECONDS = 0.25
 
 # How asyncio names the frames that run one callback on the loop; a
 # test checks these against the Python each harness runs.
@@ -250,7 +250,7 @@ class Watchdog:
         self.cleanups.stop()
 
     def _run(self, stopping: list[bool], cpu_before: float) -> None:
-        """Look each fifth of a second; report each stall as it ends."""
+        """Look each tenth of a second; report each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
         loop_clock = self._loop_cpu_clock

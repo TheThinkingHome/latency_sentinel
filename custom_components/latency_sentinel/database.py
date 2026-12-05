@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.3 (2026-12-04)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.3 (2026-12-05)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 and each automation run.
@@ -40,8 +40,8 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # The layout of the file; a newer one is set aside, never read wrongly,
 # and an older one is brought up to date (rule STOR-10). Layout 2 added
 # automation runs; layout 3 keeps the stalls during a run as delaying it
-# or caused by it.
-LAYOUT_VERSION = 3
+# or caused by it; layout 4 keeps script runs beside them.
+LAYOUT_VERSION = 4
 
 # How long each record is kept (rule STOR-06).
 STALLS_KEPT_DAYS = 14
@@ -89,7 +89,12 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     slowest_seconds REAL,
     delayed_by TEXT NOT NULL,
     delaying TEXT NOT NULL DEFAULT '[]',
-    slowest_at_most INTEGER NOT NULL DEFAULT 0
+    slowest_at_most INTEGER NOT NULL DEFAULT 0,
+    run_kind TEXT NOT NULL DEFAULT 'automation',
+    called_by TEXT,
+    inside_path TEXT,
+    inside_kind TEXT,
+    inside_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS runs_by_automation ON automation_runs (entity_id, id);
 CREATE INDEX IF NOT EXISTS runs_by_date ON automation_runs (local_date);
@@ -144,16 +149,26 @@ class Batch:
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
-    """Layout 2's runs to layout 3, in place: a run counts as stalled
-    when a stall held it up, since layout 2 kept no stall the run caused
+    """An older layout's runs brought up to date, in place. From layout
+    2, a run counts as stalled when a stall held it up, since layout 2
+    kept no stall the run caused; every older run is an automation's
     (rule STOR-10)."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(automation_runs)")}
     if "late" in columns:
         connection.execute("ALTER TABLE automation_runs RENAME COLUMN late TO stalled")
         connection.execute("ALTER TABLE automation_runs RENAME COLUMN held_up_by TO delayed_by")
-        connection.execute("ALTER TABLE automation_runs ADD COLUMN delaying TEXT NOT NULL DEFAULT '[]'")
-        connection.execute("ALTER TABLE automation_runs ADD COLUMN slowest_at_most INTEGER NOT NULL DEFAULT 0")
         connection.execute("UPDATE automation_runs SET stalled = (delayed_by != '[]')")
+    for name, kind in (
+        ("delaying", "TEXT NOT NULL DEFAULT '[]'"),
+        ("slowest_at_most", "INTEGER NOT NULL DEFAULT 0"),
+        ("run_kind", "TEXT NOT NULL DEFAULT 'automation'"),
+        ("called_by", "TEXT"),
+        ("inside_path", "TEXT"),
+        ("inside_kind", "TEXT"),
+        ("inside_seconds", "REAL"),
+    ):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE automation_runs ADD COLUMN {name} {kind}")  # noqa: S608 - names fixed above
 
 
 class StallDatabase:
@@ -286,18 +301,22 @@ class StallDatabase:
                 )
             for run in batch.runs:
                 slowest = run.slowest
+                inside = slowest.inside if slowest else None
                 connection.execute(
                     "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds,"
                     " normal_seconds, stalled, trigger_seconds, conditions_seconds, actions_seconds,"
                     " waiting_seconds, slowest_path, slowest_kind, slowest_seconds, delayed_by, delaying,"
-                    " slowest_at_most) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run.local_date, run.entity_id, run.name, run.started.isoformat(), run.own_seconds,
                         run.normal_seconds, int(run.stalled), run.trigger_seconds, run.conditions_seconds,
                         run.actions_seconds, run.waiting_seconds,
                         slowest.path if slowest else None, slowest.kind if slowest else None,
                         slowest.seconds if slowest else None, json.dumps(run.delayed_by), json.dumps(run.delaying),
-                        int(slowest.at_most) if slowest else 0,
+                        int(slowest.at_most) if slowest else 0, run.kind, run.called_by,
+                        inside.path if inside else None, inside.kind if inside else None,
+                        inside.seconds if inside else None,
                     ),
                 )
             for day in batch.days:
@@ -341,13 +360,16 @@ class StallDatabase:
         today = [
             AutomationRun(
                 r[0], r[1], datetime.fromisoformat(r[2]), r[3], r[4], r[5], r[6], r[7],
-                Step(r[8], r[9], r[10], bool(r[14])) if r[8] is not None else None, r[11],
-                json.loads(r[12]), json.loads(r[13]),
+                Step(r[8], r[9], r[10], bool(r[14]), Step(r[17], r[18], r[19]) if r[17] is not None else None)
+                if r[8] is not None
+                else None,
+                r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
             )
             for r in connection.execute(
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
-                " delayed_by, delaying, slowest_at_most FROM automation_runs WHERE local_date = ? ORDER BY id",
+                " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
+                " inside_seconds FROM automation_runs WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
