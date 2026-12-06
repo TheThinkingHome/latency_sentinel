@@ -1,6 +1,9 @@
 {
   "domain": "latency_sentinel",
   "name": "Latency Sentinel",
+  "after_dependencies": [
+    "recorder"
+  ],
   "codeowners": [
     "@TheThinkingHome"
   ],
