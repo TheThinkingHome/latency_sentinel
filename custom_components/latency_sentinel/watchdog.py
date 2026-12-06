@@ -57,6 +57,14 @@ SNAPSHOTS_PER_STALL = 5
 
 THREAD_NAME = "latency_sentinel_watchdog"
 
+# A look skips reading every thread's position when the loop used less
+# processor time than this since the last look, nothing was running at
+# the last look, and the last full read was fewer than FULL_READ_EVERY
+# looks ago. A loop held by a blocking call uses no processor time, so
+# every third look reads in full whatever the clock says (rule LOOP-09).
+IDLE_LOOP_CPU_SECONDS = 0.005
+FULL_READ_EVERY = 3
+
 # The callbacks seen at one look that are kept, the newest last.
 SEEN_ONCE_KEPT = 8
 
@@ -271,14 +279,37 @@ class Watchdog:
         pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, FrameType | None] | None = None
         parts = self.look_parts
         clock = time.perf_counter_ns
+        since_full = 0
+        last_full_look = last_full_look_before = previous_look
+        skipped_before = False
         while not stopping[0]:
             time.sleep(LOOK_SECONDS)
             woke = clock()
             now = time.monotonic()
-            loop_frame = sys._current_frames().get(thread_id)
-            read = clock()
-            callback = running_callback(loop_frame)
-            walked = clock()
+            gap = now - previous_look
+            loop_cpu_before, loop_cpu = loop_cpu, _thread_cpu(loop_clock)
+            clocked = clock()
+            loop_worked = None if loop_cpu is None or loop_cpu_before is None else loop_cpu - loop_cpu_before
+            idle = (
+                loop_worked is not None
+                and loop_worked < IDLE_LOOP_CPU_SECONDS
+                and gap < HELD_LOOK_SECONDS
+                and held is None
+                and pending_hold is None
+                and since_full < FULL_READ_EVERY - 1
+            )
+            if idle:
+                since_full += 1
+                loop_frame = callback = None
+                read = walked = clocked
+            else:
+                skipped_before = since_full > 0
+                since_full = 0
+                parts.full_looks += 1
+                loop_frame = sys._current_frames().get(thread_id)
+                read = clock()
+                callback = running_callback(loop_frame)
+                walked = clock()
             if pending_hold is not None:
                 # Reported a look later: if the same callback is still
                 # running, it is an ordinary stall and is reported as one.
@@ -286,9 +317,6 @@ class Watchdog:
                     if not self._report_held(*pending_hold[:4]):
                         return
                 pending_hold = None
-            gap = now - previous_look
-            loop_cpu_before, loop_cpu = loop_cpu, _thread_cpu(loop_clock)
-            clocked = clock()
             # A hold inside a callback still running, or inside one
             # already timed as a stall, is part of that stall and is
             # timed when it ends; only a hold no stall will cover is
@@ -325,7 +353,16 @@ class Watchdog:
                     if not self._report((shortest + longest) / 2, snapshots):
                         return
                 held = callback
-                before_first = previous_look
+                # A callback first seen after looks that skipped the read,
+                # holding a loop that did no work, may have begun at any
+                # of them (rule LOOP-09).
+                waiting_since = (
+                    callback is not None
+                    and skipped_before
+                    and loop_worked is not None
+                    and loop_worked < IDLE_LOOP_CPU_SECONDS
+                )
+                before_first = last_full_look_before if waiting_since else previous_look
                 # A callback first seen as a hold of all of Python ends
                 # was running before the hold began, so within a look of
                 # the last look (rule LOOP-10).
@@ -337,12 +374,14 @@ class Watchdog:
                 next_snapshot = 0.0
             callback_seen = callback is not None
             del loop_frame, callback
-            parts.reading_positions += read - woke
+            parts.loop_clock += clocked - woke
+            parts.reading_positions += read - clocked
             parts.walking_stack += walked - read
             if callback_seen:
                 parts.busy_looks += 1
-            parts.loop_clock += clocked - walked
             parts.overslept += max(gap - LOOK_SECONDS, 0.0) if self.looks else 0.0
+            if not idle:
+                last_full_look_before, last_full_look = last_full_look, now
             previous_look = now
             self.looks += 1
             self.thread_cpu_seconds = cpu_before + time.thread_time()
@@ -379,6 +418,7 @@ class LookParts:
     loop_clock: int = 0
     awake: int = 0
     busy_looks: int = 0
+    full_looks: int = 0
     overslept: float = 0.0
 
     def as_dict(self, looks: int, processor_seconds: float) -> dict[str, Any]:
@@ -396,6 +436,7 @@ class LookParts:
             "awake_in_python": round(awake, 2),
             "sleeping_and_waking": round(max(per_look - awake, 0.0), 2),
             "busy_looks_share": round(self.busy_looks / looks, 4),
+            "full_looks_share": round(self.full_looks / looks, 4),
             "woke_late_by_milliseconds": round(self.overslept * 1e3 / looks, 3),
         }
 
