@@ -1,7 +1,7 @@
 # Latency Sentinel
 
 > [!CAUTION]
-> **Do not install Latency Sentinel yet.** It already records stalls and automation runs, but it is still being built, and what it records may change from one version to the next. This page will say when it is ready to use.
+> **Early development: do not install yet.** Latency Sentinel already records Home Assistant stalls and times your automation runs, but it is still being built and what it records may change between versions. This page will be updated as soon as it is ready for everyday use.
 
 ![Version](https://img.shields.io/github/v/release/TheThinkingHome/latency_sentinel?include_prereleases&label=Version&color=41BDF5)
 ![License](https://img.shields.io/github/license/TheThinkingHome/latency_sentinel?label=License&color=41BDF5)
@@ -10,27 +10,23 @@
 ![Lint](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/lint.yml?branch=main&label=Lint)
 ![CodeQL](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/codeql.yml?branch=main&label=CodeQL)
 
-**Latency Sentinel tells you when Home Assistant or one of your automations is slow, how long it took, and what Home Assistant was doing at the time.**
+**Find out why your smart home occasionally feels sluggish.** Latency Sentinel catches slow moments in Home Assistant and your automations, records how long they lasted, and shows what was happening at the time.
 
 ## The Problem
 
-You walk into a room, the motion sensor sees you, and the light comes on in under a second. Then, once in a while, the same light takes five seconds or more. By the time you look, everything works again.
+You walk into a room, the motion sensor spots you, and the light turns on in under a second. Then, every now and then, that same light takes five seconds or more. By the time you go looking for the cause, everything is fast again.
 
-The cause could be Home Assistant itself, busy with something else. It could be the automation, waiting on a condition or a template. Or it could be the device. Finding out means reading automation traces and log files, and the slow run is usually gone from both by the time you look.
+Was Home Assistant busy doing something else? Did the automation get stuck on a condition or template? Or was the device itself slow to respond? Tracking it down usually means digging through automation traces and log files, and the slow run has often rolled off the list before you even look.
 
 ## What It Does Today
 
-Latency Sentinel watches quietly in the background and keeps a record of each slow moment.
+Latency Sentinel watches quietly in the background and saves a clear record of every slow moment so you can inspect it later.
 
-**Home Assistant stalls.** When Home Assistant stops answering for a tenth of a second or more, Latency Sentinel records when, for how long, and the integration that was running. That includes stalls that hold up all of Home Assistant at once, such as Python clearing out memory.
-
-**Automations and scripts, stage by stage.** Each run is timed from trigger to finish: how long it took to start, its conditions, its actions, and its three slowest steps. Time you asked it to wait is left out. A stall during a run is named in one of two ways: it delayed the run, because Home Assistant was busy with something else, or the run caused it. A script an automation waits for counts as part of that automation's run.
-
-**What you see.** Sensors for "Worst stall today", "Last stall" and "Automations delayed or delaying today", and a diagnostics download with the day's stalls and runs in full.
-
-**What it keeps.** Each stall and each run for 14 days, and each day's totals for a year, so the record carries on after a restart.
-
-**It sends no notifications.** It keeps a record for you to look at.
+- **Catches Home Assistant stalls.** Whenever Home Assistant stops responding for a tenth of a second or more, Latency Sentinel logs when it happened, how long it lasted, and which integration was running. This includes whole-system pauses, such as Python pausing to clear memory.
+- **Breaks down automations and scripts step by step.** Every run is timed from trigger to finish: startup delay, conditions, actions, and the three slowest steps, ignoring any delays you intentionally added. If a stall happens during a run, Latency Sentinel tells you whether Home Assistant held the automation up or the automation caused the stall. Scripts that an automation waits on are timed as part of that run.
+- **Gives you quick sensors and full details.** Check the **"Worst stall today"**, **"Last stall"**, and **"Automations delayed or delaying today"** sensors at a glance, or download the diagnostics file for the day's stalls and the runs they touched, in full.
+- **Keeps history across restarts.** Detailed stalls and runs are saved for 14 days, and daily totals are kept for a full year, so restarting Home Assistant won't wipe out your clues.
+- **Stays completely quiet.** Latency Sentinel never sends notifications. It simply keeps a record ready whenever you want to look.
 
 ## What's Planned
 
@@ -38,61 +34,61 @@ Latency Sentinel watches quietly in the background and keeps a record of each sl
 |---|---|
 | **Home Assistant stalls and what was running** | Working |
 | **Automations and scripts, stage by stage** | Working |
-| **Its own cost, within a budget you set** | Working |
-| **Work waiting its turn inside Home Assistant** | Planned |
+| **Self-monitoring within a processor budget you set** | Working |
+| **Work backed up waiting its turn inside Home Assistant** | Planned |
 | **Home Assistant's history falling behind** | Planned |
-| **Timers that fire late** | Planned |
+| **Timers firing late** | Planned |
 | **Integrations slow to update** | Planned |
 | **Commands slow to leave Home Assistant** | Planned |
-| **A slow device, mesh or network** | Planned: Latency Sentinel will name it as the likely cause, and [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further |
-| **A dashboard** | Planned, once the record is complete |
+| **Slow devices, meshes, or networks** | Planned: Latency Sentinel will flag them as the likely cause, pointing you to [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) to dig deeper |
+| **A dedicated dashboard** | Planned, once the underlying data is complete |
 
-## When It's Finished
+## The End Goal
 
-When a light comes on late, you'll look up the moment and see why: Home Assistant was busy, the automation was slow, the command took its time, or the device was. You won't have to catch it in the act.
+When a light comes on late, you won't have to catch the slowdown in the act. You'll be able to look up that exact moment and see whether Home Assistant was busy, the automation was slow, the command took too long to leave, or the device itself lagged.
 
-Over days, the record shows patterns: the same automation late five times this week, slowdowns that start the day an integration updated, or a camera automation that holds up the rest of the house every evening. That tells you what to fix, what to report to an integration's author, and whether the fix worked.
+Over days and weeks, patterns will stand out: the same automation running late five times this week, slowdowns that started right after an integration update, or a camera automation slowing down the rest of the house every evening. You'll know what to fix, what to report to an integration's author, and whether a change actually helped.
 
-## What It Costs
+## Built to Stay Lightweight
 
-A tool that watches for slowness must not cause any. Latency Sentinel measures its own cost and shows it on the "Own processor time per hour" sensor, so you can read it on your own system.
+A tool that watches for slowdowns should never cause them. Latency Sentinel tracks its own overhead and reports it on the **"Own processor time per hour"** sensor so you can verify its impact on your own system.
 
-| | Latency Sentinel's own cost |
+| Metric | Latency Sentinel's Cost |
 |---|---|
-| **Per minute** | about 0.1 seconds |
-| **Per hour** | about 5.9 seconds |
-| **Delay added to Home Assistant** | about 0.05 thousandths of a second, once a second |
+| **Per minute** | About 0.1 seconds |
+| **Per hour** | About 5.9 seconds |
+| **Delay added to Home Assistant** | About 0.05 milliseconds, once per second |
 
-*Measured on a real house: Home Assistant 2026.12.0 on Home Assistant OS, on an x86-64 machine, 3 December 2026. Your own system's figure is on the sensor.*
+*Measured on a real home running Home Assistant 2026.12.0 (Home Assistant OS on x86-64) on 3 December 2026. Check the sensor for your own system's numbers.*
 
-You set the most it may use: "Processor Time Budget" in its settings, 20 seconds an hour by default, about half of one percent of one processor core. If it goes over, it watches in less detail until it is back within the budget. "Keep at Full Detail" chooses what gives way last.
+You stay in control with the **"Processor Time Budget"** setting (20 seconds per hour by default, or roughly half of one percent of a single CPU core). If Latency Sentinel goes over your limit, it automatically scales back detail until it is back under budget. Use **"Keep at Full Detail"** to choose which measurements stay at full detail the longest.
 
 ## Installation
 
-Latency Sentinel installs from the Marketplace in Home Assistant, by its link.
+Install Latency Sentinel from the Home Assistant Marketplace using its repository link:
 
 1. Go to **Settings > Marketplace** and select **Add from link**.
-2. Under **GitHub link**, enter `TheThinkingHome/latency_sentinel` and select **Add**. If you're asked for the type, choose **Integration**.
-3. Open Latency Sentinel's page, select **Install**, check the version, and select **Install** again.
-4. Go to **Settings > Devices and Services > Add Integration** and search for Latency Sentinel. If Home Assistant asks for a restart first, use the repair under **Settings > System > Repairs**.
+2. Under **GitHub link**, enter `TheThinkingHome/latency_sentinel` and select **Add**. If prompted for the type, choose **Integration**.
+3. Open Latency Sentinel's page, select **Install**, confirm the version, and select **Install** again.
+4. Go to **Settings > Devices and Services > Add Integration** and search for **Latency Sentinel**. If Home Assistant asks for a restart first, use the repair under **Settings > System > Repairs**.
 
 On Home Assistant 2026.10, add the same link under **Custom repositories** in HACS instead.
 
-*(Requires Home Assistant 2026.10 or newer)*
+*(Requires Home Assistant 2026.10 or newer.)*
 
 ## Getting Help
 
-- **Something isn't working:** open a [bug report](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose).
-- **An idea:** open a [feature request](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose). Say what was slow in your house that it would have explained.
-- **A security problem:** report it privately, as [SECURITY.md](SECURITY.md) describes. Don't open a public issue.
+- **Something isn't working:** Open a [bug report](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose).
+- **Have an idea:** Open a [feature request](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose) and tell us what was slow in your house that it would have helped explain.
+- **Security issue:** Please report it privately as described in [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## Contributing
 
-You don't need to write code to help. A house with slow moments is the most useful thing you can share. [CONTRIBUTING.md](CONTRIBUTING.md) explains how. The rules Latency Sentinel follows are in the [`developer`](developer/Main__Rulebook.md) folder, and the code refers to them by name.
+You don't need to write code to help. A real house with real slow moments is the most valuable thing you can share. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started. The design rules Latency Sentinel follows are in the [`developer`](developer/Main__Rulebook.md) folder, and the code references them by name.
 
 ## AI Disclosure
 
-Latency Sentinel is built with AI assistance under my direction. [AI_DISCLOSURE.md](AI_DISCLOSURE.md) explains exactly what the AI does and how each release is checked.
+Latency Sentinel is built with AI assistance under my direction. [AI_DISCLOSURE.md](AI_DISCLOSURE.md) explains exactly what the AI does and how every release is verified.
 
 ---
 
