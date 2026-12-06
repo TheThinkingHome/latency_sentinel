@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 5 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -23,6 +23,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 **A stall is recorded when the watchdog sees one callback hold the event loop at two looks in a row: when it ended, how long it lasted, and what Home Assistant was running.**
 - **A late check the watchdog did not see is a stall too.** A check 0.1 seconds or more late, with no watchdog stall reported within half a second either side of it, is recorded as a stall seen by the check: its length is the check's lateness, a lower bound. It was shorter than two looks, held where the watchdog could not look, such as inside compiled code, or was two shorter stalls back to back. Its cause is the code one look saw running during it, if any (rule [CAUSE-01](Rulebook__05_CAUSE_Causes.md#cause-01-a-stall-names-what-was-running)), and otherwise unknown. Each stall says which saw it.
+- **Back-to-back stalls are not counted twice.** The watchdog's last eight stall reports are remembered, so a stall reported after a late check, while the check waits to be settled, cannot hide the watchdog's report of the same stall. On The Panorama, LLM Vision held the loop several times in a second, the settling waited behind it, and one stall was recorded twice, the second time as "unknown" (6 December 2026, 03:39:26).
 - **The 0.1-second floor is provisional.** The counts of lateness give the real spread, and the floor is set from them before the dashboard shows a count of stalls.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3.*
+*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.3.*
 
 **What this is.** Each rule Latency Sentinel follows, in plain words, grouped by subject, one file per section. A rule says what holds today. Under it, a Proof line names the tests that check it. The rulebook is the contract the code is written to: code comments and docstrings give the reason in plain words, then cite the rule by its ID, written "(rule [CODE-07](Rulebook__11_CODE_Code_and_Tests.md#code-07-timing-tests-use-real-clocks))".
 
@@ -16,7 +16,7 @@
 
 ## Sections
 
-66 rules in all.
+67 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@
 | 05 | CAUSE | Causes | 7 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
 | 06 | NOTE | Notifications | none by design: Latency Sentinel sends no notifications (James, 4 December 2026) | |
 | 07 | REP | Repairs | not yet written | |
-| 08 | CFG | Settings | 5 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
+| 08 | CFG | Settings | 6 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
 | 09 | STOR | Storage | 12 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |
 | 10 | REL | Releases | 8 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
 | 11 | CODE | Code and Tests | 14 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |
