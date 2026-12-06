@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-04)
+# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-06)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -235,6 +235,33 @@ async def test_a_late_check_the_watchdog_missed_is_recorded(hass: HomeAssistant,
     assert stall.cause.integration is None
     assert 0.4 - QUICK_INTERVAL_SECONDS <= stall.seconds <= 0.4 + OVER_TOLERANCE_SECONDS
     assert watch.last_stall is stall
+
+
+async def test_a_late_check_is_not_recorded_again_after_back_to_back_stalls(
+    hass: HomeAssistant, loaded_entry
+) -> None:
+    """A late check the watchdog reported is not recorded a second time
+    when a later stall is reported before the check is settled, as when
+    one integration holds the loop again and again and the settling
+    waits behind it (rule LOOP-03). The watchdog's stalls here are
+    reported by hand, at chosen moments, as its thread would report
+    them."""
+    watch = loaded_entry.runtime_data
+    watch.watchdog.stop()
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    watch._stall_ended(0.3, [])
+    watch._count(0.2)
+    loop = hass.loop
+
+    def report_while_the_loop_is_held() -> None:
+        time.sleep(0.55)
+        loop.call_soon_threadsafe(watch._stall_ended, 0.3, [])
+
+    threading.Thread(target=report_while_the_loop_is_held, daemon=True).start()
+    # Held past the settling time: the second report arrives first.
+    block_the_loop(0.7)
+    await asyncio.sleep(0.8)
+    assert [stall.seen_by for stall in watch.today_stalls] == ["watchdog", "watchdog"]
 
 
 async def test_off_cancels_a_late_check_waiting_to_be_settled(hass: HomeAssistant, loaded_entry) -> None:

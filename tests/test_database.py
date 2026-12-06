@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.3 (2026-12-05)
+# File: tests/test_database.py, Version: 0.0.3 (2026-12-06)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -393,3 +393,49 @@ async def test_a_script_run_and_its_caller_survive_a_restart(hass: HomeAssistant
     assert automations.slowest_today.entity_id == "automation.test"
     assert automations.slowest_today.slowest.inside.kind == "camera.record"
     assert [step.kind for step in automations.slowest_today.slowest_steps] == ["script.camera"]
+
+
+async def test_the_steps_inside_called_scripts_survive_a_restart(hass: HomeAssistant) -> None:
+    """Each of a run's longest steps keeps the step inside a script it
+    waited for, however deep, after a restart, as before it (rules
+    AUTO-09, STOR-04)."""
+    from custom_components.latency_sentinel.automations import AutomationRun, Step
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    deepest = Step("sequence/2", "llmvision.image_analyzer", 5.1)
+    middle = Step("sequence/5", "script.llm_snapshot_analyzer", 5.2, False, deepest)
+    first = Step("action/0/parallel/0/sequence/0", "script.llm_process_image", 6.5, False, middle)
+    second = Step("action/5/then/0", "script.llm_video_analyzer", 6.0, True, Step("sequence/2", "llmvision.video_analyzer", 5.9))
+    run = AutomationRun("automation.test", "Test", dt_util.utcnow(), 0.0, 0.0, 9.0, 0.0, 9.0, first)
+    run.slowest_steps = [first, second]
+    before = [step.as_dict() for step in run.slowest_steps]
+    watch.automations.unwritten.append(run)
+    await watch.async_write()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    restored = entry.runtime_data.automations.slowest_today
+    assert [step.as_dict() for step in restored.slowest_steps] == before
+    assert restored.slowest.as_dict() == before[0]
+
+
+async def test_steps_stored_before_the_inside_was_kept_are_still_read(hass: HomeAssistant) -> None:
+    entry = await _set_up(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    today = dt_util.now().date().isoformat()
+    connection = sqlite3.connect(_file(hass))
+    with connection:
+        connection.execute(
+            "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds, normal_seconds,"
+            " stalled, trigger_seconds, conditions_seconds, actions_seconds, waiting_seconds, slowest_path,"
+            " slowest_kind, slowest_seconds, delayed_by, inside_path, inside_kind, inside_seconds, slowest_steps)"
+            " VALUES (?, 'automation.test', 'Test', ?, 9.0, NULL, 0, 0.0, 0.0, 9.0, 0.0, 'action/0', 'script.camera',"
+            " 8.5, '[]', 'sequence/0', 'camera.record', 8.0, ?)",
+            (today, dt_util.utcnow().isoformat(), '[["action/0", "script.camera", 8.5, false]]'),
+        )
+    connection.close()
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    restored = entry.runtime_data.automations.slowest_today
+    assert [step.kind for step in restored.slowest_steps] == ["script.camera"]
+    assert restored.slowest_steps[0].inside is None
