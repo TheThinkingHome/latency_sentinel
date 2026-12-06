@@ -2,11 +2,12 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.3 (2026-12-05)
+# File: tests/test_automations.py, Version: 0.0.4 (2026-12-06)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
-and explained by any stall that held it up (rules AUTO-01 to AUTO-08)."""
+and explained by any stall that held it up (rules AUTO-01 to AUTO-08);
+and the two steps the budget cuts the timing back by (rule BUD-05)."""
 
 from __future__ import annotations
 
@@ -22,6 +23,11 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.latency_sentinel import automations
+from custom_components.latency_sentinel.const import (
+    AUTOMATIONS_FULL,
+    AUTOMATIONS_PAUSED,
+    AUTOMATIONS_STALLED_ONLY,
+)
 from custom_components.latency_sentinel.automations import (
     EVENT_AUTOMATION_TRIGGERED,
     FEWEST_RUNS_FOR_NORMAL,
@@ -310,6 +316,61 @@ async def test_runs_are_not_heard_while_monitoring_is_off(hass: HomeAssistant, l
     await _run(hass)
     assert loaded_entry.runtime_data.automations.runs_today == 0
     assert hass.states.get(STALLED).state == "unavailable"
+
+
+async def test_with_only_stalled_runs_timed_an_untouched_run_is_passed_over(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    watch = loaded_entry.runtime_data.automations
+    watch.set_mode(AUTOMATIONS_STALLED_ONLY)
+    await _automations(hass, _automation("nine", [{"action": "test.slow"}]))
+    slow_service["seconds"] = 0.1
+    await _run(hass, 0.7)
+    assert watch.runs_today == 0
+    assert watch.runs_passed_over == 1
+
+
+async def test_with_only_stalled_runs_timed_a_run_a_stall_touched_is_read(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    watch = loaded_entry.runtime_data.automations
+    watch.set_mode(AUTOMATIONS_STALLED_ONLY)
+    await _automations(hass, _automation("ten", [{"action": "test.slow"}]))
+    await asyncio.sleep(0.3)
+    slow_service["seconds"] = 0.8
+    hass.loop.call_later(0.1, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 1.8)
+    assert watch.runs_today == 1
+    assert watch.runs_passed_over == 0
+    assert watch.slowest_today.delayed_by == ["slow_one"]
+
+
+async def test_paused_no_run_is_heard_and_full_timing_hears_again(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    watch = loaded_entry.runtime_data.automations
+    await _automations(hass, _automation("eleven", [{"action": "test.slow"}]))
+    watch.set_mode(AUTOMATIONS_PAUSED)
+    assert not watch.watching
+    await _run(hass)
+    assert watch.runs_today == 0 and watch.runs_passed_over == 0
+    watch.set_mode(AUTOMATIONS_FULL)
+    assert watch.watching
+    await _run(hass)
+    assert watch.runs_today == 1
+
+
+async def test_a_paused_timing_stays_paused_when_monitoring_comes_back_on(
+    hass: HomeAssistant, loaded_entry
+) -> None:
+    watch = loaded_entry.runtime_data
+    watch.automations.set_mode(AUTOMATIONS_PAUSED)
+    watch.stop()
+    watch.automations.start()
+    assert not watch.automations.watching
+    watch.automations.stop()
+    watch.automations.set_mode(AUTOMATIONS_FULL)
+    assert not watch.automations.watching, "monitoring is off, so nothing listens"
 
 
 async def test_a_trace_already_let_go_is_counted_never_guessed(hass: HomeAssistant, loaded_entry, slow_service) -> None:

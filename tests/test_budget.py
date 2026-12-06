@@ -1,0 +1,281 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_budget.py, Version: 0.0.4 (2026-12-06)
+
+"""The budget: the cost measured over 15 minutes, the ladder the
+checklist orders, stepping down and back, what each step changes, and
+what is recorded and shown (rules BUD-01 to BUD-08).
+
+The clock the budget reads and Latency Sentinel's own processor time are
+both stood in for, so an hour runs in a moment; the watchdog's look and
+the automation timing each step sets are the real ones."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from homeassistant.core import HomeAssistant
+
+from custom_components.latency_sentinel.budget import (
+    MEASURE_SECONDS,
+    Budget,
+    Rung,
+    ladder,
+)
+from custom_components.latency_sentinel.const import (
+    AUTOMATIONS_FULL,
+    AUTOMATIONS_PAUSED,
+    AUTOMATIONS_STALLED_ONLY,
+    DEFAULT_FULL_DETAIL,
+)
+from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS
+
+from .test_harness_timing import block_the_loop
+
+OWN = "sensor.latency_sentinel_own_processor_time_per_hour"
+OVER = 30.0  # seconds an hour: 150 percent of the default budget
+BETWEEN = 16.0  # 80 percent
+UNDER = 10.0  # 50 percent
+
+
+class _Clock:
+    """The budget's clock and Latency Sentinel's processor time, moved on
+    by hand a minute at a time."""
+
+    def __init__(self, watch) -> None:
+        self.now = 1000.0
+        self.used = 0.0
+        watch.own_processor_seconds = lambda: self.used
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def budget(loaded_entry):
+    """The loaded entry's budget at 20 seconds an hour, on a stand-in
+    clock."""
+    watch = loaded_entry.runtime_data
+    watch.budget.stop()
+    clock = _Clock(watch)
+    watch.budget = Budget(watch, 20, DEFAULT_FULL_DETAIL, clock=clock)
+    watch.budget.start()
+    watch.budget.clock = clock
+    return watch.budget
+
+
+def _minutes(budget: Budget, minutes: int, per_hour: float) -> None:
+    for _ in range(minutes):
+        budget.clock.now += 60
+        budget.clock.used += per_hour / 60
+        budget._note()
+
+
+# ------------------------------------------------------------ the ladder
+
+
+def test_by_default_automation_timing_gives_way_before_stalls() -> None:
+    assert ladder(["stalls", "automations"]) == [
+        Rung("automations", AUTOMATIONS_STALLED_ONLY),
+        Rung("automations", AUTOMATIONS_PAUSED),
+        Rung("stalls", 0.15),
+        Rung("stalls", 0.2),
+    ]
+
+
+def test_a_kind_not_ticked_gives_way_first() -> None:
+    assert [rung.kind for rung in ladder(["automations"])] == ["stalls", "stalls", "automations", "automations"]
+    assert [rung.kind for rung in ladder(["stalls"])] == ["automations", "automations", "stalls", "stalls"]
+
+
+def test_with_nothing_ticked_the_built_in_order_holds() -> None:
+    assert ladder([]) == ladder(["stalls", "automations"])
+
+
+def test_stall_watching_is_never_stopped_nor_looked_at_finer_than_a_tenth() -> None:
+    looks = [rung.setting for rung in ladder([]) if rung.kind == "stalls"]
+    assert looks == [0.15, 0.2]
+    assert min(looks) > LOOK_SECONDS == 0.1
+
+
+# ------------------------------------------------------ stepping down
+
+
+async def test_nothing_steps_before_fifteen_minutes_are_measured(hass: HomeAssistant, budget) -> None:
+    _minutes(budget, 14, 1000.0)
+    assert budget.level == 0
+    assert budget.used_percent > 100
+    _minutes(budget, 1, 1000.0)
+    assert budget.level == 1
+
+
+async def test_over_the_budget_it_steps_down_once_each_fifteen_minutes(hass: HomeAssistant, budget) -> None:
+    watch = budget.watch
+    _minutes(budget, 15, OVER)
+    assert budget.level == 1
+    assert watch.automations.mode == AUTOMATIONS_STALLED_ONLY
+    assert watch.automations.watching
+    _minutes(budget, 14, OVER)
+    assert budget.level == 1, "held while the measure catches up"
+    _minutes(budget, 1, OVER)
+    assert budget.level == 2
+    assert watch.automations.mode == AUTOMATIONS_PAUSED
+    assert not watch.automations.watching
+    _minutes(budget, 15, OVER)
+    assert budget.level == 3
+    assert watch.watchdog.look == 0.15
+    _minutes(budget, 15, OVER)
+    assert budget.level == 4
+    assert watch.watchdog.look == 0.2
+    assert [step.happened for step in budget.steps_today] == ["down"] * 4
+    assert [step.level for step in budget.steps_today] == [1, 2, 3, 4]
+
+
+async def test_between_seventy_and_a_hundred_percent_it_stays(hass: HomeAssistant, budget) -> None:
+    _minutes(budget, 15, OVER)
+    assert budget.level == 1
+    _minutes(budget, 180, BETWEEN)
+    assert budget.level == 1
+    assert 70 <= budget.used_percent <= 100
+
+
+async def test_at_the_last_step_still_over_is_recorded_once_each_fifteen_minutes(
+    hass: HomeAssistant, budget
+) -> None:
+    _minutes(budget, 60, OVER)
+    assert budget.level == 4
+    _minutes(budget, 15, OVER)
+    _minutes(budget, 14, OVER)
+    over = [step for step in budget.steps_today if step.happened == "over at the last step"]
+    assert len(over) == 1
+    _minutes(budget, 1, OVER)
+    over = [step for step in budget.steps_today if step.happened == "over at the last step"]
+    assert len(over) == 2
+    assert budget.level == 4
+
+
+# ------------------------------------------------------ stepping back
+
+
+async def test_under_seventy_percent_for_an_hour_it_steps_back(hass: HomeAssistant, budget) -> None:
+    watch = budget.watch
+    _minutes(budget, 60, OVER)
+    assert budget.level == 4
+    # The 15-minute measure is under 70 percent from the 13th quiet minute.
+    _minutes(budget, 72, UNDER)
+    assert budget.level == 4
+    _minutes(budget, 1, UNDER)
+    assert budget.level == 3
+    assert watch.watchdog.look == 0.15
+    _minutes(budget, 59, UNDER)
+    assert budget.level == 3, "held an hour after each step back"
+    _minutes(budget, 1, UNDER)
+    assert budget.level == 2
+    _minutes(budget, 120, UNDER)
+    assert budget.level == 0
+    assert watch.watchdog.look == LOOK_SECONDS
+    assert watch.watchdog.look_seconds is None
+    assert watch.automations.mode == AUTOMATIONS_FULL
+    assert watch.automations.watching
+    assert [step.happened for step in budget.steps_today[-4:]] == ["up"] * 4
+
+
+async def test_switching_monitoring_off_and_on_measures_again(hass: HomeAssistant, budget) -> None:
+    watch = budget.watch
+    _minutes(budget, 15, OVER)
+    assert budget.level == 1
+    watch.stop()
+    assert budget.measured_per_hour is None
+    watch.start()
+    _minutes(budget, 14, OVER)
+    assert budget.level == 1
+    _minutes(budget, 1, OVER)
+    assert budget.level == 2
+    # The step taken before stays: automation timing is still cut back.
+    assert watch.automations.mode == AUTOMATIONS_PAUSED
+
+
+# ------------------------------------------------------ the real effects
+
+
+async def test_a_coarser_look_looks_less_often(hass: HomeAssistant, loaded_entry) -> None:
+    watchdog = loaded_entry.runtime_data.watchdog
+    await asyncio.sleep(0.3)
+    before = watchdog.looks
+    await asyncio.sleep(1.0)
+    fine = watchdog.looks - before
+    watchdog.look_seconds = 0.2
+    await asyncio.sleep(0.3)
+    before = watchdog.looks
+    await asyncio.sleep(1.0)
+    coarse = watchdog.looks - before
+    print(f"looks in one second: {fine} at 0.1 s, {coarse} at 0.2 s")
+    assert 8 <= fine <= 11
+    assert 4 <= coarse <= 6
+
+
+@pytest.mark.parametrize("look", [None, 0.2])
+async def test_each_stall_keeps_the_look_it_was_seen_at(hass: HomeAssistant, loaded_entry, look) -> None:
+    watch = loaded_entry.runtime_data
+    watch.watchdog.look_seconds = look
+    await asyncio.sleep(0.5)
+    block_the_loop(1.0)
+    await asyncio.sleep(0.6)
+    (stall,) = watch.today_stalls
+    seen_at = look or LOOK_SECONDS
+    print(f"look {seen_at} s: planted 1.000 s, recorded {stall.seconds:.4f} s")
+    assert stall.look_seconds == seen_at
+    assert abs(stall.seconds - 1.0) <= seen_at + 0.05
+
+
+# ------------------------------------------------------ what is shown
+
+
+async def test_the_own_cost_sensor_shows_the_budget(hass: HomeAssistant, loaded_entry) -> None:
+    attributes = hass.states.get(OWN).attributes
+    assert attributes["budget_seconds_per_hour"] == 20
+    assert attributes["look_seconds"] == LOOK_SECONDS
+    assert attributes["automation_timing"] == AUTOMATIONS_FULL
+    assert "budget_used_percent" in attributes
+
+
+async def test_the_diagnostics_show_the_ladder_and_todays_steps(hass: HomeAssistant, loaded_entry, budget) -> None:
+    _minutes(budget, 15, OVER)
+    data = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    shown = data["budget"]
+    assert shown["budget_seconds_per_hour"] == 20
+    assert shown["level"] == 1
+    assert shown["ladder"][0] == f"automations: {AUTOMATIONS_STALLED_ONLY}"
+    assert shown["automation_timing"] == AUTOMATIONS_STALLED_ONLY
+    assert shown["budget_used_percent"] == pytest.approx(150, abs=1)
+    (step,) = shown["steps_today"]
+    assert step["happened"] == "down"
+    assert data["automations"]["timing"] == AUTOMATIONS_STALLED_ONLY
+
+
+async def test_each_step_is_written_to_the_database(hass: HomeAssistant, loaded_entry, budget) -> None:
+    import sqlite3
+    from pathlib import Path
+
+    from custom_components.latency_sentinel.database import FILE, FOLDER
+
+    _minutes(budget, 30, OVER)
+    await loaded_entry.runtime_data.async_write()
+    with sqlite3.connect(Path(hass.config.path(FOLDER)) / FILE) as connection:
+        rows = connection.execute(
+            "SELECT happened, level, look_seconds, automation_timing, budget_used_percent FROM budget_steps ORDER BY id"
+        ).fetchall()
+    assert [row[:4] for row in rows] == [
+        ("down", 1, LOOK_SECONDS, AUTOMATIONS_STALLED_ONLY),
+        ("down", 2, LOOK_SECONDS, AUTOMATIONS_PAUSED),
+    ]
+    assert rows[0][4] == pytest.approx(150, abs=1)
+    assert budget.unwritten == []
+
+
+def test_the_measure_is_fifteen_minutes() -> None:
+    assert MEASURE_SECONDS == 15 * 60

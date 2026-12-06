@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.3 (2026-12-06)
+# File: tests/test_database.py, Version: 0.0.4 (2026-12-06)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -367,6 +367,58 @@ async def test_a_file_of_the_third_layout_is_brought_up_to_date(hass: HomeAssist
     assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
     assert _rows(hass, "SELECT run_kind, called_by, inside_kind FROM automation_runs") == [("automation", None, None)]
     assert entry.runtime_data.automations.runs_today == 1
+
+
+async def test_a_file_of_the_fifth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A stall kept before the look was kept reads back with none in the
+    file and the finest look in memory (rules STOR-10, BUD-04)."""
+    _file(hass).parent.mkdir(parents=True)
+    today = dt_util.now().date().isoformat()
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "INSERT INTO meta VALUES ('layout', '5');"
+            "CREATE TABLE stalls (id INTEGER PRIMARY KEY, local_date TEXT NOT NULL, ended_utc TEXT NOT NULL,"
+            " seconds REAL NOT NULL, during_start_up INTEGER NOT NULL, seen_by TEXT NOT NULL, integration TEXT,"
+            " library TEXT, where_lines TEXT NOT NULL, snapshots INTEGER NOT NULL);"
+        )
+        connection.execute(
+            "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+            " where_lines, snapshots) VALUES (?, ?, 0.4, 0, 'watchdog', 'slow_one', NULL, '[]', 3)",
+            (today, dt_util.utcnow().isoformat()),
+        )
+    connection.close()
+    entry = await _set_up(hass)
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT look_seconds FROM stalls") == [(None,)]
+    assert _rows(hass, "SELECT COUNT(*) FROM budget_steps") == [(0,)]
+    (stall,) = entry.runtime_data.today_stalls
+    assert stall.look_seconds == 0.1
+    assert stall.cause.integration == "slow_one"
+
+
+async def test_a_stall_keeps_its_look_across_a_restart(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch.watchdog.look_seconds = 0.2
+    watch.record_stall(0.4, SLOW)
+    await _restart(hass, loaded_entry)
+    (stall,) = loaded_entry.runtime_data.today_stalls
+    assert stall.look_seconds == 0.2
+    assert _rows(hass, "SELECT look_seconds FROM stalls") == [(0.2,)]
+
+
+async def test_budget_steps_are_kept_fourteen_days(hass: HomeAssistant, loaded_entry) -> None:
+    from custom_components.latency_sentinel.budget import BudgetStep
+
+    database = loaded_entry.runtime_data.database
+    now = dt_util.utcnow()
+
+    def step_on(days_ago: int) -> BudgetStep:
+        return BudgetStep(now - timedelta(days=days_ago), "down", 1, 0.1, "stalled runs only", 30.0, 150.0)
+
+    await database.async_write(Batch(steps=[step_on(13), step_on(14)]))
+    kept = {row[0] for row in _rows(hass, "SELECT local_date FROM budget_steps")}
+    assert kept == {step_on(13).local_date}
 
 
 async def test_a_script_run_and_its_caller_survive_a_restart(hass: HomeAssistant) -> None:
