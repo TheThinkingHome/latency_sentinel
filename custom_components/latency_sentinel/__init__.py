@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.3 (2026-12-06)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.4 (2026-12-06)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -21,7 +21,15 @@ from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSIS
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES
+from .budget import Budget
+from .const import (
+    CONF_BUDGET_SECONDS,
+    CONF_FULL_DETAIL,
+    CONF_STORAGE_WRITE_MINUTES,
+    DEFAULT_BUDGET_SECONDS,
+    DEFAULT_FULL_DETAIL,
+    DEFAULT_STORAGE_WRITE_MINUTES,
+)
 from .database import StallDatabase, remove_files
 from .loop_watch import LoopWatch
 from .retired import async_remove_retired
@@ -38,6 +46,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     await database.async_open()
     watch.database = database
     watch.save_minutes = entry.options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES)
+    watch.budget = Budget(
+        watch,
+        entry.options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
+        entry.options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
+    )
     today = dt_util.now().date()
     watch.restore(*await database.async_load_day(today))
     watch.automations.restore(*await database.async_load_automations(today))

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.3 (2026-12-06)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.4 (2026-12-06)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 and each automation run.
@@ -31,6 +31,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
+from .budget import BudgetStep
 from .const import LOGGER
 
 FOLDER = "latency_sentinel"
@@ -41,8 +42,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # and an older one is brought up to date (rule STOR-10). Layout 2 added
 # automation runs; layout 3 keeps the stalls during a run as delaying it
 # or caused by it; layout 4 keeps script runs beside them; layout 5 keeps
-# each run's three longest steps.
-LAYOUT_VERSION = 5
+# each run's three longest steps; layout 6 keeps the watchdog's look
+# with each stall, and the budget's steps.
+LAYOUT_VERSION = 6
 
 # How long each record is kept (rule STOR-06).
 STALLS_KEPT_DAYS = 14
@@ -60,7 +62,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     integration TEXT,
     library TEXT,
     where_lines TEXT NOT NULL,
-    snapshots INTEGER NOT NULL
+    snapshots INTEGER NOT NULL,
+    look_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
 CREATE TABLE IF NOT EXISTS daily_totals (
@@ -106,6 +109,18 @@ CREATE TABLE IF NOT EXISTS days (
     lateness TEXT NOT NULL,
     processor_seconds REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS budget_steps (
+    id INTEGER PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    at_utc TEXT NOT NULL,
+    happened TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    look_seconds REAL NOT NULL,
+    automation_timing TEXT NOT NULL,
+    seconds_per_hour REAL NOT NULL,
+    budget_used_percent REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS budget_steps_by_date ON budget_steps (local_date);
 """
 
 
@@ -126,6 +141,8 @@ class StoredStall:
     library: str | None
     where: list[str]
     snapshots: int
+    # None for a stall kept before layout 6.
+    look_seconds: float | None = None
 
 
 @dataclass(slots=True)
@@ -148,6 +165,15 @@ class Batch:
     stalls: list[StoredStall] = field(default_factory=list)
     days: list[DayRecord] = field(default_factory=list)
     runs: list[AutomationRun] = field(default_factory=list)
+    steps: list[BudgetStep] = field(default_factory=list)
+
+
+def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
+    """An older layout's stalls given the look column, empty, since the
+    look was not kept with them (rule STOR-10)."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(stalls)")}
+    if "look_seconds" not in columns:
+        connection.execute("ALTER TABLE stalls ADD COLUMN look_seconds REAL")
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
@@ -222,6 +248,7 @@ class StallDatabase:
                 # The tables an older layout lacked were made above.
                 connection.execute("BEGIN")
                 _bring_runs_up_to_date(connection)
+                _bring_stalls_up_to_date(connection)
                 connection.execute("UPDATE meta SET value = ? WHERE key = 'layout'", (str(LAYOUT_VERSION),))
                 connection.execute("COMMIT")
             saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
@@ -263,10 +290,10 @@ class StallDatabase:
             checks, lateness, processor = row if row is not None else (0, "[]", 0.0)
             day = DayRecord(local_date, checks, json.loads(lateness), processor, totals[0], totals[1], totals[2])
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " where_lines, snapshots FROM stalls WHERE local_date = ? ORDER BY id",
+                " where_lines, snapshots, look_seconds FROM stalls WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -282,10 +309,11 @@ class StallDatabase:
             for stall in batch.stalls:
                 connection.execute(
                     "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
-                    " library, where_lines, snapshots) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " library, where_lines, snapshots, look_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
+                        stall.look_seconds,
                     ),
                 )
                 connection.execute(
@@ -323,6 +351,15 @@ class StallDatabase:
                         json.dumps([_step_row(step) for step in run.slowest_steps]),
                     ),
                 )
+            for step in batch.steps:
+                connection.execute(
+                    "INSERT INTO budget_steps (local_date, at_utc, happened, level, look_seconds,"
+                    " automation_timing, seconds_per_hour, budget_used_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        step.local_date, step.at.isoformat(), step.happened, step.level, step.look_seconds,
+                        step.automations, step.seconds_per_hour, step.used_percent,
+                    ),
+                )
             for day in batch.days:
                 connection.execute(
                     "INSERT INTO days (local_date, checks, lateness, processor_seconds) VALUES (?, ?, ?, ?)"
@@ -334,6 +371,7 @@ class StallDatabase:
             days_from = (today - timedelta(days=DAYS_KEPT - 1)).isoformat()
             connection.execute("DELETE FROM stalls WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM automation_runs WHERE local_date < ?", (stalls_from,))
+            connection.execute("DELETE FROM budget_steps WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
             # The time of this write, kept in the file so it survives a
@@ -383,6 +421,7 @@ class StallDatabase:
             "stalls_kept": connection.execute("SELECT COUNT(*) FROM stalls").fetchone()[0],
             "days_kept": connection.execute("SELECT COUNT(*) FROM days").fetchone()[0],
             "automation_runs_kept": connection.execute("SELECT COUNT(*) FROM automation_runs").fetchone()[0],
+            "budget_steps_kept": connection.execute("SELECT COUNT(*) FROM budget_steps").fetchone()[0],
         }
 
     def _close_sync(self) -> None:

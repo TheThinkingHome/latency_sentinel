@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.3 (2026-12-04)
+# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.4 (2026-12-06)
 
 """The two sensors that show today's stalls (rule CFG-03).
 
@@ -121,17 +121,27 @@ class OwnProcessorTimeSensor(StallSensor):
         return round(per_hour, 3) if per_hour is not None else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, float] | None:
-        """The per-minute figure and the check's delay to the loop."""
-        per_hour = self.watch.processor_seconds_per_hour
-        if per_hour is None:
-            return None
-        mean, longest = self.watch.check_delay_microseconds()
-        return {
-            "seconds_per_minute": round(per_hour / 60, 4),
-            "delay_per_check_microseconds": mean,
-            "longest_delay_microseconds": longest,
+    def extra_state_attributes(self) -> dict[str, float | str | None]:
+        """The budget and how much of it is used, the look and the
+        automation timing it leaves (rule BUD-08), then the per-minute
+        figure and the check's delay to the loop."""
+        budget = self.watch.budget
+        used = budget.used_percent
+        attributes: dict[str, float | str | None] = {
+            "budget_seconds_per_hour": budget.seconds_per_hour_allowed,
+            "budget_used_percent": round(used, 1) if used is not None else None,
+            "look_seconds": self.watch.watchdog.look,
+            "automation_timing": budget.automations,
         }
+        per_hour = self.watch.processor_seconds_per_hour
+        if per_hour is not None:
+            mean, longest = self.watch.check_delay_microseconds()
+            attributes |= {
+                "seconds_per_minute": round(per_hour / 60, 4),
+                "delay_per_check_microseconds": mean,
+                "longest_delay_microseconds": longest,
+            }
+        return attributes
 
 
 class StalledAutomationsTodaySensor(StallSensor):

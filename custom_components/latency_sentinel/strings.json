@@ -36,11 +36,23 @@
       "init": {
         "title": "Latency Sentinel settings",
         "data": {
-          "storage_write_minutes": "Storage Write Interval"
+          "storage_write_minutes": "Storage Write Interval",
+          "budget_seconds_per_hour": "Processor Time Budget",
+          "full_detail": "Keep at Full Detail"
         },
         "data_description": {
-          "storage_write_minutes": "How long new stalls are held in memory before they are written to disk. Set it longer for slower hardware or a system writing to an SD card. A power cut loses only the stalls since the last write."
+          "storage_write_minutes": "How long new stalls are held in memory before they are written to disk. Set it longer for slower hardware or a system writing to an SD card. A power cut loses only the stalls since the last write.",
+          "budget_seconds_per_hour": "The most processor time Latency Sentinel may use, in seconds each hour. The default, 20 seconds, is about half of one percent of one processor core. When Latency Sentinel uses more, it watches in less detail until it is back within the budget.",
+          "full_detail": "What keeps its full detail longest when Latency Sentinel has to cut back. Anything not ticked gives way first. Stalls are always watched, only less often."
         }
+      }
+    }
+  },
+  "selector": {
+    "full_detail": {
+      "options": {
+        "stalls": "Stalls",
+        "automations": "Automation and script timing"
       }
     }
   }

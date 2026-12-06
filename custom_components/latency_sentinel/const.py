@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.3 (2026-12-04)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.4 (2026-12-06)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -57,3 +57,23 @@ SIGNAL_UPDATED: Final = f"{DOMAIN}_updated"
 # Sent only when a run delayed by a stall, or causing one, is found, so
 # only the sensor that shows them redraws (rule AUTO-07).
 SIGNAL_AUTOMATION_STALLED: Final = f"{DOMAIN}_automation_stalled"
+
+# The budget: the processor time Latency Sentinel may use, in seconds an
+# hour, and its range on the settings screen (rule BUD-01).
+CONF_BUDGET_SECONDS: Final = "budget_seconds_per_hour"
+DEFAULT_BUDGET_SECONDS: Final = 20
+BUDGET_SECONDS_RANGE: Final = (5, 120)
+
+# The kinds of detection kept at full detail, the settings checklist;
+# a kind not ticked gives way first (rule BUD-03).
+CONF_FULL_DETAIL: Final = "full_detail"
+DETECTION_STALLS: Final = "stalls"
+DETECTION_AUTOMATIONS: Final = "automations"
+# The built-in order within one priority: the first gives way first.
+DETECTION_KINDS: Final = (DETECTION_AUTOMATIONS, DETECTION_STALLS)
+DEFAULT_FULL_DETAIL: Final = list(DETECTION_KINDS)
+
+# How much automation and script timing the budget leaves (rule BUD-05).
+AUTOMATIONS_FULL: Final = "full"
+AUTOMATIONS_STALLED_ONLY: Final = "stalled runs only"
+AUTOMATIONS_PAUSED: Final = "paused"

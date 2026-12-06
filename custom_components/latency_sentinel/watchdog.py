@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.3 (2026-12-05)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.4 (2026-12-06)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -46,8 +46,9 @@ from typing import Any
 from .cause import Frame, snapshot_of, take_snapshot
 from .const import LOGGER
 
-# One look each 0.1 seconds (rule LOOP-09). A stall seen at one look
-# only is timed by the check and named by that look.
+# One look each 0.1 seconds, the finest look (rule LOOP-09). A stall
+# seen at one look only is timed by the check and named by that look.
+# The budget may coarsen the look; it never goes finer (rule BUD-04).
 LOOK_SECONDS = 0.1
 
 # Snapshots: the first at the second sighting of a stall, then one each
@@ -69,7 +70,7 @@ FULL_READ_EVERY = 3
 SEEN_ONCE_KEPT = 8
 
 # A look this late means the whole of Python was held: the thread could
-# not run at all (rule LOOP-10).
+# not run at all (rule LOOP-10). Two and a half looks, at any look.
 HELD_LOOK_SECONDS = 0.25
 
 # How asyncio names the frames that run one callback on the loop; a
@@ -228,6 +229,14 @@ class Watchdog:
         # these name them (rule CAUSE-01).
         self.seen_once: deque[tuple[float, list[Frame]]] = deque(maxlen=SEEN_ONCE_KEPT)
         self._loop_cpu_clock: int | None = None
+        # The look the budget asks for; None is the finest, LOOK_SECONDS.
+        # Read by the thread at each look (rule BUD-04).
+        self.look_seconds: float | None = None
+
+    @property
+    def look(self) -> float:
+        """The time between looks now, in seconds."""
+        return self.look_seconds or LOOK_SECONDS
 
     @property
     def running(self) -> bool:
@@ -266,7 +275,8 @@ class Watchdog:
         self.cleanups.stop()
 
     def _run(self, stopping: list[bool], cpu_before: float) -> None:
-        """Look each tenth of a second; report each stall as it ends."""
+        """Look each tenth of a second, or as the budget asks; report
+        each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
         loop_clock = self._loop_cpu_clock
@@ -283,7 +293,9 @@ class Watchdog:
         last_full_look = last_full_look_before = previous_look
         skipped_before = False
         while not stopping[0]:
-            time.sleep(LOOK_SECONDS)
+            look = self.look
+            held_after = HELD_LOOK_SECONDS * look / LOOK_SECONDS
+            time.sleep(look)
             woke = clock()
             now = time.monotonic()
             gap = now - previous_look
@@ -293,7 +305,7 @@ class Watchdog:
             idle = (
                 loop_worked is not None
                 and loop_worked < IDLE_LOOP_CPU_SECONDS
-                and gap < HELD_LOOK_SECONDS
+                and gap < held_after
                 and held is None
                 and pending_hold is None
                 and since_full < FULL_READ_EVERY - 1
@@ -322,7 +334,7 @@ class Watchdog:
             # timed when it ends; only a hold no stall will cover is
             # recorded on its own (rule LOOP-10).
             inside_a_stall = held is not None and (callback is held or sightings >= 2)
-            if gap >= HELD_LOOK_SECONDS and self._on_held is not None and not inside_a_stall:
+            if gap >= held_after and self._on_held is not None and not inside_a_stall:
                 # The hold began after the last look and ended as this
                 # one woke; the middle of what it can have been is within
                 # one look (rule LOOP-10).
@@ -334,7 +346,7 @@ class Watchdog:
                 else:
                     elsewhere = loop_frame is not None and is_waiting(loop_frame)
                 cleanup = self.cleanups.during(previous_look, now)
-                pending_hold = (gap - LOOK_SECONDS / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, callback)
+                pending_hold = (gap - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, callback)
             if callback is not None and callback is held:
                 sightings += 1
                 last_seen = now
@@ -366,7 +378,7 @@ class Watchdog:
                 # A callback first seen as a hold of all of Python ends
                 # was running before the hold began, so within a look of
                 # the last look (rule LOOP-10).
-                first_seen = previous_look + LOOK_SECONDS if gap >= HELD_LOOK_SECONDS else now
+                first_seen = previous_look + look if gap >= held_after else now
                 sightings = 1 if callback is not None else 0
                 # Read only when the loop is busy at a look, which is rare.
                 first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
@@ -379,7 +391,7 @@ class Watchdog:
             parts.walking_stack += walked - read
             if callback_seen:
                 parts.busy_looks += 1
-            parts.overslept += max(gap - LOOK_SECONDS, 0.0) if self.looks else 0.0
+            parts.overslept += max(gap - look, 0.0) if self.looks else 0.0
             if not idle:
                 last_full_look_before, last_full_look = last_full_look, now
             previous_look = now

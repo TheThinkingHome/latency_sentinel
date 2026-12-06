@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.3 (2026-12-05)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.4 (2026-12-06)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -45,7 +45,13 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
-from .const import LOGGER, SIGNAL_AUTOMATION_STALLED
+from .const import (
+    AUTOMATIONS_FULL,
+    AUTOMATIONS_PAUSED,
+    AUTOMATIONS_STALLED_ONLY,
+    LOGGER,
+    SIGNAL_AUTOMATION_STALLED,
+)
 
 if TYPE_CHECKING:
     from .loop_watch import Stall
@@ -220,6 +226,11 @@ class AutomationWatch:
         self.runs_read = 0
         self.runs_let_go = 0
         self.processor_seconds = 0.0
+        # How much of the timing the budget leaves (rule BUD-05): every
+        # run, only runs a stall touched, or none.
+        self.mode = AUTOMATIONS_FULL
+        self.runs_passed_over = 0
+        self._wanted = False
 
     @property
     def watching(self) -> bool:
@@ -228,8 +239,30 @@ class AutomationWatch:
 
     @callback
     def start(self) -> None:
-        """Listen for runs (rule AUTO-02)."""
-        if self.watching:
+        """Listen for runs (rule AUTO-02), unless the budget has paused
+        the timing (rule BUD-05)."""
+        self._wanted = True
+        self._listen()
+
+    @callback
+    def stop(self) -> None:
+        """Stop listening and drop the runs waiting to be read."""
+        self._wanted = False
+        self._stop_listening()
+
+    @callback
+    def set_mode(self, mode: str) -> None:
+        """Time every run, only the runs a stall touched, or none, as the
+        budget asks (rule BUD-05)."""
+        self.mode = mode
+        if mode == AUTOMATIONS_PAUSED:
+            self._stop_listening()
+        elif self._wanted:
+            self._listen()
+
+    @callback
+    def _listen(self) -> None:
+        if self.watching or self.mode == AUTOMATIONS_PAUSED:
             return
         self._unsub_events = [
             self.hass.bus.async_listen(EVENT_AUTOMATION_TRIGGERED, self._actions_started),
@@ -237,8 +270,7 @@ class AutomationWatch:
         ]
 
     @callback
-    def stop(self) -> None:
-        """Stop listening and drop the runs waiting to be read."""
+    def _stop_listening(self) -> None:
         for unsub in self._unsub_events:
             unsub()
         self._unsub_events = []
@@ -324,6 +356,13 @@ class AutomationWatch:
                     self.runs_let_go += 1
                 continue
             del self._waiting[wait_id]
+            if self.mode == AUTOMATIONS_STALLED_ONLY and not _touched_by_a_stall(
+                self._stalls(), waiting.actions_started, finished or dt_util.utcnow()
+            ):
+                # The budget leaves only the runs a stall touched
+                # (rule BUD-05).
+                self.runs_passed_over += 1
+                continue
             try:
                 run = measure(waiting, trace, short, self._scripts)
             except Exception:  # noqa: BLE001 - a trace Home Assistant changed must never stop the watch
@@ -397,8 +436,10 @@ class AutomationWatch:
             "automations_with_a_normal": sum(
                 1 for history in self._normals.values() if len(history) >= FEWEST_RUNS_FOR_NORMAL
             ),
+            "timing": self.mode,
             "waiting_to_be_read": len(self._waiting),
             "runs_let_go": self.runs_let_go,
+            "runs_passed_over_by_the_budget": self.runs_passed_over,
             "slowest_today": None if self.slowest_today is None else self.slowest_today.as_dict(),
             "delayed_or_delaying_runs": {
                 "listed": len(self.stalled_runs),
@@ -690,3 +731,10 @@ def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str
         if name not in names:
             names.append(name)
     return delayed_by, delaying
+
+
+def _touched_by_a_stall(stalls: Iterable[Stall], began: datetime, ended: datetime) -> bool:
+    """Whether a stall overlapped this stretch (rule BUD-05)."""
+    return any(
+        stall.ended > began and stall.ended - timedelta(seconds=stall.seconds) < ended for stall in stalls
+    )

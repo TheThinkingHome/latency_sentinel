@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-06)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.4 (2026-12-06)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -34,9 +34,12 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .automations import AutomationWatch
+from .budget import Budget
 from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
     CHECK_INTERVAL_SECONDS,
+    DEFAULT_BUDGET_SECONDS,
+    DEFAULT_FULL_DETAIL,
     DEFAULT_STORAGE_WRITE_MINUTES,
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
@@ -67,6 +70,9 @@ class Stall:
     during_start_up: bool
     cause: Cause = UNKNOWN
     seen_by: str = "watchdog"
+    # The watchdog's look when the stall was seen; the budget may have
+    # made it coarser (rule BUD-04).
+    look_seconds: float = LOOK_SECONDS
 
     @property
     def local_date(self) -> str:
@@ -78,14 +84,17 @@ class Stall:
         cause = self.cause
         return StoredStall(
             self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
-            cause.integration, cause.library, list(cause.where), cause.snapshots,
+            cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
         )
 
     @classmethod
     def from_stored(cls, stored: StoredStall) -> Stall:
         """A stall read back from the database."""
         cause = Cause(stored.integration, stored.library, tuple(stored.where), stored.snapshots)
-        return cls(datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by)
+        return cls(
+            datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by,
+            stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
+        )
 
 
 @dataclass(slots=True)
@@ -146,6 +155,7 @@ class LoopWatch:
         self.processor_seconds_per_hour: float | None = None
         self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held)
         self.automations = AutomationWatch(hass, lambda: self.today_stalls)
+        self.budget = Budget(self, DEFAULT_BUDGET_SECONDS, DEFAULT_FULL_DETAIL)
 
     @property
     def monitoring(self) -> bool:
@@ -166,8 +176,10 @@ class LoopWatch:
         self._unsub_midnight = async_track_time_change(
             self.hass, self._midnight, hour=0, minute=0, second=0
         )
+        self.budget.apply()
         self.watchdog.start()
         self.automations.start()
+        self.budget.start()
         self._own_cost_mark = (time.monotonic(), self.own_processor_seconds())
         # On the hour, every hour: the average over the hour, so the
         # sensor changes once an hour (rule LOOP-08).
@@ -186,6 +198,7 @@ class LoopWatch:
         """Cancel the check and the midnight listener and tell the
         watchdog to stop: nothing is left scheduled, listening or
         running (rule LOOP-06)."""
+        self.budget.stop()
         self.watchdog.stop()
         self.automations.stop()
         for handle in self._settling:
@@ -269,7 +282,7 @@ class LoopWatch:
         """The cause from a look that saw the loop busy once inside this
         stretch, or unknown (rules CAUSE-01, CAUSE-05)."""
         for seen_at, snapshot in reversed(list(self.watchdog.seen_once)):
-            if began - LOOK_SECONDS <= seen_at <= ended:
+            if began - self.watchdog.look <= seen_at <= ended:
                 return name_cause([snapshot])
         return UNKNOWN
 
@@ -308,7 +321,7 @@ class LoopWatch:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
         during_start_up = self.hass.state is not CoreState.running
-        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause, seen_by)
+        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look)
         for tally in (self.since_start, self.today):
             if during_start_up:
                 tally.start_up_stalls += 1
@@ -343,6 +356,7 @@ class LoopWatch:
         self.today_stalls = []
         self.last_stall = None
         self.automations.new_day()
+        self.budget.new_day()
         self._today_processor_base = 0.0
         self._today_processor_mark = self.own_processor_seconds()
 
@@ -389,7 +403,7 @@ class LoopWatch:
             },
             "watchdog_thread": {
                 "looks": self.watchdog.looks,
-                "look_seconds": LOOK_SECONDS,
+                "look_seconds": self.watchdog.look,
                 "processor_milliseconds": round(self.watchdog.thread_cpu_seconds * 1e3, 3),
                 "memory_clearings_heard": self.watchdog.cleanups.count,
                 "look_microseconds": self.watchdog.look_parts.as_dict(
@@ -442,7 +456,7 @@ class LoopWatch:
     def _save_due(self, now: datetime | None = None) -> None:
         """Each Storage Write Interval: write if there are new stalls; a
         quiet house waits for the hour (rule STOR-05)."""
-        if self._unwritten_stalls or self._unwritten_days or self.automations.unwritten:
+        if self._unwritten_stalls or self._unwritten_days or self.automations.unwritten or self.budget.unwritten:
             self._write_soon()
 
     @callback
@@ -462,8 +476,10 @@ class LoopWatch:
             stalls = list(self._unwritten_stalls)
             days = [*self._unwritten_days, self._day_record()]
             runs = list(self.automations.unwritten)
-            written = await database.async_write(Batch([stall.stored() for stall in stalls], days, runs))
+            steps = list(self.budget.unwritten)
+            written = await database.async_write(Batch([stall.stored() for stall in stalls], days, runs, steps))
             if written:
+                del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]
                 del self._unwritten_days[: len(days) - 1]
                 del self.automations.unwritten[: len(runs)]

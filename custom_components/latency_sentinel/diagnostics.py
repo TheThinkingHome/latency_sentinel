@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.4 (2026-12-06)
 
 """The diagnostics download: any question about a running Latency
 Sentinel. Its own part carries nothing that identifies a household
@@ -24,7 +24,6 @@ from homeassistant.loader import async_get_integration
 
 from . import LatencySentinelConfigEntry
 from .const import CHECK_INTERVAL_SECONDS, DOMAIN, STALL_FLOOR_SECONDS, STALLS_KEPT_PER_DAY
-from .watchdog import LOOK_SECONDS
 
 SYSTEM_FIELDS = ("version", "installation_type", "arch", "python_version")
 
@@ -43,7 +42,7 @@ async def async_get_config_entry_diagnostics(
             "on": watch.monitoring,
             "since_utc": watch.monitoring_since.isoformat() if watch.monitoring_since else None,
             "check_interval_seconds": CHECK_INTERVAL_SECONDS,
-            "watchdog_look_seconds": LOOK_SECONDS,
+            "watchdog_look_seconds": watch.watchdog.look,
             "watchdog_running": watch.watchdog.running,
             "stall_floor_seconds": STALL_FLOOR_SECONDS,
         },
@@ -58,12 +57,14 @@ async def async_get_config_entry_diagnostics(
                     "seconds": round(stall.seconds, 4),
                     "during_start_up": stall.during_start_up,
                     "seen_by": stall.seen_by,
+                    "look_seconds": stall.look_seconds,
                     "cause": stall.cause.as_dict(),
                 }
                 for stall in watch.today_stalls
             ],
         },
         "own_cost": watch.cost(),
+        "budget": watch.budget.as_dict(),
         "automations": watch.automations.summary(),
         "database": await watch.database.async_summary() if watch.database is not None else None,
     }
