@@ -473,7 +473,8 @@ def _step_row(step: Step) -> list[Any]:
 
 def _step_from_row(row: list[Any]) -> Step:
     """A stored step read back. A step stored before the step inside a
-    script was kept has four parts, and nothing inside."""
+    script was kept has four parts; the first of a run's takes the step
+    inside from the run's own columns."""
     inside = row[4] if len(row) > 4 else None
     return Step(row[0], row[1], row[2], bool(row[3]), _step_from_row(inside) if inside else None)
 
@@ -483,6 +484,11 @@ def _run_from_row(r: Any) -> AutomationRun:
     longest steps, which keeps every step inside a script; a run stored
     before the longest steps were kept falls back to its own columns."""
     steps = [_step_from_row(row) for row in json.loads(r[20])]
+    if steps and steps[0].inside is None and r[17] is not None and steps[0].path == r[8]:
+        # Stored before the step inside a script was kept with the
+        # longest steps: its own columns still hold it.
+        first = steps[0]
+        steps[0] = Step(first.path, first.kind, first.seconds, first.at_most, Step(r[17], r[18], r[19]))
     if steps:
         slowest: Step | None = steps[0]
     elif r[8] is not None:
