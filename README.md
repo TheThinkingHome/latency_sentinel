@@ -1,7 +1,7 @@
 # Latency Sentinel
 
 > [!CAUTION]
-> **Do not install Latency Sentinel yet.** It is in its first phase of development and measures nothing. This page will say when it is ready to use.
+> **Do not install Latency Sentinel yet.** It already records stalls and automation runs, but it is still being built, and what it records may change from one version to the next. This page will say when it is ready to use.
 
 ![Version](https://img.shields.io/github/v/release/TheThinkingHome/latency_sentinel?include_prereleases&label=Version&color=41BDF5)
 ![License](https://img.shields.io/github/license/TheThinkingHome/latency_sentinel?label=License&color=41BDF5)
@@ -10,7 +10,7 @@
 ![Lint](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/lint.yml?branch=main&label=Lint)
 ![CodeQL](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/codeql.yml?branch=main&label=CodeQL)
 
-**Latency Sentinel will tell you when Home Assistant or one of your automations is slow, how long it took, and what Home Assistant was doing at the time.**
+**Latency Sentinel tells you when Home Assistant or one of your automations is slow, how long it took, and what Home Assistant was doing at the time.**
 
 ## The Problem
 
@@ -18,20 +18,40 @@ You walk into a room, the motion sensor sees you, and the light comes on in unde
 
 The cause could be Home Assistant itself, busy with something else. It could be the automation, waiting on a condition or a template. Or it could be the device. Finding out means reading automation traces and log files, and the slow run is usually gone from both by the time you look.
 
-## What It Will Do
+## What It Does Today
 
-Latency Sentinel watches quietly in the background and records each slow moment:
+Latency Sentinel watches quietly in the background and keeps a record of each slow moment.
 
-| Slow moment | What Latency Sentinel records |
+**Home Assistant stalls.** When Home Assistant stops answering for a tenth of a second or more, Latency Sentinel records when, for how long, and the integration that was running. That includes stalls that hold up all of Home Assistant at once, such as Python clearing out memory.
+
+**Automations and scripts, stage by stage.** Each run is timed from trigger to finish: how long it took to start, its conditions, its actions, and its three slowest steps. Time you asked it to wait is left out. A stall during a run is named in one of two ways: it delayed the run, because Home Assistant was busy with something else, or the run caused it. A script an automation waits for counts as part of that automation's run.
+
+**What you see.** Sensors for "Worst stall today", "Last stall" and "Automations delayed or delaying today", and a diagnostics download with the day's stalls and runs in full.
+
+**What it keeps.** Each stall and each run for 14 days, and each day's totals for a year, so the record carries on after a restart.
+
+**It sends no notifications.** It keeps a record for you to look at.
+
+## What's Planned
+
+| Area | Status |
 |---|---|
-| **Home Assistant stalled** | How long it stopped, and what it was running. |
-| **An automation ran late** | When it was triggered, when it started, and when each command went out. |
-| **A command was slow to go out** | How long Home Assistant took to send it. |
-| **The device, its mesh or the network was slow** | Which one looks like the cause, with its response time where Latency Sentinel has one. [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further. |
+| **Home Assistant stalls and what was running** | Working |
+| **Automations and scripts, stage by stage** | Working |
+| **Its own cost, within a budget you set** | Working |
+| **Work waiting its turn inside Home Assistant** | Planned |
+| **Home Assistant's history falling behind** | Planned |
+| **Timers that fire late** | Planned |
+| **Integrations slow to update** | Planned |
+| **Commands slow to leave Home Assistant** | Planned |
+| **A slow device, mesh or network** | Planned: Latency Sentinel will name it as the likely cause, and [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) is the place to look further |
+| **A dashboard** | Planned, once the record is complete |
 
-When a light is late, you look up the time and see why. Over days, the record shows patterns: the same automation late five times this week, or slowdowns that line up with one integration's update.
+## When It's Finished
 
-Latency Sentinel is built to add no noticeable load to Home Assistant. Its own cost will be measured on real houses and published here, never estimated.
+When a light comes on late, you'll look up the moment and see why: Home Assistant was busy, the automation was slow, the command took its time, or the device was. You won't have to catch it in the act.
+
+Over days, the record shows patterns: the same automation late five times this week, slowdowns that start the day an integration updated, or a camera automation that holds up the rest of the house every evening. That tells you what to fix, what to report to an integration's author, and whether the fix worked.
 
 ## What It Costs
 
@@ -46,19 +66,6 @@ A tool that watches for slowness must not cause any. Latency Sentinel measures i
 *Measured on a real house: Home Assistant 2026.12.0 on Home Assistant OS, on an x86-64 machine, 3 December 2026. Your own system's figure is on the sensor.*
 
 You set the most it may use: "Processor Time Budget" in its settings, 20 seconds an hour by default, about half of one percent of one processor core. If it goes over, it watches in less detail until it is back within the budget. "Keep at Full Detail" chooses what gives way last.
-
-## Where It Stands
-
-Version 0.0.4 records each time Home Assistant stalls, how long it lasted, and the integration that was running, including stalls that hold up the whole of Python. It times each automation and script run in stages and names each stall during it: one that delayed the run because Home Assistant was busy with something else, or one the run caused itself. A script an automation waits for counts as part of that automation's run. It keeps each stall and each run for 14 days and each day's totals for a year, so the day's record carries on after a restart. It keeps its own processor time within a budget you set. It sends no notifications.
-
-| Area | Status |
-|---|---|
-| **Home Assistant stalls** | Measured, in development |
-| **What Home Assistant was running** | Named, in development |
-| **Automations and scripts** | Automations timed, in development; scripts planned |
-| **Commands** | Planned |
-| **History and counts** | Kept, in development |
-| **Notifications** | None, by design: a database and a dashboard |
 
 ## Installation
 
