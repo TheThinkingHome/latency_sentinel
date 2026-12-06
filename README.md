@@ -1,8 +1,5 @@
 # Latency Sentinel
 
-> [!CAUTION]
-> **Early development: do not install yet.** Latency Sentinel now records Home Assistant stalls and times your automation runs, but it is still being built and what it records may change between versions. This page will be updated as soon as it is ready for everyday use.
-
 ![Version](https://img.shields.io/github/v/release/TheThinkingHome/latency_sentinel?include_prereleases&label=Version&color=41BDF5)
 ![License](https://img.shields.io/github/license/TheThinkingHome/latency_sentinel?label=License&color=41BDF5)
 ![Tests](https://img.shields.io/github/actions/workflow/status/TheThinkingHome/latency_sentinel/test.yml?branch=main&label=Tests)
