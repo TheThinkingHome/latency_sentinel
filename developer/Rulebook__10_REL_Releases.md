@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Releases (REL)
 
-*Version: rulebook, 3 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how a release is proven and shipped: the Home Assistant releases the suite runs on, the gate, and how files reach the repository.
 
@@ -21,8 +21,9 @@ This section covers how a release is proven and shipped: the Home Assistant rele
 - **A standard gate** runs the suite once on each harness. **A double gate** runs it twice on each, for a Latest and the most complicated pre-releases. James decides at the start of each build which one it gets.
 - **The gate refuses to start beside a running suite,** since a second run loads the processor and timing tests then fail on the load (rule [CODE-06](Rulebook__11_CODE_Code_and_Tests.md#code-06-the-suite-runs-serially)).
 - **The gate is written by `tools/setup_container.sh`,** so it always matches the environment it runs in.
+- **Home Assistant's manifest check, hassfest, runs on GitHub after each upload,** where it cannot be run beforehand. The suite carries its check that every integration the code imports is named in the manifest's `dependencies` or `after_dependencies`, so that fault is found before delivery. Latency Sentinel names the recorder in `after_dependencies`: it clears a retired sensor's statistics when the recorder is there (rule [CFG-06](Rulebook__08_CFG_Settings.md#cfg-06-a-retired-sensor-is-cleared-away)), and starts after it.
 
-*Proof:* procedure, not code.
+*Proof:* procedure, not code; the manifest check, [`test_repository.py`](../tests/test_repository.py).
 
 ### REL-03 Deprecations Fail the Test
 
