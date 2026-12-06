@@ -45,9 +45,11 @@ A tool that watches for slowness must not cause any. Latency Sentinel measures i
 
 *Measured on a real house: Home Assistant 2026.12.0 on Home Assistant OS, on an x86-64 machine, 3 December 2026. Your own system's figure is on the sensor.*
 
+You set the most it may use: "Processor Time Budget" in its settings, 20 seconds an hour by default, about half of one percent of one processor core. If it goes over, it watches in less detail until it is back within the budget. "Keep at Full Detail" chooses what gives way last.
+
 ## Where It Stands
 
-Version 0.0.3 records each time Home Assistant stalls, how long it lasted, and the integration that was running, including stalls that hold up the whole of Python. It times each automation and script run in stages and names each stall during it: one that delayed the run because Home Assistant was busy with something else, or one the run caused itself. A script an automation waits for counts as part of that automation's run. It keeps each stall and each run for 14 days and each day's totals for a year, so the day's record carries on after a restart. It sends no notifications.
+Version 0.0.4 records each time Home Assistant stalls, how long it lasted, and the integration that was running, including stalls that hold up the whole of Python. It times each automation and script run in stages and names each stall during it: one that delayed the run because Home Assistant was busy with something else, or one the run caused itself. A script an automation waits for counts as part of that automation's run. It keeps each stall and each run for 14 days and each day's totals for a year, so the day's record carries on after a restart. It keeps its own processor time within a budget you set. It sends no notifications.
 
 | Area | Status |
 |---|---|
