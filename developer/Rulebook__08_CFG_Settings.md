@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -31,7 +31,7 @@ This section covers what a person sees and sets: the device and its entities, th
 ### CFG-04 The Own Processor Time Sensor
 
 **"Own processor time per hour" shows how much processor time Latency Sentinel itself uses, in seconds per hour, so each house can see what watching costs it** (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)).
-- **Beside it:** the same figure in seconds per minute, and the delay each check adds to Home Assistant's event loop, the mean and the longest, in microseconds. The delay is the part that is latency; the processor time is load.
+- **Beside it:** the budget, the share of it used, the look and the automation timing (rule [BUD-08](Rulebook__12_BUD_Budget.md#bud-08-what-is-shown)), then the same figure in seconds per minute, and the delay each check adds to Home Assistant's event loop, the mean and the longest, in microseconds. The delay is the part that is latency; the processor time is load.
 - **Updated on the hour, every hour,** as the average over that hour (James, 1 December 2026, 19:31), with no value until the first hour after monitoring starts.
 - **A diagnostic entity,** so it stays off dashboards unless added.
 - **Unavailable while monitoring is off,** when Latency Sentinel uses nothing.
@@ -40,8 +40,10 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-05 The Settings Screen
 
-**Latency Sentinel's settings screen, under Configure on its entry, holds one setting: Storage Write Interval, in minutes, from 1 to 20, 5 by default.** It keeps Device Sentinel's name and option key, so anyone who has set up Device Sentinel knows it. The range is shorter than Device Sentinel's because a write here is small (James, 3 December 2026). A change takes effect at once.
-- **The screen says what the setting does** when it is set, and nothing more.
+**Latency Sentinel's settings screen, under Configure on its entry, holds three settings: Storage Write Interval, Processor Time Budget and Keep at Full Detail.** A change takes effect at once.
+- **Storage Write Interval,** in minutes, from 1 to 20, 5 by default. It keeps Device Sentinel's name and option key, so anyone who has set up Device Sentinel knows it. The range is shorter than Device Sentinel's because a write here is small (James, 3 December 2026).
+- **Processor Time Budget and Keep at Full Detail** are described under rules [BUD-01](Rulebook__12_BUD_Budget.md#bud-01-the-budget) and [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail).
+- **The screen says what each setting does** when it is set, and nothing more.
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py).
 
