@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-05)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.3 (2026-12-06)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -52,6 +53,9 @@ from .watchdog import LOOK_SECONDS, Watchdog
 # stall: the watchdog reports a look or two after a stall ends
 # (rule LOOP-03).
 CHECK_STALL_SETTLE_SECONDS = 0.5
+# How many of the watchdog's stall reports a late check is held up
+# against (rule LOOP-03).
+WATCHDOG_STALLS_REMEMBERED = 8
 
 
 @dataclass(slots=True)
@@ -126,7 +130,10 @@ class LoopWatch:
         self._unsub_midnight: CALLBACK_TYPE | None = None
         self._unsub_own_cost: CALLBACK_TYPE | None = None
         self._own_cost_mark: tuple[float, float] | None = None
-        self._last_watchdog_stall_at: float | None = None
+        # When the watchdog's last few stalls were reported: a stall
+        # reported just after a late check must not hide one reported
+        # just before it (rule LOOP-03).
+        self._watchdog_stalls_at: deque[float] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
         self.save_minutes = DEFAULT_STORAGE_WRITE_MINUTES
@@ -254,8 +261,7 @@ class LoopWatch:
         self._settling = {handle for handle in self._settling if not handle.cancelled() and handle.when() > self.hass.loop.time()}
         if not self.monitoring:
             return
-        last = self._last_watchdog_stall_at
-        if last is not None and abs(last - ran_at) <= CHECK_STALL_SETTLE_SECONDS:
+        if any(abs(reported - ran_at) <= CHECK_STALL_SETTLE_SECONDS for reported in self._watchdog_stalls_at):
             return
         self.record_stall(lateness, self._seen_once_during(ran_at - lateness, ran_at), seen_by="check")
 
@@ -274,7 +280,7 @@ class LoopWatch:
         off is dropped."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self._last_watchdog_stall_at = self.hass.loop.time()
+        self._watchdog_stalls_at.append(self.hass.loop.time())
         self.record_stall(seconds, name_cause(snapshots))
 
     @callback
@@ -288,7 +294,7 @@ class LoopWatch:
         names it (rule CAUSE-06)."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self._last_watchdog_stall_at = self.hass.loop.time()
+        self._watchdog_stalls_at.append(self.hass.loop.time())
         if cleanup is not None:
             cause = memory_cleared(*cleanup)
         elif elsewhere:

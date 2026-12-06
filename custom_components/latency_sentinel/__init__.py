@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.3 (2026-12-03)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.3 (2026-12-06)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES
 from .database import StallDatabase, remove_files
 from .loop_watch import LoopWatch
+from .retired import async_remove_retired
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.SWITCH]
 
@@ -54,6 +55,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_with_home_assistant))
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, _final_write))
     entry.async_on_unload(entry.add_update_listener(_settings_changed))
+    entry.async_on_unload(async_remove_retired(hass, entry.entry_id))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

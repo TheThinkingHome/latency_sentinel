@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.3 (2026-12-05)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.3 (2026-12-06)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 and each automation run.
@@ -320,7 +320,7 @@ class StallDatabase:
                         int(slowest.at_most) if slowest else 0, run.kind, run.called_by,
                         inside.path if inside else None, inside.kind if inside else None,
                         inside.seconds if inside else None,
-                        json.dumps([[step.path, step.kind, step.seconds, step.at_most] for step in run.slowest_steps]),
+                        json.dumps([_step_row(step) for step in run.slowest_steps]),
                     ),
                 )
             for day in batch.days:
@@ -362,14 +362,7 @@ class StallDatabase:
         ):
             normals.setdefault(entity_id, []).append(seconds)
         today = [
-            AutomationRun(
-                r[0], r[1], datetime.fromisoformat(r[2]), r[3], r[4], r[5], r[6], r[7],
-                Step(r[8], r[9], r[10], bool(r[14]), Step(r[17], r[18], r[19]) if r[17] is not None else None)
-                if r[8] is not None
-                else None,
-                r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
-                slowest_steps=[Step(path, kind, seconds, bool(at_most)) for path, kind, seconds, at_most in json.loads(r[20])],
-            )
+            _run_from_row(r)
             for r in connection.execute(
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
@@ -469,3 +462,36 @@ def remove_files(folder: Path) -> None:
             (folder / name).unlink()
     with contextlib.suppress(OSError):
         folder.rmdir()
+
+
+def _step_row(step: Step) -> list[Any]:
+    """One of a run's longest steps as stored: where, what, how long,
+    whether "at most", and the step inside a script it waited for,
+    itself stored the same way (rules AUTO-09, STOR-04)."""
+    return [step.path, step.kind, step.seconds, step.at_most, _step_row(step.inside) if step.inside else None]
+
+
+def _step_from_row(row: list[Any]) -> Step:
+    """A stored step read back. A step stored before the step inside a
+    script was kept has four parts, and nothing inside."""
+    inside = row[4] if len(row) > 4 else None
+    return Step(row[0], row[1], row[2], bool(row[3]), _step_from_row(inside) if inside else None)
+
+
+def _run_from_row(r: Any) -> AutomationRun:
+    """A stored run read back. Its slowest step is the first of its
+    longest steps, which keeps every step inside a script; a run stored
+    before the longest steps were kept falls back to its own columns."""
+    steps = [_step_from_row(row) for row in json.loads(r[20])]
+    if steps:
+        slowest: Step | None = steps[0]
+    elif r[8] is not None:
+        slowest = Step(r[8], r[9], r[10], bool(r[14]), Step(r[17], r[18], r[19]) if r[17] is not None else None)
+    else:
+        slowest = None
+    return AutomationRun(
+        r[0], r[1], datetime.fromisoformat(r[2]), r[3], r[4], r[5], r[6], r[7],
+        slowest,
+        r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
+        slowest_steps=steps,
+    )
