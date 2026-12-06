@@ -438,4 +438,6 @@ async def test_steps_stored_before_the_inside_was_kept_are_still_read(hass: Home
     await hass.async_block_till_done()
     restored = entry.runtime_data.automations.slowest_today
     assert [step.kind for step in restored.slowest_steps] == ["script.camera"]
-    assert restored.slowest_steps[0].inside is None
+    # The step inside the script comes from the run's own columns.
+    assert restored.slowest.inside.kind == "camera.record"
+    assert restored.slowest_steps[0].inside.kind == "camera.record"
