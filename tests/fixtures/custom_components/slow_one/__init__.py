@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.3 (2026-12-03)
+# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.3 (2026-12-05)
 
 """A stand-in for a custom integration that holds the event loop, so a
 test can check that the stall names it (rule CAUSE-02). It lives under a
@@ -16,6 +16,12 @@ def hold_the_loop(seconds: float) -> None:
     end = time.perf_counter() + seconds
     while time.perf_counter() < end:
         pass
+
+
+def wait_on_the_loop(seconds: float) -> None:
+    """Wait on the loop without working, as a blocking network or disk
+    call does: the loop is held, but uses no processor time."""
+    time.sleep(seconds)
 
 
 def hold_all_of_python(seconds: float) -> float:
