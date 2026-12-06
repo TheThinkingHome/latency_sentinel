@@ -108,6 +108,31 @@ async def test_a_stall_names_the_integration_that_held_the_loop(hass: HomeAssist
     assert hass.states.get("sensor.latency_sentinel_last_stall").attributes["cause"] == "slow_one"
 
 
+async def test_a_loop_held_without_working_is_still_named(hass: HomeAssistant, loaded_entry) -> None:
+    """A blocking call holds the loop without using processor time, so
+    an idle-looking loop is still read in full each few looks
+    (rule LOOP-09)."""
+    from custom_components.latency_sentinel.watchdog import FULL_READ_EVERY
+
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.5)
+    _slow_one().wait_on_the_loop(0.6)
+    await asyncio.sleep(0.6)
+    (stall,) = watch.today_stalls
+    assert stall.cause.integration == "slow_one"
+    # Its start is known only to within the looks that skipped the read.
+    assert 0.6 - FULL_READ_EVERY * LOOK_SECONDS <= stall.seconds <= 0.6 + FULL_READ_EVERY * LOOK_SECONDS
+
+
+async def test_an_idle_loop_is_not_read_at_most_looks(hass: HomeAssistant, loaded_entry) -> None:
+    """While the loop works for almost none of a look, most looks skip
+    reading every thread's position (rule LOOP-09)."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(1.5)
+    parts = watch.cost()["watchdog_thread"]["look_microseconds"]
+    assert parts["full_looks_share"] < 0.6
+
+
 async def test_a_stall_seen_at_one_look_is_still_named(
     hass: HomeAssistant, loaded_entry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
