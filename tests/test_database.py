@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.4 (2026-12-06)
+# File: tests/test_database.py, Version: 0.0.4 (2026-12-07)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -258,7 +258,7 @@ async def test_a_closed_database_writes_nothing(hass: HomeAssistant) -> None:
 async def test_held_stalls_are_written_on_the_hour(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     watch.record_stall(0.2, SLOW)
-    watch._work_out_own_cost(dt_util.now())
+    watch._on_minute(dt_util.as_utc(dt_util.now().replace(minute=0, second=0, microsecond=0)))
     await hass.async_block_till_done()
     assert _rows(hass, "SELECT seconds FROM stalls") == [(0.2,)]
 

@@ -2,11 +2,12 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_own_cost.py, Version: 0.0.1 (2026-12-01)
+# File: tests/test_own_cost.py, Version: 0.0.4 (2026-12-07)
 
-"""Latency Sentinel's own processor time, per hour and per minute, as a
-diagnostic sensor beside the delay each check adds to the loop (rules
-LOOP-08, CFG-04)."""
+"""Latency Sentinel's own processor time as a diagnostic sensor: the last
+15 minutes in seconds per hour, the budget's own figure, on the quarter
+hour; the last clock hour measured beside it; and the delay each check
+adds to the loop (rules LOOP-08, CFG-04, BUD-08)."""
 
 from __future__ import annotations
 
@@ -23,9 +24,15 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 OWN = "sensor.latency_sentinel_own_processor_time_per_hour"
 
 
+def _at(minute: int, hours_on: int = 0):
+    """A clock time at this minute of the hour, local, UTC-aware."""
+    local = dt_util.now().replace(second=0, microsecond=0) + timedelta(hours=hours_on)
+    return dt_util.as_utc(local.replace(minute=minute))
+
+
 async def _the_hour_strikes(hass: HomeAssistant, watch) -> None:
-    """Work out the hour's figure now, as the top of the hour would."""
-    watch._work_out_own_cost()
+    """The top of the hour: a quarter hour and the hour at once."""
+    watch._on_minute(_at(0, 1))
     await hass.async_block_till_done()
 
 
@@ -40,13 +47,51 @@ async def test_it_is_a_diagnostic_entity(hass: HomeAssistant, loaded_entry) -> N
     assert er.async_get(hass).async_get(OWN).entity_category is EntityCategory.DIAGNOSTIC
 
 
-async def test_the_figure_changes_when_the_clock_reaches_the_hour(hass: HomeAssistant, loaded_entry) -> None:
+async def test_the_figure_changes_when_the_clock_reaches_a_quarter_hour(hass: HomeAssistant, loaded_entry) -> None:
     await asyncio.sleep(0.5)
     assert hass.states.get(OWN).state == STATE_UNKNOWN
-    next_hour = (dt_util.now() + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-    async_fire_time_changed(hass, next_hour)
+    now = dt_util.now()
+    quarter = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0) + timedelta(minutes=15)
+    async_fire_time_changed(hass, quarter)
     await hass.async_block_till_done()
     assert float(hass.states.get(OWN).state) > 0
+
+
+async def test_the_figure_is_the_budgets_own_and_waits_for_the_quarter(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.5)
+    watch._on_minute(_at(7, 1))
+    await hass.async_block_till_done()
+    assert hass.states.get(OWN).state == STATE_UNKNOWN, "between quarters the value stays"
+    assert watch.budget.measured_per_hour is not None
+    watch._on_minute(_at(15, 1))
+    await hass.async_block_till_done()
+    state = hass.states.get(OWN)
+    assert float(state.state) == pytest.approx(round(watch.budget.measured_per_hour, 3))
+    assert state.attributes["budget_used_percent"] == pytest.approx(round(watch.budget.used_percent, 1))
+    assert "last_hour_seconds" not in state.attributes, "the hour has not struck"
+
+
+async def test_the_last_hour_is_the_time_used_measured(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    started_with = watch._hour_mark[0]
+    await asyncio.sleep(0.5)
+    await _the_hour_strikes(hass, watch)
+    seconds, began, ended = watch.last_hour
+    # The time used since the mark, as it stood when the hour struck: not
+    # scaled to an hour.
+    assert 0 < seconds <= watch.own_processor_seconds() - started_with
+    assert seconds < 0.5
+    attributes = hass.states.get(OWN).attributes
+    assert attributes["last_hour_seconds"] == pytest.approx(round(seconds, 3))
+    assert attributes["last_hour_to"] == dt_util.as_local(ended).isoformat(timespec="minutes")
+    assert attributes["last_hour_from"] == dt_util.as_local(began).isoformat(timespec="minutes")
+    shown = watch.cost()["last_hour"]
+    assert shown["processor_seconds"] == pytest.approx(round(seconds, 3))
+    # The next hour starts from where this one ended.
+    watch._on_minute(_at(0, 2))
+    await hass.async_block_till_done()
+    assert watch.last_hour[1] == ended
 
 
 async def test_it_shows_seconds_per_hour_and_per_minute(hass: HomeAssistant, loaded_entry) -> None:
