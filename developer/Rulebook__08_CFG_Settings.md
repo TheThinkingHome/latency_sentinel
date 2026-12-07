@@ -32,7 +32,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 **"Own processor time per hour" shows how much processor time Latency Sentinel itself uses, in seconds per hour, so each house can see what watching costs it** (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)).
 - **Beside it:** the budget, the share of it used, the look and the automation timing (rule [BUD-08](Rulebook__12_BUD_Budget.md#bud-08-what-is-shown)); the time actually used in the last clock hour and the hour it covers; then the same figure in seconds per minute, and the delay each check adds to Home Assistant's event loop, the mean and the longest, in microseconds. The delay is the part that is latency; the processor time is load.
-- **Updated on the quarter hour,** as the last 15 minutes in seconds per hour, the budget's own figure (James, 7 December 2026, replacing the hourly average of 1 December), with no value until the first quarter hour after monitoring starts. Each hour's mean is in Home Assistant's statistics.
+- **Updated on the quarter hour,** as the last 15 minutes in seconds per hour, the budget's own figure (James, 7 December 2026, replacing the hourly average of 1 December), with no value until 15 minutes have been measured after monitoring starts. Each hour's mean is in Home Assistant's statistics.
 - **A diagnostic entity,** so it stays off dashboards unless added.
 - **Unavailable while monitoring is off,** when Latency Sentinel uses nothing.
 

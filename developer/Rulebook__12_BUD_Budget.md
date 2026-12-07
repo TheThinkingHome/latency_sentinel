@@ -56,6 +56,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 ### BUD-07 Each Step Is Recorded
 
 **Each step down or back is recorded with its time, the step, the look, the automation timing, the cost and the share of the budget. At the last step and still over, that is recorded too, at most once each 15 minutes.** The database keeps the steps 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)).
+- **After a restart or a reload,** the day's earlier steps are read back from the database, so the diagnostics list the whole day (James's house, 7 December 2026: the list had started again empty).
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_database.py`](../tests/test_database.py).
 
