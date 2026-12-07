@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 7 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
@@ -13,7 +13,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-02 How the Cost Is Measured
 
-**Each minute, Latency Sentinel notes all the processor time it has used (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)). The cost is the time used over the last 15 minutes, in seconds an hour, and the share of the budget is that cost over the budget, as a percentage.**
+**On each clock minute, Latency Sentinel notes all the processor time it has used (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)). The cost is the time used over the last 15 minutes, in seconds an hour, and the share of the budget is that cost over the budget, as a percentage.**
 - **Nothing steps until 15 minutes have been measured,** after monitoring starts or is switched back on, so a busy start-up alone never moves it.
 - **Why 15 minutes:** long enough that one heavy minute does not count as a trend, short enough that a house over its budget is brought back within the hour.
 
@@ -61,7 +61,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-08 What Is Shown
 
-**Beside "Own processor time per hour": the budget, the share of it used, the look, and the automation timing: "full", "stalled runs only" or "paused"** (rule [CFG-04](Rulebook__08_CFG_Settings.md#cfg-04-the-own-processor-time-sensor)). The share has no value until a minute has been measured.
+**"Own processor time per hour" shows the budget's own figure, the last 15 minutes in seconds an hour, on the quarter hour. Beside it: the budget, the share of it used, the look, and the automation timing: "full", "stalled runs only" or "paused"** (rule [CFG-04](Rulebook__08_CFG_Settings.md#cfg-04-the-own-processor-time-sensor)). All are refreshed together on the quarter hour, so they always come from the same 15 minutes (James, 7 December 2026).
 - **The diagnostics download** shows the budget, the ladder, the current step and today's steps.
 
-*Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
+*Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_own_cost.py`](../tests/test_own_cost.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
