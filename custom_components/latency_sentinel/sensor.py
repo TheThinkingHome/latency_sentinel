@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/sensor.py, Version: 0.0.4 (2026-12-07)
 
 """The two sensors that show today's stalls (rule CFG-03).
 
@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
 
 from . import LatencySentinelConfigEntry
 from .const import DOMAIN, SIGNAL_AUTOMATION_STALLED, SIGNAL_UPDATED
@@ -104,9 +105,12 @@ class LastStallSensor(StallSensor):
 
 
 class OwnProcessorTimeSensor(StallSensor):
-    """Latency Sentinel's own processor time, in seconds per hour, with
-    the per-minute figure and the delay each check adds to the event
-    loop beside it (rule CFG-04). No value until the first update."""
+    """Latency Sentinel's own processor time over the last 15 minutes, in
+    seconds per hour, the figure the budget decides on, updated on the
+    quarter hour (rules CFG-04, LOOP-08). Beside it, the budget, the time
+    actually used in the last clock hour, and the delay each check adds
+    to the event loop. Home Assistant's statistics keep each hour's mean.
+    No value until the first quarter hour."""
 
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.SECONDS
@@ -116,15 +120,15 @@ class OwnProcessorTimeSensor(StallSensor):
 
     @property
     def native_value(self) -> float | None:
-        """Processor seconds per hour, over the last update interval."""
+        """Processor seconds per hour, over the last 15 minutes."""
         per_hour = self.watch.processor_seconds_per_hour
         return round(per_hour, 3) if per_hour is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, float | str | None]:
         """The budget and how much of it is used, the look and the
-        automation timing it leaves (rule BUD-08), then the per-minute
-        figure and the check's delay to the loop."""
+        automation timing it leaves (rule BUD-08), the last clock hour,
+        then the per-minute figure and the check's delay to the loop."""
         budget = self.watch.budget
         used = budget.used_percent
         attributes: dict[str, float | str | None] = {
@@ -133,6 +137,14 @@ class OwnProcessorTimeSensor(StallSensor):
             "look_seconds": self.watch.watchdog.look,
             "automation_timing": budget.automations,
         }
+        last_hour = self.watch.last_hour
+        if last_hour is not None:
+            seconds, began, ended = last_hour
+            attributes |= {
+                "last_hour_seconds": round(seconds, 3),
+                "last_hour_from": dt_util.as_local(began).isoformat(timespec="minutes"),
+                "last_hour_to": dt_util.as_local(ended).isoformat(timespec="minutes"),
+            }
         per_hour = self.watch.processor_seconds_per_hour
         if per_hour is not None:
             mean, longest = self.watch.check_delay_microseconds()

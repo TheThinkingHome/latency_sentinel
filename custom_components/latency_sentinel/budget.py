@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.4 (2026-12-07)
 
 """The budget: the processor time Latency Sentinel may use.
 
@@ -20,12 +20,11 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import CALLBACK_TYPE, callback
+from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -46,7 +45,6 @@ if TYPE_CHECKING:
 # The cost is worked out over this long, from a note taken each minute;
 # nothing steps until it has been measured that long (rule BUD-02).
 MEASURE_SECONDS = 15 * 60
-NOTE_EVERY_SECONDS = 60
 # After a step, no further step until the measure has seen its effect
 # (rule BUD-06).
 HOLD_AFTER_STEP_SECONDS = MEASURE_SECONDS
@@ -137,7 +135,7 @@ class Budget:
         self.level = 0
         self._clock = clock
         self._notes: deque[tuple[float, float]] = deque()
-        self._unsub: CALLBACK_TYPE | None = None
+        self.running = False
         self._last_change: float | None = None
         self._last_over_noted: float | None = None
         self._under_since: float | None = None
@@ -187,23 +185,20 @@ class Budget:
 
     @callback
     def start(self) -> None:
-        """Note the cost each minute from now (rule BUD-02)."""
-        if self._unsub is not None:
+        """Start measuring from now; the loop watch notes the cost on
+        each clock minute (rule BUD-02)."""
+        if self.running:
             return
+        self.running = True
         self._notes.clear()
         self._under_since = None
         self._last_change = self._clock()
         self._note()
-        self._unsub = async_track_time_interval(
-            self.watch.hass, self._on_minute, timedelta(seconds=NOTE_EVERY_SECONDS)
-        )
 
     @callback
     def stop(self) -> None:
-        """Stop noting. The current step stays."""
-        if self._unsub is not None:
-            self._unsub()
-            self._unsub = None
+        """Stop measuring. The current step stays."""
+        self.running = False
         self._notes.clear()
         self.measured_per_hour = None
         self.measured_seconds = 0.0
@@ -214,8 +209,10 @@ class Budget:
         self.steps_today = []
 
     @callback
-    def _on_minute(self, now: datetime | None = None) -> None:
-        self._note()
+    def note(self) -> None:
+        """Note the cost at a clock minute (rule BUD-02)."""
+        if self.running:
+            self._note()
 
     @callback
     def _note(self) -> None:

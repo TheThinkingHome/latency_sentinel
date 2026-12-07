@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.4 (2026-12-07)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -138,7 +138,12 @@ class LoopWatch:
         self._handle: asyncio.TimerHandle | None = None
         self._unsub_midnight: CALLBACK_TYPE | None = None
         self._unsub_own_cost: CALLBACK_TYPE | None = None
-        self._own_cost_mark: tuple[float, float] | None = None
+        # Where the last clock hour began: the processor time used then,
+        # and when (rule LOOP-08).
+        self._hour_mark: tuple[float, datetime] | None = None
+        # The processor time used in the last full clock hour, measured,
+        # and the stretch it covers.
+        self.last_hour: tuple[float, datetime, datetime] | None = None
         # When the watchdog's last few stalls were reported: a stall
         # reported just after a late check must not hide one reported
         # just before it (rule LOOP-03).
@@ -180,12 +185,11 @@ class LoopWatch:
         self.watchdog.start()
         self.automations.start()
         self.budget.start()
-        self._own_cost_mark = (time.monotonic(), self.own_processor_seconds())
-        # On the hour, every hour: the average over the hour, so the
-        # sensor changes once an hour (rule LOOP-08).
-        self._unsub_own_cost = async_track_time_change(
-            self.hass, self._work_out_own_cost, minute=0, second=0
-        )
+        self._hour_mark = (self.own_processor_seconds(), dt_util.utcnow())
+        # On each clock minute the budget notes the cost; on each quarter
+        # hour the sensor takes the budget's 15-minute figure, and on the
+        # hour the last hour's time (rules LOOP-08, BUD-02).
+        self._unsub_own_cost = async_track_time_change(self.hass, self._on_minute, second=0)
         if self.database is not None:
             self._unsub_save = async_track_time_interval(
                 self.hass, self._save_due, timedelta(minutes=self.save_minutes)
@@ -216,8 +220,9 @@ class LoopWatch:
         if self._unsub_save is not None:
             self._unsub_save()
             self._unsub_save = None
-        self._own_cost_mark = None
+        self._hour_mark = None
         self.processor_seconds_per_hour = None
+        self.last_hour = None
         self.monitoring_since = None
         LOGGER.debug("Monitoring stopped")
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
@@ -371,18 +376,21 @@ class LoopWatch:
         )
 
     @callback
-    def _work_out_own_cost(self, now: datetime | None = None) -> None:
-        """Turn the processor time used since the last hour into seconds
-        per hour: the average over the hour, or over the part of it
-        monitoring was on (rule LOOP-08)."""
-        wall, used = time.monotonic(), self.own_processor_seconds()
-        if self._own_cost_mark is not None:
-            elapsed = wall - self._own_cost_mark[0]
-            if elapsed > 0:
-                self.processor_seconds_per_hour = (used - self._own_cost_mark[1]) / elapsed * 3600
-        self._own_cost_mark = (wall, used)
+    def _on_minute(self, now: datetime) -> None:
+        """Let the budget note the cost each minute; on the quarter hour,
+        give the sensor the budget's figure over the last 15 minutes, and
+        on the hour, the time used over the hour (rules LOOP-08, BUD-02)."""
+        self.budget.note()
+        local = dt_util.as_local(now)
+        if local.minute % 15:
+            return
+        self.processor_seconds_per_hour = self.budget.measured_per_hour
+        if local.minute == 0 and self._hour_mark is not None:
+            used = self.own_processor_seconds()
+            self.last_hour = (used - self._hour_mark[0], self._hour_mark[1], now)
+            self._hour_mark = (used, now)
+            self._write_soon()
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
-        self._write_soon()
 
     def check_delay_microseconds(self) -> tuple[float, float]:
         """The mean and the longest time one check held the event loop."""
@@ -425,6 +433,16 @@ class LoopWatch:
             ),
             "processor_seconds_per_minute": (
                 round(self.processor_seconds_per_hour / 60, 4) if self.processor_seconds_per_hour is not None else None
+            ),
+            "per_hour_measured_over": "the last 15 minutes, on the quarter hour",
+            "last_hour": (
+                {
+                    "processor_seconds": round(self.last_hour[0], 3),
+                    "from_utc": self.last_hour[1].isoformat(),
+                    "to_utc": self.last_hour[2].isoformat(),
+                }
+                if self.last_hour is not None
+                else None
             ),
         }
 
