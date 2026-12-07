@@ -384,7 +384,10 @@ class LoopWatch:
         local = dt_util.as_local(now)
         if local.minute % 15:
             return
-        self.processor_seconds_per_hour = self.budget.measured_per_hour
+        # No figure until the last 15 minutes are measured in full, so the
+        # minutes of a start never stand for a quarter hour (rule LOOP-08).
+        if self.budget.fully_measured:
+            self.processor_seconds_per_hour = self.budget.measured_per_hour
         if local.minute == 0 and self._hour_mark is not None:
             used = self.own_processor_seconds()
             self.last_hour = (used - self._hour_mark[0], self._hour_mark[1], now)

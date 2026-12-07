@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.4 (2026-12-07)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -54,6 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     today = dt_util.now().date()
     watch.restore(*await database.async_load_day(today))
     watch.automations.restore(*await database.async_load_automations(today))
+    watch.budget.restore_steps(await database.async_load_budget_steps(today))
     entry.runtime_data = watch
 
     @callback

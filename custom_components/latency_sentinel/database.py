@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.4 (2026-12-07)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 and each automation run.
@@ -299,6 +299,18 @@ class StallDatabase:
         ]
         return day, stalls
 
+    def _load_budget_steps_sync(self, local_date: str) -> list[BudgetStep]:
+        """Read one day's budget steps back, oldest first (rule BUD-07)."""
+        connection = self._open_connection()
+        return [
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6])
+            for r in connection.execute(
+                "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
+                " budget_used_percent FROM budget_steps WHERE local_date = ? ORDER BY id",
+                (local_date,),
+            )
+        ]
+
     def _write_sync(self, batch: Batch, today: date, saved: datetime) -> float:
         """Write one batch in one transaction, trim old records, and
         return the processor time it took (rules STOR-05, STOR-06)."""
@@ -440,6 +452,12 @@ class StallDatabase:
         """Read one day back in a worker thread."""
         async with self._lock:
             return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
+
+    async def async_load_budget_steps(self, local_date: date) -> list[BudgetStep]:
+        """Read back the day's budget steps in a worker thread
+        (rule BUD-07)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_budget_steps_sync, local_date.isoformat())
 
     async def async_load_automations(self, local_date: date) -> tuple[dict[str, list[float]], list[AutomationRun]]:
         """Read back the automations' normals and today's runs in a worker

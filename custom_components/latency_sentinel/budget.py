@@ -147,6 +147,12 @@ class Budget:
     # ------------------------------------------------- what it shows
 
     @property
+    def fully_measured(self) -> bool:
+        """Whether the last 15 minutes have been measured in full, so the
+        figure stands for them (rules BUD-02, LOOP-08)."""
+        return self.measured_seconds >= MEASURE_SECONDS - 1
+
+    @property
     def used_percent(self) -> float | None:
         """The share of the budget used over the last 15 minutes."""
         if self.measured_per_hour is None:
@@ -202,6 +208,13 @@ class Budget:
         self._notes.clear()
         self.measured_per_hour = None
         self.measured_seconds = 0.0
+
+    @callback
+    def restore_steps(self, steps: list[BudgetStep]) -> None:
+        """Take back today's steps from the database after a restart or a
+        reload, so the day's list is whole (rule BUD-07). The level
+        itself starts again at full detail (rule BUD-06)."""
+        self.steps_today = list(steps) + self.steps_today
 
     @callback
     def new_day(self) -> None:
