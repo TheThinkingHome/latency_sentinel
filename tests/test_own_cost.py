@@ -19,6 +19,9 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+
+from custom_components.latency_sentinel.budget import Budget
+from custom_components.latency_sentinel.const import DEFAULT_FULL_DETAIL
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 OWN = "sensor.latency_sentinel_own_processor_time_per_hour"
@@ -30,8 +33,30 @@ def _at(minute: int, hours_on: int = 0):
     return dt_util.as_utc(local.replace(minute=minute))
 
 
-async def _the_hour_strikes(hass: HomeAssistant, watch) -> None:
+def _measured_fully(watch) -> None:
+    """Fifteen minutes measured, on a stand-in clock, so a quarter hour
+    has a figure to show."""
+    clock = [1000.0]
+    # A stand-in for the time used, a tenth of a second a minute, so the
+    # figure is 6 seconds an hour.
+    extra = [0.0]
+    used = watch.own_processor_seconds
+    watch.own_processor_seconds = lambda: used() + extra[0]
+    budget = Budget(watch, 20, DEFAULT_FULL_DETAIL, clock=lambda: clock[0])
+    watch.budget.stop()
+    watch.budget = budget
+    budget.start()
+    for _ in range(15):
+        clock[0] += 60
+        extra[0] += 0.1
+        budget._note()
+    assert budget.fully_measured
+
+
+async def _the_hour_strikes(hass: HomeAssistant, watch, measured: bool = True) -> None:
     """The top of the hour: a quarter hour and the hour at once."""
+    if measured:
+        _measured_fully(watch)
     watch._on_minute(_at(0, 1))
     await hass.async_block_till_done()
 
@@ -50,6 +75,7 @@ async def test_it_is_a_diagnostic_entity(hass: HomeAssistant, loaded_entry) -> N
 async def test_the_figure_changes_when_the_clock_reaches_a_quarter_hour(hass: HomeAssistant, loaded_entry) -> None:
     await asyncio.sleep(0.5)
     assert hass.states.get(OWN).state == STATE_UNKNOWN
+    _measured_fully(loaded_entry.runtime_data)
     now = dt_util.now()
     quarter = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0) + timedelta(minutes=15)
     async_fire_time_changed(hass, quarter)
@@ -60,6 +86,7 @@ async def test_the_figure_changes_when_the_clock_reaches_a_quarter_hour(hass: Ho
 async def test_the_figure_is_the_budgets_own_and_waits_for_the_quarter(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     await asyncio.sleep(0.5)
+    _measured_fully(watch)
     watch._on_minute(_at(7, 1))
     await hass.async_block_till_done()
     assert hass.states.get(OWN).state == STATE_UNKNOWN, "between quarters the value stays"
@@ -76,7 +103,7 @@ async def test_the_last_hour_is_the_time_used_measured(hass: HomeAssistant, load
     watch = loaded_entry.runtime_data
     started_with = watch._hour_mark[0]
     await asyncio.sleep(0.5)
-    await _the_hour_strikes(hass, watch)
+    await _the_hour_strikes(hass, watch, measured=False)
     seconds, began, ended = watch.last_hour
     # The time used since the mark, as it stood when the hour struck: not
     # scaled to an hour.
@@ -135,3 +162,15 @@ async def test_unavailable_while_off(hass: HomeAssistant, loaded_entry) -> None:
     await hass.async_block_till_done()
     assert hass.states.get(OWN).state == STATE_UNAVAILABLE
     assert loaded_entry.runtime_data._unsub_own_cost is None
+
+
+async def test_no_figure_until_fifteen_minutes_are_measured(hass: HomeAssistant, loaded_entry) -> None:
+    """The minutes of a start never stand for a quarter hour."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.5)
+    watch._on_minute(_at(15, 1))
+    await hass.async_block_till_done()
+    assert not watch.budget.fully_measured
+    assert watch.budget.measured_per_hour is not None
+    assert hass.states.get(OWN).state == STATE_UNKNOWN
+

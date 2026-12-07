@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_budget.py, Version: 0.0.4 (2026-12-06)
+# File: tests/test_budget.py, Version: 0.0.4 (2026-12-07)
 
 """The budget: the cost measured over 15 minutes, the ladder the
 checklist orders, stepping down and back, what each step changes, and
@@ -279,3 +279,19 @@ async def test_each_step_is_written_to_the_database(hass: HomeAssistant, loaded_
 
 def test_the_measure_is_fifteen_minutes() -> None:
     assert MEASURE_SECONDS == 15 * 60
+
+
+async def test_todays_steps_come_back_after_a_restart(hass: HomeAssistant, loaded_entry, budget) -> None:
+    """The diagnostics list the whole day's steps, not only those since
+    the last start; the level starts again at full detail (rules BUD-06,
+    BUD-07)."""
+    _minutes(budget, 30, OVER)
+    assert budget.level == 2
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    restored = loaded_entry.runtime_data.budget
+    assert restored.level == 0
+    assert [(step.happened, step.level) for step in restored.steps_today] == [("down", 1), ("down", 2)]
+    data = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert [step["level"] for step in data["budget"]["steps_today"]] == [1, 2]
+
