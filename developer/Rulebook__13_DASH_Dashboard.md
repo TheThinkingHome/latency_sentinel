@@ -52,7 +52,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so in a period the budget paused it the page says some may be missing.
 - **What was running** lists the period's causes, largest first.
 - **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
-- **While any chip is set,** the list says how many of the day's stalls it shows, with "Clear" beside it.
+- **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
 - **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, it is left out.
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
 - **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.
@@ -92,7 +92,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-11 Monitoring From the Dashboard
 
-**"Turn Off Monitoring" asks first: "Turn off monitoring? No stalls are recorded while it is off." with Turn Off and Cancel. "Turn On Monitoring" turns it on at once.** The page turns the integration's own Monitoring switch, found by its unique ID so a renamed switch is still found, so the change is kept as an event, the switch reads the same everywhere, and a person who is not an administrator is refused. A refusal is said in the bar. With no switch to turn, there is no button.
+**"Turn Off Monitoring" asks first: "Turn off monitoring? No stalls are recorded while it is off." with Turn Off and Cancel. "Turn On Monitoring" turns it on at once.** The page turns the integration's own Monitoring switch, found by its unique ID so a renamed switch is still found, so the change is kept as an event, the switch reads the same everywhere, and a person who is not an administrator is refused. A refusal shows Home Assistant's reason beside the button; a change is said in the bar ("Monitoring turned off."). With no switch to turn, there is no button.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_frame.js`](../tools/panel_checks/check_frame.js).
 
@@ -101,6 +101,10 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 **The page is laid out as Device Sentinel's, so a person who uses one knows the other.** It takes the full width of the screen, and its text is Device Sentinel's size: tables 15 px with headings 13 px in capitals, section titles 16 px, chips 14 px, buttons 15 px.
 - **The bar:** the title, then print and the ⋮ menu at the right. Its Settings opens the integration's page, where Configure is one click away; the menu closes on Escape or a press elsewhere.
 - **The head:** a tile for Monitoring and one for Automation timing, each with its dot; Refresh and the Monitoring button, 44 px high; "As of" with the time and the date in words.
+- **Words:** every title, heading, label and dropdown choice in Title Case, as Device Sentinel's (its GEN-06): "Any Length", "Last 24 Hours", "Time Held Up". Sentences, buttons and names stay as they are.
+- **"As of"** gives the hour and minute and the date in words, "As of 11:16 AM, December 8, 2026", as Device Sentinel's.
+- **The bar's note** says what happened and clears after 30 seconds.
+- **On a phone** the tab row scrolls sideways, and the open tab is brought into its view; only the row moves, never the page. Each word of a table stays whole: a table too wide for the screen scrolls sideways inside its card, checked in a real browser at 360 and 390 pixels ([`check_words_whole.py`](../tools/panel_checks/check_words_whole.py)).
 - **The period row** opens every view, in the same place, above everything it changes (rule DASH-14). A view's own chips sit under its title.
 - **Tabs:** each view at its own address under the panel, so Back, a reload and a bookmark return to it. Stalls has the bare address; an address that names no view opens Stalls. A view joins the row when it is built.
 - **The foot:** "Latency Sentinel" and the version, linked to that release's notes on GitHub. A version that is not a release tag is shown without a link, and a link anywhere else is not drawn.
@@ -122,3 +126,9 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **A day stepped to** is named by its weekday and date, and every view shows that day's figures, stalls and causes, midnight to midnight. A day no longer kept is refused by the server and said: "That day is no longer kept."
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js).
+
+### DASH-15 Names That Open Pages
+
+**An integration set up on the house opens its own page in Home Assistant, and an automation opens its traces, from the Stalls list.** Python's memory clean-up, Home Assistant itself, code outside the event loop, a cause not known, an integration with no entry on the house and an automation the registry does not know are their names in plain words. A cause's name on Causes opens the Stalls list on that cause (rule [DASH-13](#dash-13-causes)).
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_links.js`](../tools/panel_checks/check_links.js).
