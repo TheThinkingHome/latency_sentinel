@@ -557,7 +557,7 @@ class LoopWatch:
             record.stalls += [s.stored() for s in self._unwritten_stalls if inside(s.ended)]
             record.runs += [
                 run_span(run.name, run.started, run.trigger_seconds, run.conditions_seconds, run.actions_seconds,
-                         [*run.delayed_by, *run.delaying])
+                         [*run.delayed_by, *run.delaying], run.entity_id)
                 for run in self.automations.unwritten
                 if run.stalled and run.called_by is None and inside(run.started)
             ]

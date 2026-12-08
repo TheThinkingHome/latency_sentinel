@@ -189,6 +189,8 @@ class StoredRunSpan:
     began_utc: str
     ended_utc: str
     integrations: list[str]
+    # The run's automation or script, so the dashboard can open its traces.
+    entity_id: str = ""
 
 
 @dataclass(slots=True)
@@ -530,14 +532,15 @@ class StallDatabase:
             if inside(r[1])
         ]
         runs = []
-        for name, started, trigger, conditions, actions, delayed_by, delaying in connection.execute(
-            "SELECT name, started_utc, trigger_seconds, conditions_seconds, actions_seconds, delayed_by, delaying"
+        for name, started, trigger, conditions, actions, delayed_by, delaying, entity_id in connection.execute(
+            "SELECT name, started_utc, trigger_seconds, conditions_seconds, actions_seconds, delayed_by, delaying,"
+            " entity_id"
             " FROM automation_runs WHERE local_date BETWEEN ? AND ? AND stalled = 1 AND called_by IS NULL"
             " ORDER BY id",
             (first, last),
         ):
             runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
-                                 [*json.loads(delayed_by), *json.loads(delaying)]))
+                                 [*json.loads(delayed_by), *json.loads(delaying)], entity_id))
         happenings = [
             happening
             for happening in happenings_from_rows(
@@ -690,9 +693,10 @@ def run_span(
     conditions_seconds: float,
     actions_seconds: float,
     integrations: list[str],
+    entity_id: str = "",
 ) -> StoredRunSpan:
     """The stretch a run worked in, as its stalls were judged (rule
     AUTO-08): from its trigger to the end of its actions."""
     began = started - timedelta(seconds=trigger_seconds or 0.0)
     ended = started + timedelta(seconds=conditions_seconds + actions_seconds)
-    return StoredRunSpan(name, began.isoformat(), ended.isoformat(), integrations)
+    return StoredRunSpan(name, began.isoformat(), ended.isoformat(), integrations, entity_id)

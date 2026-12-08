@@ -43,6 +43,8 @@ from homeassistant.loader import async_get_custom_components
 from homeassistant.setup import async_get_setup_timings
 from homeassistant.util import dt as dt_util
 
+from .const import DOMAIN
+
 # The kinds kept (rule EVT-02). The words the dashboard shows for each are
 # in figures.py.
 STARTED = "home_assistant_started"
@@ -155,7 +157,8 @@ class HappeningLog:
         self.note(STARTED, at=at)
         timings = async_get_setup_timings(self.hass)
         for domain, seconds in sorted(timings.items(), key=lambda item: -item[1]):
-            if seconds >= SLOW_SET_UP_SECONDS:
+            # Latency Sentinel's own set-up is never kept as an event.
+            if seconds >= SLOW_SET_UP_SECONDS and domain != DOMAIN:
                 self.note(SLOW_SET_UP, domain, f"{seconds:.1f}", at=at)
 
     @callback

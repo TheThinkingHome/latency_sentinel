@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
@@ -126,21 +127,26 @@ class _RunIndex:
     AUTO-08, DASH-06)."""
 
     def __init__(self, runs: list[StoredRunSpan]) -> None:
-        self._by_integration: dict[str, list[tuple[float, float, str]]] = {}
+        self._by_integration: dict[str, list[tuple[float, float, str, str]]] = {}
         for run in runs:
             began = datetime.fromisoformat(run.began_utc).timestamp()
             ended = datetime.fromisoformat(run.ended_utc).timestamp()
             for integration in set(run.integrations):
-                self._by_integration.setdefault(integration, []).append((began, ended, run.name))
+                self._by_integration.setdefault(integration, []).append((began, ended, run.name, run.entity_id))
 
-    def during(self, integration: str, ended: float, seconds: float) -> list[str]:
+    def during(self, integration: str, ended: float, seconds: float) -> list[tuple[str, str]]:
+        """Each run's name and its automation or script, once each."""
         began = ended - seconds
-        names: list[str] = []
-        for run_began, run_ended, name in self._by_integration.get(integration, ()):
-            if began <= run_ended and ended >= run_began and name not in names:
-                names.append(name)
-        return names
+        found: list[tuple[str, str]] = []
+        for run_began, run_ended, name, entity_id in self._by_integration.get(integration, ()):
+            if began <= run_ended and ended >= run_began and name not in (n for n, _ in found):
+                found.append((name, entity_id))
+        return found
 
+
+# Things of one kind to one integration this close together are told
+# as one line with a count (rule EVT-04).
+SAME_MOMENT_SECONDS = 1.0
 
 # The periods the dashboard offers (rule DASH-09), each from a start to
 # now, but yesterday and an earlier day, which end at midnight.
@@ -234,6 +240,7 @@ async def async_period(
     # Building the rows takes the longest, so it is done in a worker
     # thread, on data no one else holds (rule DASH-02).
     built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
+    _add_links(hass, built)
     return {
         "period": period,
         **_steps(period, wanted, now),
@@ -260,8 +267,28 @@ async def async_period(
         "causes": built["causes"],
         "libraries": built["libraries"],
         "automations": built["automations"],
+        "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names),
     }
+
+
+def _add_links(hass: HomeAssistant, built: dict[str, Any]) -> None:
+    """Where each name opens in Home Assistant (rule DASH-15): an
+    integration set up on this house opens its own page, an automation
+    its traces. Anything else is its name in plain words."""
+    for cause in built["causes"]:
+        domain = cause.pop("domain")
+        cause["link"] = (
+            f"/config/integrations/integration/{domain}"
+            if cause["kind"] == "integration" and hass.config_entries.async_entries(domain)
+            else None
+        )
+    registry = er.async_get(hass)
+    links: list[str | None] = []
+    for entity_id in built.pop("automation_entities"):
+        entry = registry.async_get(entity_id) if entity_id.startswith("automation.") else None
+        links.append(f"/config/automation/trace/{entry.unique_id}" if entry and entry.unique_id else None)
+    built["automation_links"] = links
 
 
 # How many of the integrations slowest to set up are named beside
@@ -275,12 +302,24 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
     slowest first, so a restart is one line, not twenty."""
     slow: dict[datetime, list[Happening]] = {}
     for happening in happenings:
-        if happening.kind == events.SLOW_SET_UP:
+        # Latency Sentinel's own set-up is never told (rule EVT-03), nor
+        # one a build before that rule kept.
+        if happening.kind == events.SLOW_SET_UP and happening.subject != DOMAIN:
             slow.setdefault(happening.at, []).append(happening)
-    told = []
+    told: list[dict[str, str]] = []
+    # Each line told, by what it says, with when it happened and how many.
+    groups: dict[tuple[str, str, str], tuple[datetime, dict[str, str], list[int]]] = {}
     # Newest first; those of one moment keep the order they happened in.
     for happening in sorted(happenings, key=lambda h: h.at, reverse=True):
         if happening.kind == events.SLOW_SET_UP:
+            continue
+        # One integration with several entries does the same thing for each
+        # at once: told once, with how many (rule EVT-04).
+        key = (happening.kind, happening.subject, happening.detail)
+        group = groups.get(key)
+        if group is not None and (group[0] - happening.at).total_seconds() < SAME_MOMENT_SECONDS:
+            group[2][0] += 1
+            group[1]["words"] = f"{group[1]['base']} ({group[2][0]})"
             continue
         words = _event_words(happening.kind, names.get(happening.subject, happening.subject), happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):
@@ -288,7 +327,11 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
             named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
             more = len(ranked) - SLOWEST_NAMED
             words += f". Slowest to set up: {named}" + (f", and {more} more" if more > 0 else "")
-        told.append({"at": happening.at.isoformat(), "kind": happening.kind, "words": words})
+        line = {"at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words}
+        told.append(line)
+        groups[key] = (happening.at, line, [1])
+    for event in told:
+        del event["base"]
     return told
 
 
@@ -301,7 +344,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
     cause_index: dict[str, int] = {}
     libraries: list[str] = []
     library_index: dict[str, int] = {}
-    automations: list[str] = []
+    automations: list[tuple[str, str]] = []
     automation_index: dict[str, int] = {}
 
     def index(table: list, lookup: dict, key: str, entry: Any) -> int:
@@ -330,15 +373,16 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             round(ended * 1000),
             round(stall.seconds, 3),
             1 if stall.during_start_up else 0,
-            index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(stall.integration)}),
+            index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(stall.integration), "domain": domain}),
             index(libraries, library_index, stall.library, stall.library) if stall.library else -1,
-            [index(automations, automation_index, n, n) for n in index_of_runs.during(domain, ended, stall.seconds)],
+            [index(automations, automation_index, n, (n, e))
+             for n, e in index_of_runs.during(domain, ended, stall.seconds)],
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
         lengths = sorted(by_domain.get(domain, []))
         by_cause.append({
-            "cause": index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(domain)}),
+            "cause": index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(domain), "domain": domain}),
             "stalls": len(lengths),
             "start_up_stalls": starting.get(domain, 0),
             "held_seconds": round(sum(lengths), 3),
@@ -360,5 +404,6 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
         "rows": rows,
         "causes": causes,
         "libraries": libraries,
-        "automations": automations,
+        "automations": [name for name, _ in automations],
+        "automation_entities": [entity_id for _, entity_id in automations],
     }
