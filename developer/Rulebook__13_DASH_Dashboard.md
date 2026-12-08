@@ -130,7 +130,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-15 Names That Open Pages
 
-**An integration set up on the house opens its own page in Home Assistant, and an automation opens its traces, from the Stalls list.** Python's memory clean-up, Home Assistant itself, code outside the event loop, a cause not known, an integration with no entry on the house and an automation the registry does not know are their names in plain words. A cause's name on Causes opens the Stalls list on that cause (rule [DASH-13](#dash-13-causes)).
+**An integration set up on the house opens its own page in Home Assistant, and an automation opens its traces, from the Stalls list.** Python's memory clean-up, Home Assistant itself, code outside the event loop, a cause not known, an integration with no entry on the house, an automation the registry does not know, and an automation Home Assistant keeps no trace of are their names in plain words. Home Assistant keeps a set number of traces for each automation, and a restart can lose them, so a run in the period may have none left; its name says so when pointed at. The page asks Home Assistant which automations have a trace (`trace/list`) when it reads the figures and when Automations opens; if Home Assistant does not answer, every known automation stays a link. A cause's name on Causes opens the Stalls list on that cause (rule [DASH-13](#dash-13-causes)).
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_links.js`](../tools/panel_checks/check_links.js).
 
@@ -142,7 +142,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-17 Automations
 
-**Automations lists each automation and script that ran in the period, with its runs, how many a stall held up, how many held others up, its usual time and its slowest, those held up or holding first; then each held-up or holding run, newest first, a hundred at a time.** A run opens to its stages (trigger to start, conditions, actions, waiting on purpose) and its three slowest steps, a script's own slowest step under the step that called it. A run that took twice its usual time and half a second more is yellow. An automation's name opens its traces (rule [DASH-15](#dash-15-names-that-open-pages)); two of one name are told apart by their entity. Times under a hundredth of a second read "under 0.01 s".
+**Automations lists each automation and script that ran in the period, with its runs, how many a stall held up, how many held others up, its usual time and its slowest, those held up or holding first; then each held-up or holding run, newest first, a hundred at a time.** A run opens to its stages (trigger to start, conditions, actions, waiting on purpose) and its three slowest steps, a script's own slowest step under the step that called it. A run that took twice its usual time and half a second more is yellow. An automation's name, and each of its runs, opens its traces when Home Assistant has one to show (rule [DASH-15](#dash-15-names-that-open-pages)); two of one name are told apart by their entity. Times under a hundredth of a second read "under 0.01 s".
 - **Read when the view opens,** with `latency_sentinel/automations`, for the period shown, and again only after Refresh or another period: the runs are read in a worker thread, as the stalls are.
 - **While automation timing is paused or keeps only stalled runs,** the view says the counts are low; with monitoring off, it says timing is off.
 
