@@ -57,3 +57,10 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 - **Never named itself:** the clock's own line is taken off the snapshot before the cause is named, so a hold is never blamed on Latency Sentinel's clock.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
+
+### CAUSE-08 Memory Cleared Inside a Stall
+
+**A stall the watchdog timed, during which Python cleared out memory for 0.05 seconds or more, keeps how long the clearing took, and the dashboard says so beside it: "memory cleared 0.58 s".** The stall keeps the integration whose code was running as its cause; the clearing is said, not blamed, since Python clears memory when the code running has made enough new objects, and the code's own work and the clearing together are what held Home Assistant.
+- **Why:** on James's house the earthquake feed held the loop about 0.4 seconds every five minutes, and about every 35 to 40 minutes for 0.8 to 1.1 seconds. The long ones are the feed's decode with a clearing inside it, set off by the decode's own objects.
+- **Its cost:** one look through the 16 kept clearings when a stall ends, on the watchdog's thread.
+- **Kept from layout 8;** an older stall has none.

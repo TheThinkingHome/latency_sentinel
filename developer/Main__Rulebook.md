@@ -16,7 +16,7 @@
 
 ## Sections
 
-97 rules in all.
+101 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
@@ -24,7 +24,7 @@
 | 02 | LOOP | Main Loop | 11 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
 | 03 | AUTO | Automations and Scripts | 9 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
-| 05 | CAUSE | Causes | 7 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
+| 05 | CAUSE | Causes | 8 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
 | 06 | NOTE | Notifications | none by design: Latency Sentinel sends no notifications (James, 4 December 2026) | |
 | 07 | REP | Repairs | not yet written | |
 | 08 | CFG | Settings | 6 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
@@ -32,5 +32,5 @@
 | 10 | REL | Releases | 8 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
 | 11 | CODE | Code and Tests | 15 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |
 | 12 | BUD | Budget | 8 | [Rulebook__12_BUD_Budget.md](Rulebook__12_BUD_Budget.md) |
-| 13 | DASH | Dashboard | 15 | [Rulebook__13_DASH_Dashboard.md](Rulebook__13_DASH_Dashboard.md) |
+| 13 | DASH | Dashboard | 18 | [Rulebook__13_DASH_Dashboard.md](Rulebook__13_DASH_Dashboard.md) |
 | 14 | EVT | Events | 6 | [Rulebook__14_EVT_Events.md](Rulebook__14_EVT_Events.md) |

@@ -35,6 +35,7 @@ Each is kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-lo
 
 **An integration is kept when its state changes, not each time Home Assistant announces it.** A change of title or options leaves the state alone and keeps nothing.
 - **A retrying integration is kept once.** Each retry passes through setting up on its way back to retrying, which is no change; it is kept again when it loads or fails another way.
+- **An integration that keeps failing the same way is told once,** until it loads or unloads or Home Assistant starts or stops; each failure is still kept. This also tells, once, the retries a build before EVT-04 kept.
 - **One integration with several entries** that does the same thing for each within a second is told as one line with how many: "Wyoming Protocol failed to load, retrying (4)". Each entry is still kept.
 
 *Proof:* [`test_events.py`](../tests/test_events.py).

@@ -53,7 +53,8 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **What was running** lists the period's causes, largest first.
 - **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
 - **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
-- **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, it is left out.
+- **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, or while a chip is set, it is left out: the list then holds only the stalls asked for.
+- **A stall's time opens it on Details** (rule [DASH-18](#dash-18-details)), and memory cleared inside it is said beside it, "memory cleared 0.58 s" (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)).
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
 - **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.
 
@@ -106,7 +107,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The bar's note** says what happened and clears after 30 seconds.
 - **On a phone** the tab row scrolls sideways, and the open tab is brought into its view; only the row moves, never the page. Each word of a table stays whole: a table too wide for the screen scrolls sideways inside its card, checked in a real browser at 360 and 390 pixels ([`check_words_whole.py`](../tools/panel_checks/check_words_whole.py)).
 - **The period row** opens every view, in the same place, above everything it changes (rule DASH-14). A view's own chips sit under its title.
-- **Tabs:** each view at its own address under the panel, so Back, a reload and a bookmark return to it. Stalls has the bare address; an address that names no view opens Stalls. A view joins the row when it is built.
+- **Tabs:** Stalls, Causes, When, Automations and Details, each view at its own address under the panel, so Back, a reload and a bookmark return to it. Stalls has the bare address; an address that names no view opens Stalls. A view joins the row when it is built.
 - **The foot:** "Latency Sentinel" and the version, linked to that release's notes on GitHub. A version that is not a release tag is shown without a link, and a link anywhere else is not drawn.
 - **Print:** the view on screen alone, light on white whatever the theme, headed "Latency Sentinel:" and the view's title, with when its data was read and when it was printed.
 - **Events in the list** sit under What Was Running, in line with the stalls.
@@ -132,3 +133,24 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 **An integration set up on the house opens its own page in Home Assistant, and an automation opens its traces, from the Stalls list.** Python's memory clean-up, Home Assistant itself, code outside the event loop, a cause not known, an integration with no entry on the house and an automation the registry does not know are their names in plain words. A cause's name on Causes opens the Stalls list on that cause (rule [DASH-13](#dash-13-causes)).
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_links.js`](../tools/panel_checks/check_links.js).
+
+### DASH-16 When
+
+**When shows the time Home Assistant was held up, hour by hour, for the period chosen.** One day, or the last 24 hours, is a column for each hour, as high as the time held up, the part while Home Assistant started lighter; a span of days is a row for each day, an hour to a square, the darker the longer, with each day's total. Each hour says its stalls and time held up when pointed at. A line above names the busiest hour. A day's name opens that day alone. It is worked out in the page from the stalls already read: it costs Home Assistant nothing.
+
+*Proof:* [`check_views.js`](../tools/panel_checks/check_views.js), [`check_words_whole.py`](../tools/panel_checks/check_words_whole.py).
+
+### DASH-17 Automations
+
+**Automations lists each automation and script that ran in the period, with its runs, how many a stall held up, how many held others up, its usual time and its slowest, those held up or holding first; then each held-up or holding run, newest first, a hundred at a time.** A run opens to its stages (trigger to start, conditions, actions, waiting on purpose) and its three slowest steps, a script's own slowest step under the step that called it. A run that took twice its usual time and half a second more is yellow. An automation's name opens its traces (rule [DASH-15](#dash-15-names-that-open-pages)); two of one name are told apart by their entity. Times under a hundredth of a second read "under 0.01 s".
+- **Read when the view opens,** with `latency_sentinel/automations`, for the period shown, and again only after Refresh or another period: the runs are read in a worker thread, as the stalls are.
+- **While automation timing is paused or keeps only stalled runs,** the view says the counts are low; with monitoring off, it says timing is off.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### DASH-18 Details
+
+**Details shows one stall in full: its length, what was running and its library, whether Home Assistant was starting, how long Python cleared memory inside it, how it was seen, the watchdog's look, its snapshots, and where Home Assistant was held, innermost line first.** It is the stall whose time was pressed on Stalls, at its own address (`details?stall=` and when it ended), or else the period's longest. Below it, the budget's steps in the period, each in words, with its level, look, automation timing, Latency Sentinel's own cost and its share of the budget; with none, it says Latency Sentinel stayed within its budget. A stall no longer kept is said.
+- **Read when shown,** with `latency_sentinel/stall`, by when the stall ended to the millisecond; the period's reply carries its budget steps.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
