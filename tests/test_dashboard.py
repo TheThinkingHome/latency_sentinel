@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.5 (2026-12-07)
+# File: tests/test_dashboard.py, Version: 0.0.5 (2026-12-08)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -31,6 +31,31 @@ HUE = Cause("hue", "aiohue", ("hue/light.py:10 update",), 3)
 
 def _panel(hass: HomeAssistant):
     return hass.data.get("frontend_panels", {}).get("latency-sentinel")
+
+
+def _expanded(reply: dict) -> dict:
+    """A period's reply with its rows written out by name, as the page
+    reads them (rule DASH-09)."""
+    if reply.get("success") and "rows" in reply["result"]:
+        result = reply["result"]
+        result["list"] = [
+            {
+                "ended": row[0],
+                "seconds": row[1],
+                "during_start_up": bool(row[2]),
+                "cause": result["causes"][row[3]]["name"],
+                "kind": result["causes"][row[3]]["kind"],
+                "library": result["libraries"][row[4]] if row[4] >= 0 else None,
+                "automations": [result["automations"][i] for i in row[5]],
+            }
+            for row in result["rows"]
+        ]
+    return reply
+
+
+async def _period(client, period: str = "today") -> dict:
+    await client.send_json_auto_id({"type": "latency_sentinel/period", "period": period})
+    return _expanded(await client.receive_json())
 
 
 async def _ask(client, kind: str) -> dict:
@@ -118,8 +143,24 @@ async def test_status_names_the_version_and_the_file_served(hass: HomeAssistant,
     assert reply["result"]["monitoring"] is True
 
 
+async def test_a_tab_that_subscribes_hears_the_file_served(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """Sent once on subscribing; Home Assistant's frontend subscribes
+    again when it reconnects after a restart (rule DASH-05)."""
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "latency_sentinel/subscribe_panel"})
+    reply = await client.receive_json()
+    assert reply["success"]
+    event = await client.receive_json()
+    assert event["type"] == "event"
+    assert event["event"] == {"panel": DIGEST}
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": reply["id"]})
+    assert (await client.receive_json())["success"]
+
+
 async def test_an_empty_day(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
-    reply = await _ask(await hass_ws_client(hass), "today")
+    reply = await _period(await hass_ws_client(hass))
     today = reply["result"]
     assert today["stalls"] == 0
     assert today["start_up_stalls"] == 0
@@ -136,7 +177,7 @@ async def test_todays_stalls_newest_first_by_name(hass: HomeAssistant, loaded_en
     watch.record_stall(0.31, HUE)
     watch.record_stall(0.72, memory_cleared(0.72, 2))
     watch.record_stall(0.25, UNKNOWN)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 3
     assert today["held_seconds"] == pytest.approx(1.28)
     assert today["longest_seconds"] == pytest.approx(0.72)
@@ -155,7 +196,7 @@ async def test_start_up_stalls_are_counted_apart(hass: HomeAssistant, loaded_ent
     watch.record_stall(1.5, HUE)
     hass.set_state(CoreState.running)
     watch.record_stall(0.3, HUE)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 1
     assert today["start_up_stalls"] == 1
     assert today["held_seconds"] == pytest.approx(0.3)
@@ -167,7 +208,7 @@ async def test_a_cause_that_is_no_integration_keeps_its_own_name(
     hass: HomeAssistant, loaded_entry, hass_ws_client
 ) -> None:
     loaded_entry.runtime_data.record_stall(0.3, Cause("not_a_real_domain", None, (), 1))
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["list"][0]["cause"] == "not_a_real_domain"
 
 
@@ -185,7 +226,7 @@ async def test_the_list_reads_past_the_days_limit_held_in_memory(
     await watch.async_write()
     watch.record_stall(0.5, HUE)
     assert len(watch.today_stalls) == 2
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 4
     assert today["held_seconds"] == pytest.approx(1.4)
     assert [row["seconds"] for row in today["list"]] == [0.5, 0.4, 0.3, 0.2]
@@ -198,7 +239,7 @@ async def test_the_list_stops_at_the_newest(hass: HomeAssistant, loaded_entry, h
     watch = loaded_entry.runtime_data
     for seconds in (0.2, 0.3, 0.4):
         watch.record_stall(seconds, HUE)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 3
     assert [row["seconds"] for row in today["list"]] == [0.4, 0.3]
 
@@ -209,7 +250,7 @@ async def test_each_stall_says_its_kind(hass: HomeAssistant, loaded_entry, hass_
     watch.record_stall(0.3, HUE)
     watch.record_stall(0.7, memory_cleared(0.7, 2))
     watch.record_stall(0.25, UNKNOWN)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert [row["kind"] for row in today["list"]] == ["unknown", "python", "integration"]
 
 
@@ -234,17 +275,17 @@ async def test_a_stall_during_an_automation_names_it(hass: HomeAssistant, loaded
     await watch.async_write()
     watch.automations.unwritten.append(_run("Hall", ended - timedelta(seconds=1), 2.0, ["hue"]))
     watch.record_stall(0.3, HUE)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["list"][1]["automations"] == ["Porch lights", "Hall"]
-    assert today["automation_timing_paused_today"] is False
+    assert today["automation_timing_paused"] is False
 
 
 async def test_paused_automation_timing_is_said(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
     from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
 
     loaded_entry.runtime_data.automations.set_mode(AUTOMATIONS_PAUSED)
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
-    assert today["automation_timing_paused_today"] is True
+    today = (await _period(await hass_ws_client(hass)))["result"]
+    assert today["automation_timing_paused"] is True
 
 
 async def test_what_happened_is_given_in_words_newest_first(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
@@ -254,11 +295,30 @@ async def test_what_happened_is_given_in_words_newest_first(hass: HomeAssistant,
     log.note(events.UPDATED, "homeassistant", "2026.11.3 to 2026.12.0")
     log.note(events.RELOADED, "automation", "reload")
     log.note(events.FAILED, "not_a_real_domain", "setup_retry")
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert [event["words"] for event in today["events"]] == [
         "not_a_real_domain failed to load, retrying",
         "Automation reloaded",
         "Home Assistant updated, 2026.11.3 to 2026.12.0",
+    ]
+
+
+async def test_a_start_is_one_line_with_the_slowest(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel import events
+
+    log = loaded_entry.runtime_data.happenings
+    at = dt_util.utcnow() - timedelta(seconds=5)
+    log.note(events.STARTED, at=at)
+    for domain, seconds in (("zha", "6.5"), ("ping", "10.4"), ("met", "1.4"), ("reolink", "4.8"), ("esphome", "1.1")):
+        log.note(events.SLOW_SET_UP, domain, seconds, at=at)
+    log.note(events.LOADED, "hue", at=at + timedelta(seconds=1))
+    told = (await _period(await hass_ws_client(hass)))["result"]["events"]
+    assert [event["words"] for event in told] == [
+        "Philips Hue loaded",
+        "Home Assistant started. Slowest to set up: Ping (ICMP) 10.4 s, Zigbee Home Automation 6.5 s, "
+        "Reolink 4.8 s, and 2 more",
     ]
 
 
@@ -274,7 +334,7 @@ async def test_monitoring_off_is_said(hass: HomeAssistant, loaded_entry, hass_ws
     await hass.services.async_call(
         "switch", "turn_off", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True
     )
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["monitoring"] is False
 
 
@@ -282,12 +342,12 @@ async def test_the_stalls_are_read_back_after_a_restart(hass: HomeAssistant, loa
     loaded_entry.runtime_data.record_stall(0.4, HUE)
     await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()
-    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 1
     assert today["list"][0]["cause"] == "Philips Hue"
 
 
-@pytest.mark.parametrize("kind", ["status", "today"])
+@pytest.mark.parametrize("kind", ["status", "period", "subscribe_panel"])
 async def test_only_admins_may_ask(
     hass: HomeAssistant, loaded_entry, hass_ws_client, hass_read_only_access_token, kind: str
 ) -> None:
@@ -300,5 +360,110 @@ async def test_not_loaded_is_said(hass: HomeAssistant, loaded_entry, hass_ws_cli
     client = await hass_ws_client(hass)
     await hass.config_entries.async_unload(loaded_entry.entry_id)
     await hass.async_block_till_done()
-    reply = await _ask(client, "today")
+    reply = await _period(client)
     assert reply["error"]["code"] == "not_loaded"
+
+
+# ------------------------------------------------------------------ periods
+
+def test_each_periods_window() -> None:
+    """Whole local days from midnight, or the last 24 hours to the
+    moment (rule DASH-09). 15:00 UTC is 10:00 in Guayaquil."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.figures import period_window
+
+    zone = dt_util.get_default_time_zone()
+    dt_util.set_default_time_zone(ZoneInfo("America/Guayaquil"))
+    try:
+        now = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+        utc = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
+        assert period_window("today", now) == (utc(2026, 12, 8, 5), now)
+        assert period_window("yesterday", now) == (utc(2026, 12, 7, 5), utc(2026, 12, 8, 5))
+        assert period_window("last_24_hours", now) == (utc(2026, 12, 7, 15), now)
+        assert period_window("last_7_days", now) == (utc(2026, 12, 2, 5), now)
+        assert period_window("last_14_days", now) == (utc(2026, 11, 25, 5), now)
+    finally:
+        dt_util.set_default_time_zone(zone)
+
+
+async def _stall_ago(database, hours: float, domain: str) -> None:
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.database import Batch, StoredStall
+
+    ended = dt_util.utcnow() - timedelta(hours=hours)
+    day = dt_util.as_local(ended).date().isoformat()
+    await database.async_write(
+        Batch([StoredStall(day, ended.isoformat(), 0.3, False, "watchdog", domain, None, [], 1, 0.1)])
+    )
+
+
+async def test_each_period_holds_its_own_stalls(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from homeassistant.util import dt as dt_util
+
+    watch = loaded_entry.runtime_data
+    since_midnight = (dt_util.now() - dt_util.start_of_local_day()).total_seconds() / 3600
+    await _stall_ago(watch.database, 0.01, "hue")
+    # Yesterday, before midnight, and within the last 24 hours whatever the
+    # time the test runs.
+    await _stall_ago(watch.database, since_midnight + min(1.0, (24 - since_midnight) / 2), "zha")
+    await _stall_ago(watch.database, 25, "mqtt")  # more than a day ago
+    await _stall_ago(watch.database, 24 * 10, "esphome")  # ten days ago
+    await _stall_ago(watch.database, 24 * 20, "met")  # past every period
+    client = await hass_ws_client(hass)
+    seen = {}
+    for period in ("today", "last_24_hours", "yesterday", "last_7_days", "last_14_days"):
+        result = (await _period(client, period))["result"]
+        seen[period] = sorted(row["cause"] for row in result["list"])
+        assert result["period"] == period
+        assert result["stalls"] == len(result["list"])
+    assert "Philips Hue" in seen["today"] and "Zigbee Home Automation" not in seen["today"]
+    assert "Zigbee Home Automation" in seen["yesterday"] and "Philips Hue" not in seen["yesterday"]
+    assert "Zigbee Home Automation" in seen["last_24_hours"] and "MQTT" not in seen["last_24_hours"]
+    assert {"Philips Hue", "Zigbee Home Automation"} <= set(seen["last_7_days"])
+    assert "ESPHome" not in seen["last_7_days"] and "ESPHome" in seen["last_14_days"]
+    assert "Meteorologisk institutt (Met.no)" not in seen["last_14_days"]
+
+
+async def test_a_stall_not_yet_written_is_in_its_period(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    loaded_entry.runtime_data.record_stall(0.4, HUE)
+    client = await hass_ws_client(hass)
+    for period in ("today", "last_24_hours", "last_14_days"):
+        assert len((await _period(client, period))["result"]["list"]) == 1
+    assert (await _period(client, "yesterday"))["result"]["list"] == []
+
+
+async def test_paused_timing_in_the_period_is_said(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.budget import BudgetStep
+    from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
+    from custom_components.latency_sentinel.database import Batch
+
+    at = dt_util.utcnow() - timedelta(days=3)
+    step = BudgetStep(at, "over", 2, 0.1, AUTOMATIONS_PAUSED, 30.0, 150.0)
+    await loaded_entry.runtime_data.database.async_write(Batch(steps=[step]))
+    client = await hass_ws_client(hass)
+    assert (await _period(client, "last_7_days"))["result"]["automation_timing_paused"] is True
+    assert (await _period(client, "today"))["result"]["automation_timing_paused"] is False
+
+
+async def test_an_unknown_period_is_refused(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    reply = await _period(await hass_ws_client(hass), "last_year")
+    assert not reply["success"]
+    assert reply["error"]["code"] == "invalid_format"
+
+
+async def test_names_are_sent_once(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each row points into the lists of names (rule DASH-09)."""
+    watch = loaded_entry.runtime_data
+    for _ in range(5):
+        watch.record_stall(0.3, HUE)
+    result = (await _period(await hass_ws_client(hass)))["result"]
+    assert result["causes"] == [{"name": "Philips Hue", "kind": "integration"}]
+    assert result["libraries"] == ["aiohue"]
+    assert {tuple(row[3:5]) for row in result["rows"]} == {(0, 0)}

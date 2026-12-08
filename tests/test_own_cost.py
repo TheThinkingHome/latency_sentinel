@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_own_cost.py, Version: 0.0.4 (2026-12-07)
+# File: tests/test_own_cost.py, Version: 0.0.5 (2026-12-08)
 
 """Latency Sentinel's own processor time as a diagnostic sensor: the last
 15 minutes in seconds per hour, the budget's own figure, on the quarter
@@ -28,9 +28,10 @@ OWN = "sensor.latency_sentinel_own_processor_time_per_hour"
 
 
 def _at(minute: int, hours_on: int = 0):
-    """A clock time at this minute of the hour, local, UTC-aware."""
+    """A clock time at this minute of the hour, in local time, as Home
+    Assistant hands it to a clock-time listener."""
     local = dt_util.now().replace(second=0, microsecond=0) + timedelta(hours=hours_on)
-    return dt_util.as_utc(local.replace(minute=minute))
+    return local.replace(minute=minute)
 
 
 def _measured_fully(watch) -> None:
@@ -100,6 +101,8 @@ async def test_the_figure_is_the_budgets_own_and_waits_for_the_quarter(hass: Hom
 
 
 async def test_the_last_hour_is_the_time_used_measured(hass: HomeAssistant, loaded_entry) -> None:
+    # A house west of Greenwich, so a local time and a UTC one differ.
+    await hass.config.async_set_time_zone("America/Guayaquil")
     watch = loaded_entry.runtime_data
     started_with = watch._hour_mark[0]
     await asyncio.sleep(0.5)
@@ -115,6 +118,8 @@ async def test_the_last_hour_is_the_time_used_measured(hass: HomeAssistant, load
     assert attributes["last_hour_from"] == dt_util.as_local(began).isoformat(timespec="minutes")
     shown = watch.cost()["last_hour"]
     assert shown["processor_seconds"] == pytest.approx(round(seconds, 3))
+    # Both ends in UTC, as their labels say.
+    assert shown["from_utc"].endswith("+00:00") and shown["to_utc"].endswith("+00:00"), shown
     # The next hour starts from where this one ended.
     watch._on_minute(_at(0, 2))
     await hass.async_block_till_done()

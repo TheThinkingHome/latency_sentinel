@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_events.py, Version: 0.0.5 (2026-12-07)
+# File: tests/test_events.py, Version: 0.0.5 (2026-12-08)
 
 """What happened in Home Assistant, kept beside the stalls (rules EVT-01
 to EVT-06)."""
@@ -72,6 +72,22 @@ async def test_a_failure_is_kept_with_its_state(hass: HomeAssistant, loaded_entr
     other.add_to_hass(hass)
     other.mock_state(hass, ConfigEntryState.SETUP_RETRY)
     assert _kinds(loaded_entry.runtime_data) == [(events.FAILED, "frigate", "setup_retry")]
+
+
+async def test_a_retrying_integration_is_kept_once(hass: HomeAssistant, loaded_entry) -> None:
+    """Each retry passes through setting up and back (rule EVT-04)."""
+    other = MockConfigEntry(domain="androidtv", title="TV")
+    other.add_to_hass(hass)
+    for _ in range(4):
+        other.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+        other.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    other.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    other.mock_state(hass, ConfigEntryState.LOADED)
+    assert _kinds(loaded_entry.runtime_data) == [
+        (events.FAILED, "androidtv", "setup_retry"),
+        (events.LOADED, "androidtv", ""),
+    ]
+    other.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
 
 async def test_while_starting_only_failures_are_kept(hass: HomeAssistant, loaded_entry) -> None:
@@ -161,11 +177,12 @@ def test_versions_compared(hass: HomeAssistant) -> None:
     log.compare_versions(None, {"homeassistant": "2026.12.0"})
     assert log.unwritten == []
     log.compare_versions(
-        {"homeassistant": "2026.11.3", "frigate": "5.4.0", "old_one": "1.0"},
-        {"homeassistant": "2026.12.0", "frigate": "5.4.0", "llmvision": "1.5.2"},
+        {"homeassistant": "2026.11.3", "frigate": "5.4.0", "zha_probe": "7.0.0", "old_one": "1.0"},
+        {"homeassistant": "2026.12.0", "frigate": "5.4.0", "zha_probe": "6.9.1", "llmvision": "1.5.2"},
     )
     assert [(h.kind, h.subject, h.detail) for h in log.unwritten] == [
         (events.UPDATED, "homeassistant", "2026.11.3 to 2026.12.0"),
+        (events.ROLLED_BACK, "zha_probe", "7.0.0 to 6.9.1"),
         (events.INSTALLED, "llmvision", "1.5.2"),
         (events.REMOVED, "old_one", "1.0"),
     ]
