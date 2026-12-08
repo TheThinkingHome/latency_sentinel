@@ -10,6 +10,9 @@ and the figures its Today view is given (rules DASH-01 to DASH-05)."""
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess  # nosec B404 - runs the page's own code with Node.js
+from datetime import timedelta
 import json
 from pathlib import Path
 
@@ -74,6 +77,28 @@ def test_the_page_sets_names_as_text_never_markup() -> None:
     assert "innerHTML" not in source
     assert "insertAdjacentHTML" not in source
     assert "outerHTML" not in source
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run the page's own code")
+def test_the_colour_bands(tmp_path) -> None:
+    """Length: red from 1 s, yellow from 0.5 s. Own cost: green under 70%,
+    yellow to 100%, red over (rule DASH-07). The page's own functions,
+    run as they are."""
+    source = MODULE.read_text()
+    functions = "\n".join(
+        source[source.index(f"function {name}("):source.index("\n}\n", source.index(f"function {name}(")) + 3]
+        for name in ("lengthBand", "costBand")
+    )
+    script = tmp_path / "bands.js"
+    script.write_text(
+        functions
+        + "console.log(JSON.stringify([[0.2, 0.49, 0.5, 0.99, 0.996, 1, 3].map(lengthBand),"
+        + " [0, 69.9, 70, 100, 100.1].map(costBand)]));"
+    )
+    lengths, costs = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
+    # 0.996 s is shown as 1.00 s, so it is judged as shown.
+    assert lengths == ["", "", "mid", "mid", "long", "long", "long"]
+    assert costs == ["ok", "ok", "near", "near", "over"]
 
 
 def test_the_page_asks_on_no_timer() -> None:
@@ -176,6 +201,73 @@ async def test_the_list_stops_at_the_newest(hass: HomeAssistant, loaded_entry, h
     today = (await _ask(await hass_ws_client(hass), "today"))["result"]
     assert today["stalls"] == 3
     assert [row["seconds"] for row in today["list"]] == [0.4, 0.3]
+
+
+async def test_each_stall_says_its_kind(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """The Kind chip's groups (rule DASH-06)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.3, HUE)
+    watch.record_stall(0.7, memory_cleared(0.7, 2))
+    watch.record_stall(0.25, UNKNOWN)
+    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    assert [row["kind"] for row in today["list"]] == ["unknown", "python", "integration"]
+
+
+def _run(name: str, started, seconds: float, delayed_by: list[str]):
+    from custom_components.latency_sentinel.automations import AutomationRun
+
+    return AutomationRun(
+        f"automation.{name.lower()}", name, started, 0.0, 0.0, seconds, 0.0, seconds, None, delayed_by=delayed_by
+    )
+
+
+async def test_a_stall_during_an_automation_names_it(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A stall in a run's working stretch, of an integration the run
+    recorded, is during that automation (rules AUTO-08, DASH-06)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.4, HUE)
+    ended = watch.today_stalls[-1].ended
+    written = _run("Porch lights", ended - timedelta(seconds=2), 3.0, ["hue"])
+    other_integration = _run("Garage", ended - timedelta(seconds=2), 3.0, ["zha"])
+    too_early = _run("Morning", ended - timedelta(seconds=60), 3.0, ["hue"])
+    watch.automations.unwritten.extend([written, other_integration, too_early])
+    await watch.async_write()
+    watch.automations.unwritten.append(_run("Hall", ended - timedelta(seconds=1), 2.0, ["hue"]))
+    watch.record_stall(0.3, HUE)
+    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    assert today["list"][1]["automations"] == ["Porch lights", "Hall"]
+    assert today["automation_timing_paused_today"] is False
+
+
+async def test_paused_automation_timing_is_said(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
+
+    loaded_entry.runtime_data.automations.set_mode(AUTOMATIONS_PAUSED)
+    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    assert today["automation_timing_paused_today"] is True
+
+
+async def test_what_happened_is_given_in_words_newest_first(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from custom_components.latency_sentinel import events
+
+    log = loaded_entry.runtime_data.happenings
+    log.note(events.UPDATED, "homeassistant", "2026.11.3 to 2026.12.0")
+    log.note(events.RELOADED, "automation", "reload")
+    log.note(events.FAILED, "not_a_real_domain", "setup_retry")
+    today = (await _ask(await hass_ws_client(hass), "today"))["result"]
+    assert [event["words"] for event in today["events"]] == [
+        "not_a_real_domain failed to load, retrying",
+        "Automation reloaded",
+        "Home Assistant updated, 2026.11.3 to 2026.12.0",
+    ]
+
+
+def test_every_kind_has_words() -> None:
+    from custom_components.latency_sentinel import events
+    from custom_components.latency_sentinel.figures import _event_words
+
+    for kind in events.KINDS:
+        assert _event_words(kind, "Hue", "x") != kind
 
 
 async def test_monitoring_off_is_said(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
