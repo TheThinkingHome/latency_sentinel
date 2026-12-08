@@ -49,7 +49,7 @@ const kinds = (root) => rows(root).map((row) => (row.classList.contains("event")
   console.log("Sorting with a chip set");
   ({ root } = await open("full"));
   const { choose } = require("./panel_harness");
-  await choose(root, "Any length", "Longer than 0.5 s");
+  await choose(root, "Any Length", "Longer Than 0.5 s");
   heading(root, "Length").click();
   await settle();
   check("Only the chosen, longest first", seconds(root).join("|") === "1.42 s|1.00 s|0.71 s|0.62 s|0.50 s", seconds(root));

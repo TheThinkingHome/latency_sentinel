@@ -11,6 +11,7 @@ Each file holds the checks for one subject, named for it.
 | File | Checks | What it proves |
 |---|---|---|
 | `check_frame.js` | 54 | the frame Device Sentinel's users know: print and the ⋮ menu, its Settings opening the integration's page and the menu closing on Escape or a press elsewhere; the Monitoring and Automation timing tiles; "As of" with the date in words; the release at the foot, linked only to its own notes; Refresh lit as "Refresh: new data" when the server has kept something the page has not read, the list unchanged until it is pressed; Monitoring turned on at once and off only after a question, through its switch, a refusal said, and no button without a switch; each view at its own address, an unknown one opening Stalls; events lined up under What Was Running; a printout of the view alone, titled with it; and the page kept, unsubscribed and heard again when it is left and opened again, and read again when the time choices change |
+| `check_links.js` | 14 | names that open pages: an integration set up on the house opens its own page and an automation its traces, anything else plain words, and an older reply with no links drawing names without error; the line saying how many stalls are listed and in what order, through each sort; and the bar's note, cleared after 30 seconds |
 | `check_causes.js` | 20 | Causes: a row for each cause in the server's order, largest share first, its stalls, those while starting, time held up, share, longest coloured as in Stalls and typical, the shares adding up to the whole, None for a cause seen only while starting, the period chip changing it, a cause's name opening Stalls on that cause, a day with none, and its printout |
 | `check_periods.js` | 41 | the period row at the top of every view, in the same place on each: "‹ Back", the day, "Forward ›", "Today", the period chip with One day, Last 24 hours, Last 7 days and Last 14 days, and what the period covers; Back and Forward stepping a day at a time through the 14 days kept, greyed on the oldest day, on today and over a span of days; a day named by its weekday and date with only its own stalls; Today going straight back; a day no longer kept said; a choice changing the figures, the title, the list and the chips' counts; each row's day as the profile orders day and month over several days and the time alone on one day; the span remembered and a stepped day not
 | `check_paging.js` | 19 | the list shown so many at a time: 200 at first, "Show 200 more", "Show all", "Show the last 517", 100, 200, 500, 1,000 or all at once and remembered, the chips' counts true to every stall in the period, a chip or a sort starting again from the first page, the longest found among every stall, and events only among the stalls shown |
@@ -59,6 +60,10 @@ Each prints one line per check and ends with its count; it exits with
 `node check_today.js path/to/panel.js`. The gate runs them all
 (`tools/setup_container.sh` writes it).
 
-What a simulated browser cannot see, the page laid out on a narrow
-screen or a menu running off it, is checked in a real browser before
-each build.
+What a simulated browser cannot see is checked in a real browser:
+`check_words_whole.py` opens Stalls and Causes at 360 and 390 pixels
+in Chrome and checks that every word of every table fits its column,
+that the open tab sits inside the tab row's view, and that the page
+itself never scrolls sideways (rule DASH-12). It needs Playwright and
+Chrome: `python3 check_words_whole.py [path/to/panel.js]`. The gate
+runs it where Chrome is installed.

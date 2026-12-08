@@ -1,6 +1,6 @@
 // File: tools/panel_checks/check_paging.js, Version: 0.0.5 (2026-12-08)
 // Panel checks: the list shows so many stalls at a time (rule DASH-09).
-// 100, 200, 500 or 1,000 at a time, or all at once, 200 at first and
+// 100, 200, 500 or 1,000 at a Time, or all at once, 200 at first and
 // remembered; "Show 200 more", "Show the last 17" and "Show all"; the
 // chips' counts true to every stall in the period, not only those shown;
 // a chip, a sort or a period starting again from the first page.
@@ -15,7 +15,7 @@ const fmt = (n) => n.toLocaleString("en-US");
 const remember = (tab, more) => tab.window.localStorage.setItem("latency_sentinel.today", JSON.stringify({ period: "last_7_days", ...more }));
 
 (async () => {
-  console.log("200 at a time");
+  console.log("200 at a Time");
   let tab = newWindow();
   remember(tab, {});
   let { root } = await open("busy", tab);
@@ -35,27 +35,27 @@ const remember = (tab, more) => tab.window.localStorage.setItem("latency_sentine
 
   console.log("The size chip");
   ({ root } = await open("busy", (tab = newWindow(), remember(tab, {}), tab)));
-  chip(root, "200 at a time").click();
+  chip(root, "200 at a Time").click();
   await settle();
-  check("100, 200, 500, 1,000 or all", menuItems(root).map((item) => item.label).join("|") === "100 at a time|200 at a time|500 at a time|1000 at a time|All at once", menuItems(root).map((item) => item.label));
-  menuItems(root).find((item) => item.label === "1000 at a time").button.click();
+  check("100, 200, 500, 1,000 or all", menuItems(root).map((item) => item.label).join("|") === "100 at a Time|200 at a Time|500 at a Time|1000 at a Time|All at Once", menuItems(root).map((item) => item.label));
+  menuItems(root).find((item) => item.label === "1000 at a Time").button.click();
   await settle();
   check("1,000 shown", stallRows(root).length === 1000);
   const rest = total - 1000;
   check(`The last page: Show the last ${rest}`, button(root, `Show the last ${fmt(rest)}`) !== undefined && button(root, "Show all") === undefined, text(footer(root)));
-  await choose(root, "1000 at a time", "All at once");
-  check("All at once: every stall, no footer", stallRows(root).length === total && footer(root) === null);
+  await choose(root, "1000 at a Time", "All at Once");
+  check("All at Once: every stall, no footer", stallRows(root).length === total && footer(root) === null);
   tab.window.document.body.replaceChildren();
   ({ root } = await open("busy", tab));
-  check("Remembered", chip(root, "All at once") !== undefined && stallRows(root).length === total);
-  await choose(root, "All at once", "100 at a time");
+  check("Remembered", chip(root, "All at Once") !== undefined && stallRows(root).length === total);
+  await choose(root, "All at Once", "100 at a Time");
   check("100 shown", stallRows(root).length === 100);
 
   console.log("Starting again from the first page");
   button(root, "Show 100 more").click();
   await settle();
   check("After more: 200", stallRows(root).length === 200);
-  await choose(root, "Any length", "Longer than 0.5 s");
+  await choose(root, "Any Length", "Longer Than 0.5 s");
   const longer = busy.list.filter((s) => s.seconds >= 0.5).length;
   check("A chip starts again at 100", stallRows(root).length === Math.min(100, longer), stallRows(root).length);
   check("Counted against the chosen", text(footer(root).querySelector(".shown")) === `Showing 100 of ${fmt(longer)} stalls`, text(footer(root)));

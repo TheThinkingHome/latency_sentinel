@@ -31,6 +31,8 @@ from pathlib import Path
 
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.util import dt as dt_util
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel import events
 from custom_components.latency_sentinel.automations import AutomationRun
@@ -147,6 +149,10 @@ def _fill(hass: HomeAssistant, watch) -> None:
 async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client):
     await hass.config.async_set_time_zone("America/Guayaquil")
     watch = loaded_entry.runtime_data
+    # Hue set up on the house and the porch automation known to the
+    # registry, so their names open their pages (rule DASH-15).
+    MockConfigEntry(domain="hue", title="Hue bridge").add_to_hass(hass)
+    er.async_get(hass).async_get_or_create("automation", "automation", "porch_1", suggested_object_id="porch_lights")
     payloads = {"empty": await _replies(hass, hass_ws_client)}
     _fill(hass, watch)
     await _earlier_days(watch.database)

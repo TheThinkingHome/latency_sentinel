@@ -14,11 +14,11 @@ function figure(root, label) {
   console.log("The four figures");
   let { root, errors } = await open("full");
   const full = periodOf("full");
-  check("Stalls today: 10", text(figure(root, "Stalls today").querySelector(".value")) === String(full.stalls), text(figure(root, "Stalls today")));
-  check("Those while starting counted apart", text(figure(root, "Stalls today")).includes("and 2 while Home Assistant started"), text(figure(root, "Stalls today")));
-  check("Time held up in seconds", /^\d+\.\d+ s$/.test(text(figure(root, "Time held up").querySelector(".value"))), text(figure(root, "Time held up")));
-  check("Longest stall: 1.42 s", text(figure(root, "Longest stall").querySelector(".value")) === "1.42 s", text(figure(root, "Longest stall")));
-  const cost = figure(root, "Latency Sentinel's own cost");
+  check("Stalls today: 10", text(figure(root, "Stalls Today").querySelector(".value")) === String(full.stalls), text(figure(root, "Stalls Today")));
+  check("Those while starting counted apart", text(figure(root, "Stalls Today")).includes("and 2 while Home Assistant started"), text(figure(root, "Stalls Today")));
+  check("Time held up in seconds", /^\d+\.\d+ s$/.test(text(figure(root, "Time Held Up").querySelector(".value"))), text(figure(root, "Time Held Up")));
+  check("Longest stall: 1.42 s", text(figure(root, "Longest Stall").querySelector(".value")) === "1.42 s", text(figure(root, "Longest Stall")));
+  const cost = figure(root, "Latency Sentinel's Own Cost");
   check("Own cost in seconds an hour", text(cost.querySelector(".value")) === "5.60 s/h", text(cost));
   check("Own cost against the budget", text(cost).includes("28% of the 20 s an hour budget"), text(cost));
   check("No error drawing a full day", errors.length === 0, errors);
@@ -26,8 +26,8 @@ function figure(root, label) {
   console.log("The own cost's colour (rule DASH-07)");
   for (const [used, band] of [[28, "ok"], [69.9, "ok"], [70, "near"], [100, "near"], [100.1, "over"], [180, "over"]]) {
     ({ root } = await open("full", { change: { today: (reply) => { reply.budget_used_percent = used; } } }));
-    const value = figure(root, "Latency Sentinel's own cost").querySelector(".value");
-    const bar = figure(root, "Latency Sentinel's own cost").querySelector(".meter > div");
+    const value = figure(root, "Latency Sentinel's Own Cost").querySelector(".value");
+    const bar = figure(root, "Latency Sentinel's Own Cost").querySelector(".meter > div");
     check(`${used}%: ${band}`, value.classList.contains(band) && bar.classList.contains(band), value.className);
     if (used > 100) check(`${used}%: the bar stops at full`, bar.style.width === "100%", bar.style.width);
   }
@@ -53,9 +53,9 @@ function figure(root, label) {
 
   console.log("An empty day, Monitoring off, and no figures");
   ({ root, errors } = await open("empty"));
-  check("Own cost reads Measuring", text(figure(root, "Latency Sentinel's own cost").querySelector(".value")) === "Measuring");
-  check("No colour while measuring", !figure(root, "Latency Sentinel's own cost").querySelector(".value").className.match(/ok|near|over/));
-  check("Longest stall: None", text(figure(root, "Longest stall").querySelector(".value")) === "None");
+  check("Own cost reads Measuring", text(figure(root, "Latency Sentinel's Own Cost").querySelector(".value")) === "Measuring");
+  check("No colour while measuring", !figure(root, "Latency Sentinel's Own Cost").querySelector(".value").className.match(/ok|near|over/));
+  check("Longest stall: None", text(figure(root, "Longest Stall").querySelector(".value")) === "None");
   check("No stalls today, said in words", text(root.querySelector(".list")).includes("No stalls today."), text(root.querySelector(".list")));
   check("Only the period row on an empty day", [...root.querySelectorAll(".list button.chip")].length === 0
     && root.querySelector(".chips.period button.chip") !== null);

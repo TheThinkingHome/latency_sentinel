@@ -1,8 +1,8 @@
 // File: tools/panel_checks/check_periods.js, Version: 0.0.5 (2026-12-08)
 // Panel checks: the period row at the top of every view, as Device
 // Sentinel's Daily Brief (rules DASH-09, DASH-14). "‹ Back", the day,
-// "Forward ›" and "Today", then the period chip (One day, Last 24 hours,
-// Last 7 days, Last 14 days) and what the period covers. Back and Forward
+// "Forward ›" and "Today", then the period chip (One Day, Last 24 Hours,
+// Last 7 Days, Last 14 Days) and what the period covers. Back and Forward
 // step a day at a time through the 14 days kept and are greyed where there
 // is no day to go to, and over a span of days; a day no longer kept is
 // said. A choice asks the server for that period and changes the figures,
@@ -31,20 +31,20 @@ const daysBack = (n) => {
   let { root } = opened;
   check("At the top of the view", row(root) !== null);
   check("In order: Back, the day, Forward, Today, the period", [...row(root).querySelector(".chip-box").children].map((node) => text(node).replace("▾", "")).slice(0, 5).join("|")
-    === `‹ Back|Today, ${text(row(root).querySelector(".dayname")).replace("Today, ", "")}|Forward ›|Today|One day`, [...row(root).querySelector(".chip-box").children].map((node) => text(node)));
+    === `‹ Back|Today, ${text(row(root).querySelector(".dayname")).replace("Today, ", "")}|Forward ›|Today|One Day`, [...row(root).querySelector(".chip-box").children].map((node) => text(node)));
   check("Today named with its date", /^Today, [A-Z][a-z]{2} \d{1,2}$/.test(dayName(root)), dayName(root));
   check("What it covers", /^Midnight to \d{1,2}:\d{2}\s?[AP]M, still running\.$/.test(covers(root)), covers(root));
   check("Forward greyed on today", greyed(button(root, "Forward")) && !greyed(button(root, "‹ Back")));
   check("Today pressed", button(root, "Today").getAttribute("aria-pressed") === "true");
   check("Today is asked for first", opened.periods.join() === "today", opened.periods);
-  chip(root, "One day").click();
+  chip(root, "One Day").click();
   await settle();
   const items = menuItems(root);
-  check("Four periods, in order", items.map((item) => item.label).join("|") === "One day|Last 24 hours|Last 7 days|Last 14 days", items.map((item) => item.label));
+  check("Four periods, in order", items.map((item) => item.label).join("|") === "One Day|Last 24 Hours|Last 7 Days|Last 14 Days", items.map((item) => item.label));
   check("No counts on the periods", items.every((item) => Number.isNaN(item.count) || item.count === 0) && root.querySelectorAll(".menu .count").length === 0);
-  check("One day is the choice", items[0].chosen);
+  check("One Day is the choice", items[0].chosen);
   ({ root } = await open("empty"));
-  check("There on a day with nothing to list", row(root) !== null && chip(root, "One day") !== undefined);
+  check("There on a day with nothing to list", row(root) !== null && chip(root, "One Day") !== undefined);
   ({ root } = await open("full", { route: { prefix: "/latency-sentinel", path: "/causes" } }));
   check("In the same place on Causes", row(root) !== null && row(root).nextElementSibling.classList.contains("causes"));
 
@@ -61,7 +61,7 @@ const daysBack = (n) => {
   check("That day's stalls only", stallRows(root).length === yesterday.list.length, [stallRows(root).length, yesterday.list.length]);
   check("Its title", text(root.querySelector(".list h2")) === `Stalls on ${dayName(root)}`, text(root.querySelector(".list h2")));
   const times = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
-  check("One day: the time alone on each row", times.every((w) => /^\d{1,2}:\d{2}:\d{2} [AP]M$/.test(w)), times.slice(0, 3));
+  check("One Day: the time alone on each row", times.every((w) => /^\d{1,2}:\d{2}:\d{2} [AP]M$/.test(w)), times.slice(0, 3));
   button(root, "Forward").click();
   await settle();
   check("Forward comes back to today", opened.periods.at(-1) === `day:${TODAY}` || opened.periods.at(-1) === "today", opened.periods);
@@ -85,14 +85,14 @@ const daysBack = (n) => {
   console.log("Choosing a period");
   opened = await open("full");
   ({ root } = opened);
-  await choose(root, "One day", "Last 7 days");
+  await choose(root, "One Day", "Last 7 Days");
   const week = periodOf("full", "last_7_days");
   check("The server is asked for it", opened.periods.at(-1) === "last_7_days", opened.periods);
-  check("The chip names it", chip(root, "Last 7 days") !== undefined);
-  check("Over several days: the row names the span", dayName(root) === "Last 7 days" && /^Midnight, [A-Z][a-z]{2} \d{1,2}, to now\.$/.test(covers(root)), [dayName(root), covers(root)]);
+  check("The chip names it", chip(root, "Last 7 Days") !== undefined);
+  check("Over several days: the row names the span", dayName(root) === "Last 7 Days" && /^Midnight, [A-Z][a-z]{2} \d{1,2}, to now\.$/.test(covers(root)), [dayName(root), covers(root)]);
   check("Nothing to step", greyed(button(root, "‹ Back")) && greyed(button(root, "Forward")));
   check("The title names it", text(root.querySelector(".list h2")) === "Stalls in the Last 7 Days", text(root.querySelector(".list h2")));
-  check("The figure names it", text(figure(root, "Stalls").querySelector(".label")) === "Stalls in the last 7 days");
+  check("The figure names it", text(figure(root, "Stalls").querySelector(".label")) === "Stalls in the Last 7 Days");
   check("The figure counts the period", text(figure(root, "Stalls").querySelector(".value")) === String(week.stalls), text(figure(root, "Stalls")));
   check("Every stall of the period listed", stallRows(root).length === week.list.length, stallRows(root).length);
   chip(root, "Kind").click();
@@ -102,23 +102,23 @@ const daysBack = (n) => {
   await settle();
   const when = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
   check("Over several days: the day, month first in English", when.every((w) => /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}:\d{2} [AP]M$/.test(w)), when.slice(0, 3));
-  await choose(root, "Last 7 days", "Last 24 hours");
+  await choose(root, "Last 7 Days", "Last 24 Hours");
   check("The last 24 hours: from a time to now", /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s?[AP]M to now\.$/.test(covers(root)), covers(root));
   ({ root } = await open("full", { stored: { language: "en", time_format: "24", date_format: "DMY" } }));
-  await choose(root, "One day", "Last 14 days");
+  await choose(root, "One Day", "Last 14 Days");
   const dayFirst = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
   check("Day before month as the profile chose", dayFirst.every((w) => /^\d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}:\d{2}$/.test(w)), dayFirst.slice(0, 3));
-  await choose(root, "Last 14 days", "One day");
+  await choose(root, "Last 14 Days", "One Day");
   const todayOnly = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
   check("Today: the time alone", todayOnly.every((w) => /^\d{2}:\d{2}:\d{2}$/.test(w)), todayOnly.slice(0, 3));
 
   console.log("Remembered");
   const tab = newWindow();
   opened = await open("full", tab);
-  await choose(opened.root, "One day", "Last 24 hours");
+  await choose(opened.root, "One Day", "Last 24 Hours");
   tab.window.document.body.replaceChildren();
   opened = await open("full", tab);
-  check("Opened again on the same span", opened.periods[0] === "last_24_hours" && chip(opened.root, "Last 24 hours") !== undefined, opened.periods);
+  check("Opened again on the same span", opened.periods[0] === "last_24_hours" && chip(opened.root, "Last 24 Hours") !== undefined, opened.periods);
   const back = newWindow();
   opened = await open("full", back);
   button(opened.root, "‹ Back").click();

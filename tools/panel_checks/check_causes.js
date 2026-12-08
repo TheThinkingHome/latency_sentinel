@@ -41,7 +41,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Nothing raised", opened.errors.length === 0, opened.errors);
 
   console.log("The period");
-  await choose(root, "One day", "Last 14 days");
+  await choose(root, "One Day", "Last 14 Days");
   const fortnight = periodOf("full", "last_14_days");
   check("The chip changes it", causeRows(root).length === fortnight.by_cause.length && opened.periods.at(-1) === "last_14_days");
   check("Still on this view", selected(root).join() === "Causes");

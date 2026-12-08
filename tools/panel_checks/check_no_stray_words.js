@@ -12,7 +12,7 @@ const STRAY = /\b(null|undefined|NaN)\b|\[object/;
     console.log(`The ${house} house`);
     const { root, errors } = await open(house);
     check("Nothing stray on the page", !STRAY.test(text(root)), text(root).match(STRAY));
-    for (const words of ["Any length", "Kind", "What was running"]) {
+    for (const words of ["Any Length", "Kind", "What Was Running"]) {
       const button = chip(root, words);
       if (!button) continue;
       button.click();

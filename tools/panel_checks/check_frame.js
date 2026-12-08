@@ -48,14 +48,14 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("The head");
   ({ root } = await open("full"));
   check("Monitoring on", text(tile(root, "Monitoring")) === "on");
-  check("Automation timing full", text(tile(root, "Automation timing")) === "full");
-  check("As of, the time and the date in words", /^As of \d{1,2}:\d{2}:\d{2}\s?[AP]M, [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(text(root.querySelector(".asof"))), text(root.querySelector(".asof")));
+  check("Automation timing full", text(tile(root, "Automation Timing")) === "full");
+  check("As of, the hour and minute and the date in words", /^As of \d{1,2}:\d{2}\s?[AP]M, [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(text(root.querySelector(".asof"))), text(root.querySelector(".asof")));
   check("The period chip first in the view", root.querySelector(".pane > .chips.period:first-child .chip-box button.chip") !== null
     && root.querySelector(".actions .chip-box") === null);
   ({ root } = await open("paused"));
-  check("Paused timing said", text(tile(root, "Automation timing")) === "paused");
+  check("Paused timing said", text(tile(root, "Automation Timing")) === "paused");
   ({ root } = await open("off"));
-  check("Monitoring off", text(tile(root, "Monitoring")) === "off" && text(tile(root, "Automation timing")) === "off");
+  check("Monitoring off", text(tile(root, "Monitoring")) === "off" && text(tile(root, "Automation Timing")) === "off");
 
   console.log("The foot");
   ({ root } = await open("full"));
@@ -126,7 +126,8 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   ({ root } = opened);
   monitor(root).click();
   await settle();
-  check("Refused: said, and the button back", text(root.querySelector(".toolbar .note")).startsWith("Monitoring was not changed") && !monitor(root).disabled);
+  check("Refused: the reason beside the button, and the button back", text(root.querySelector(".actions .refused")).startsWith("Not changed: Unauthorized") && !monitor(root).disabled
+    && text(root.querySelector(".toolbar .note")) === "");
   ({ root } = await open("full", { change: { status: (reply) => { reply.monitoring_entity = null; } } }));
   check("No switch: no button", monitor(root).hidden);
 
