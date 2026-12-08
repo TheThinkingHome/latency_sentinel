@@ -1,0 +1,514 @@
+{
+ "empty": {
+  "status": {
+   "version": "0.0.5",
+   "panel": "f05d5fc03ba6",
+   "monitoring": true
+  },
+  "today": {
+   "monitoring": true,
+   "stalls": 0,
+   "start_up_stalls": 0,
+   "held_seconds": 0,
+   "longest_seconds": 0.0,
+   "own_seconds_per_hour": null,
+   "budget_seconds_per_hour": 20.0,
+   "budget_used_percent": null,
+   "automation_timing_paused_today": false,
+   "listed_at_most": 500,
+   "list": [],
+   "events": []
+  }
+ },
+ "full": {
+  "status": {
+   "version": "0.0.5",
+   "panel": "f05d5fc03ba6",
+   "monitoring": true
+  },
+  "today": {
+   "monitoring": true,
+   "stalls": 10,
+   "start_up_stalls": 2,
+   "held_seconds": 5.446,
+   "longest_seconds": 1.42,
+   "own_seconds_per_hour": 5.6,
+   "budget_seconds_per_hour": 20.0,
+   "budget_used_percent": 28.0,
+   "automation_timing_paused_today": false,
+   "listed_at_most": 500,
+   "list": [
+    {
+     "ended": "2026-12-08T12:16:38.804479+00:00",
+     "seconds": 0.22,
+     "during_start_up": false,
+     "kind": "unknown",
+     "cause": "Not known",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804441+00:00",
+     "seconds": 0.25,
+     "during_start_up": false,
+     "kind": "another_thread",
+     "cause": "Code outside the event loop",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804398+00:00",
+     "seconds": 0.3,
+     "during_start_up": false,
+     "kind": "homeassistant",
+     "cause": "Home Assistant",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804352+00:00",
+     "seconds": 0.71,
+     "during_start_up": false,
+     "kind": "python",
+     "cause": "Python, clearing out memory",
+     "library": "gc",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804313+00:00",
+     "seconds": 1.42,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804266+00:00",
+     "seconds": 0.996,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804212+00:00",
+     "seconds": 0.5,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804137+00:00",
+     "seconds": 0.49,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804037+00:00",
+     "seconds": 0.35,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803793+00:00",
+     "seconds": 0.21,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803772+00:00",
+     "seconds": 0.21,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Automation",
+     "library": "jinja2",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803756+00:00",
+     "seconds": 0.62,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Zigbee Home Automation",
+     "library": "zigpy",
+     "look_seconds": 0.1,
+     "automations": []
+    }
+   ],
+   "events": [
+    {
+     "at": "2026-12-08T12:16:38.804545+00:00",
+     "kind": "integration_failed",
+     "words": "Zigbee Home Automation failed to load, retrying"
+    },
+    {
+     "at": "2026-12-08T12:16:38.805037+00:00",
+     "kind": "reloaded",
+     "words": "Automation reloaded"
+    },
+    {
+     "at": "2026-12-08T12:16:08.803793+00:00",
+     "kind": "updated",
+     "words": "Home Assistant updated, 2026.11.3 to 2026.12.0"
+    }
+   ]
+  }
+ },
+ "paused": {
+  "status": {
+   "version": "0.0.5",
+   "panel": "f05d5fc03ba6",
+   "monitoring": true
+  },
+  "today": {
+   "monitoring": true,
+   "stalls": 10,
+   "start_up_stalls": 2,
+   "held_seconds": 5.446,
+   "longest_seconds": 1.42,
+   "own_seconds_per_hour": 5.6,
+   "budget_seconds_per_hour": 20.0,
+   "budget_used_percent": 28.0,
+   "automation_timing_paused_today": true,
+   "listed_at_most": 500,
+   "list": [
+    {
+     "ended": "2026-12-08T12:16:38.804479+00:00",
+     "seconds": 0.22,
+     "during_start_up": false,
+     "kind": "unknown",
+     "cause": "Not known",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804441+00:00",
+     "seconds": 0.25,
+     "during_start_up": false,
+     "kind": "another_thread",
+     "cause": "Code outside the event loop",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804398+00:00",
+     "seconds": 0.3,
+     "during_start_up": false,
+     "kind": "homeassistant",
+     "cause": "Home Assistant",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804352+00:00",
+     "seconds": 0.71,
+     "during_start_up": false,
+     "kind": "python",
+     "cause": "Python, clearing out memory",
+     "library": "gc",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804313+00:00",
+     "seconds": 1.42,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804266+00:00",
+     "seconds": 0.996,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804212+00:00",
+     "seconds": 0.5,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804137+00:00",
+     "seconds": 0.49,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804037+00:00",
+     "seconds": 0.35,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803793+00:00",
+     "seconds": 0.21,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803772+00:00",
+     "seconds": 0.21,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Automation",
+     "library": "jinja2",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803756+00:00",
+     "seconds": 0.62,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Zigbee Home Automation",
+     "library": "zigpy",
+     "look_seconds": 0.1,
+     "automations": []
+    }
+   ],
+   "events": [
+    {
+     "at": "2026-12-08T12:16:38.804545+00:00",
+     "kind": "integration_failed",
+     "words": "Zigbee Home Automation failed to load, retrying"
+    },
+    {
+     "at": "2026-12-08T12:16:38.805037+00:00",
+     "kind": "reloaded",
+     "words": "Automation reloaded"
+    },
+    {
+     "at": "2026-12-08T12:16:08.803793+00:00",
+     "kind": "updated",
+     "words": "Home Assistant updated, 2026.11.3 to 2026.12.0"
+    }
+   ]
+  }
+ },
+ "off": {
+  "status": {
+   "version": "0.0.5",
+   "panel": "f05d5fc03ba6",
+   "monitoring": false
+  },
+  "today": {
+   "monitoring": false,
+   "stalls": 10,
+   "start_up_stalls": 2,
+   "held_seconds": 5.446,
+   "longest_seconds": 1.42,
+   "own_seconds_per_hour": null,
+   "budget_seconds_per_hour": 20.0,
+   "budget_used_percent": null,
+   "automation_timing_paused_today": true,
+   "listed_at_most": 500,
+   "list": [
+    {
+     "ended": "2026-12-08T12:16:38.804479+00:00",
+     "seconds": 0.22,
+     "during_start_up": false,
+     "kind": "unknown",
+     "cause": "Not known",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804441+00:00",
+     "seconds": 0.25,
+     "during_start_up": false,
+     "kind": "another_thread",
+     "cause": "Code outside the event loop",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804398+00:00",
+     "seconds": 0.3,
+     "during_start_up": false,
+     "kind": "homeassistant",
+     "cause": "Home Assistant",
+     "library": null,
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804352+00:00",
+     "seconds": 0.71,
+     "during_start_up": false,
+     "kind": "python",
+     "cause": "Python, clearing out memory",
+     "library": "gc",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804313+00:00",
+     "seconds": 1.42,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804266+00:00",
+     "seconds": 0.996,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804212+00:00",
+     "seconds": 0.5,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804137+00:00",
+     "seconds": 0.49,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "U.S. Geological Survey Earthquake Hazards (USGS)",
+     "library": "geojson",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.804037+00:00",
+     "seconds": 0.35,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803793+00:00",
+     "seconds": 0.21,
+     "during_start_up": false,
+     "kind": "integration",
+     "cause": "Philips Hue",
+     "library": "aiohue",
+     "look_seconds": 0.1,
+     "automations": [
+      "Porch lights"
+     ]
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803772+00:00",
+     "seconds": 0.21,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Automation",
+     "library": "jinja2",
+     "look_seconds": 0.1,
+     "automations": []
+    },
+    {
+     "ended": "2026-12-08T12:16:38.803756+00:00",
+     "seconds": 0.62,
+     "during_start_up": true,
+     "kind": "integration",
+     "cause": "Zigbee Home Automation",
+     "library": "zigpy",
+     "look_seconds": 0.1,
+     "automations": []
+    }
+   ],
+   "events": [
+    {
+     "at": "2026-12-08T12:16:38.898772+00:00",
+     "kind": "monitoring_off",
+     "words": "Monitoring turned off"
+    },
+    {
+     "at": "2026-12-08T12:16:38.804545+00:00",
+     "kind": "integration_failed",
+     "words": "Zigbee Home Automation failed to load, retrying"
+    },
+    {
+     "at": "2026-12-08T12:16:38.805037+00:00",
+     "kind": "reloaded",
+     "words": "Automation reloaded"
+    },
+    {
+     "at": "2026-12-08T12:16:08.803793+00:00",
+     "kind": "updated",
+     "words": "Home Assistant updated, 2026.11.3 to 2026.12.0"
+    }
+   ]
+  }
+ }
+}

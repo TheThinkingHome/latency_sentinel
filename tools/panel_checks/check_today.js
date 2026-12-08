@@ -1,0 +1,70 @@
+// File: tools/panel_checks/check_today.js, Version: 0.0.5 (2026-12-08)
+// Panel checks: Today's four figures and list (rule DASH-03), the own
+// cost's colour against the budget and each stall's length colour (rule
+// DASH-07), and what the page says on an empty day, with Monitoring off,
+// or when the figures cannot be read.
+// Run with: node check_today.js [path/to/panel.js]
+const { check, open, text, stallRows, finish, payloads } = require("./panel_harness");
+
+function figure(root, label) {
+  return [...root.querySelectorAll(".figure")].find((node) => text(node.querySelector(".label")) === label);
+}
+
+(async () => {
+  console.log("The four figures");
+  let { root, errors } = await open("full");
+  const full = payloads.full.today;
+  check("Stalls today: 10", text(figure(root, "Stalls today").querySelector(".value")) === String(full.stalls), text(figure(root, "Stalls today")));
+  check("Those while starting counted apart", text(figure(root, "Stalls today")).includes("and 2 while Home Assistant started"), text(figure(root, "Stalls today")));
+  check("Time held up in seconds", /^\d+\.\d+ s$/.test(text(figure(root, "Time held up").querySelector(".value"))), text(figure(root, "Time held up")));
+  check("Longest stall: 1.42 s", text(figure(root, "Longest stall").querySelector(".value")) === "1.42 s", text(figure(root, "Longest stall")));
+  const cost = figure(root, "Latency Sentinel's own cost");
+  check("Own cost in seconds an hour", text(cost.querySelector(".value")) === "5.60 s/h", text(cost));
+  check("Own cost against the budget", text(cost).includes("28% of the 20 s an hour budget"), text(cost));
+  check("No error drawing a full day", errors.length === 0, errors);
+
+  console.log("The own cost's colour (rule DASH-07)");
+  for (const [used, band] of [[28, "ok"], [69.9, "ok"], [70, "near"], [100, "near"], [100.1, "over"], [180, "over"]]) {
+    ({ root } = await open("full", { change: { today: (reply) => { reply.budget_used_percent = used; } } }));
+    const value = figure(root, "Latency Sentinel's own cost").querySelector(".value");
+    const bar = figure(root, "Latency Sentinel's own cost").querySelector(".meter > div");
+    check(`${used}%: ${band}`, value.classList.contains(band) && bar.classList.contains(band), value.className);
+    if (used > 100) check(`${used}%: the bar stops at full`, bar.style.width === "100%", bar.style.width);
+  }
+
+  console.log("Each stall's length colour (rule DASH-07)");
+  ({ root } = await open("full"));
+  const lengths = Object.fromEntries(stallRows(root).map((row) => [text(row.children[1]), row.children[1].className]));
+  check("0.49 s plain", lengths["0.49 s"] === "num ", lengths["0.49 s"]);
+  check("0.50 s yellow", lengths["0.50 s"] === "num mid", lengths["0.50 s"]);
+  check("0.996 s shown as 1.00 s, and red", lengths["1.00 s"] === "num long", lengths);
+  check("1.42 s red", lengths["1.42 s"] === "num long", lengths["1.42 s"]);
+  check("Only the length is coloured", stallRows(root).every((row) => !row.children[2].className && !row.children[0].className.includes("mid")));
+
+  console.log("The list");
+  check("Every stall listed", stallRows(root).length === full.list.length, stallRows(root).length);
+  check("Newest first", text(stallRows(root)[0].children[2]).startsWith("Not known"), text(stallRows(root)[0]));
+  check("A stall while starting is marked", stallRows(root).some((row) => text(row.children[0]).endsWith("while starting")));
+  check("A stall during an automation names it", stallRows(root).some((row) => text(row.children[2]).includes("during Porch lights")));
+  check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
+  check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
+  ({ root } = await open("full", { change: { today: (reply) => { reply.stalls = 900; } } }));
+  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 12 of 902", text(root.querySelector("h2")));
+
+  console.log("An empty day, Monitoring off, and no figures");
+  ({ root, errors } = await open("empty"));
+  check("Own cost reads Measuring", text(figure(root, "Latency Sentinel's own cost").querySelector(".value")) === "Measuring");
+  check("No colour while measuring", !figure(root, "Latency Sentinel's own cost").querySelector(".value").className.match(/ok|near|over/));
+  check("Longest stall: None", text(figure(root, "Longest stall").querySelector(".value")) === "None");
+  check("No stalls today, said in words", text(root.querySelector(".list")).includes("No stalls today."), text(root.querySelector(".list")));
+  check("No chips on an empty day", root.querySelectorAll("button.chip").length === 0);
+  check("No error drawing an empty day", errors.length === 0, errors);
+  ({ root } = await open("off"));
+  check("Monitoring off is said", text(root.querySelector(".notice.warn:not([hidden])")).includes("Monitoring is off"));
+  ({ root } = await open("full", { fail: Object.assign(new Error("not loaded"), { code: "not_loaded" }) }));
+  check("Not running is said", [...root.querySelectorAll(".notice")].some((node) => !node.hidden && text(node).includes("Latency Sentinel is not running")));
+  ({ root } = await open("full", { fail: new Error("connection lost") }));
+  check("Unreadable figures: try again", [...root.querySelectorAll(".notice")].some((node) => !node.hidden && text(node).includes("Press Refresh to try again")));
+
+  finish();
+})();
