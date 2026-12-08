@@ -21,6 +21,7 @@ import asyncio
 import bisect
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -37,6 +38,7 @@ from .automations import AutomationWatch
 from .budget import Budget
 from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
+    CHANGE_COALESCE_SECONDS,
     AUTOMATIONS_PAUSED,
     CHECK_INTERVAL_SECONDS,
     DEFAULT_BUDGET_SECONDS,
@@ -165,7 +167,14 @@ class LoopWatch:
         # What happened in Home Assistant, kept beside the stalls (rule
         # EVT-01). It listens from setup to unload, whether or not
         # Monitoring is on.
-        self.happenings = HappeningLog(hass)
+        self.happenings = HappeningLog(hass, on_note=self.mark_changed)
+        # The change marker (rule DASH-10): a count of the changes a person
+        # would want to see, sent to each open dashboard so its Refresh
+        # lights up. Started from the clock, so a restart never moves it
+        # backwards past a page's snapshot.
+        self.change_marker = int(time.time() * 1000)
+        self._change_listeners: list[Callable[[int], None]] = []
+        self._change_handle: asyncio.TimerHandle | None = None
         self.budget = Budget(self, DEFAULT_BUDGET_SECONDS, DEFAULT_FULL_DETAIL)
 
     @property
@@ -342,6 +351,7 @@ class LoopWatch:
         if len(self.today_stalls) < STALLS_KEPT_PER_DAY:
             self.today_stalls.append(stall)
         self._unwritten_stalls.append(stall)
+        self.mark_changed()
         if not during_start_up:
             self.last_stall = stall
             async_dispatcher_send(self.hass, SIGNAL_UPDATED)
@@ -493,6 +503,41 @@ class LoopWatch:
     def _write_soon(self) -> None:
         if self.database is not None:
             self.hass.async_create_task(self.async_write(), eager_start=False)
+
+    @callback
+    def mark_changed(self) -> None:
+        """Move the change marker and tell every open dashboard, at most
+        once a second, so a burst of stalls is one message (rule DASH-10)."""
+        self.change_marker += 1
+        if self._change_handle is None:
+            self._change_handle = self.hass.loop.call_later(CHANGE_COALESCE_SECONDS, self._send_change)
+
+    @callback
+    def _send_change(self) -> None:
+        self._change_handle = None
+        for listener in list(self._change_listeners):
+            listener(self.change_marker)
+
+    @callback
+    def stop_changes(self) -> None:
+        """At unload: nothing left waiting to send."""
+        if self._change_handle is not None:
+            self._change_handle.cancel()
+            self._change_handle = None
+        self._change_listeners.clear()
+
+    @callback
+    def async_subscribe_changes(self, listener: Callable[[int], None]) -> Callable[[], None]:
+        """Call `listener` with the marker whenever it moves; the returned
+        callable stops it."""
+        self._change_listeners.append(listener)
+
+        @callback
+        def _stop() -> None:
+            if listener in self._change_listeners:
+                self._change_listeners.remove(listener)
+
+        return _stop
 
     async def async_period_record(self, since: datetime, until: datetime) -> PeriodRecord:
         """A period as the dashboard needs it, oldest first: the stalls,

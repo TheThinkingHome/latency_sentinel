@@ -15,6 +15,7 @@ the event loop.
 
 from __future__ import annotations
 
+import statistics
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -200,6 +201,8 @@ async def async_period(hass: HomeAssistant, watch: LoopWatch, period: str = "tod
         # by place in the lists below (-1 for none), and the automations
         # it fell in.
         "rows": built["rows"],
+        # Each cause's stalls and time held up, largest first (rule DASH-13).
+        "by_cause": built["by_cause"],
         "causes": built["causes"],
         "libraries": built["libraries"],
         "automations": built["automations"],
@@ -253,6 +256,18 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             table.append(entry)
         return lookup[key]
 
+    # Each cause's share of the period (rule DASH-13): those after start-up
+    # are counted, held up, longest and typical; those while starting are
+    # counted apart, as everywhere else.
+    by_domain: dict[str, list[float]] = {}
+    starting: dict[str, int] = {}
+    for stall in stalls:
+        domain = stall.integration or "unknown"
+        if stall.during_start_up:
+            starting[domain] = starting.get(domain, 0) + 1
+        else:
+            by_domain.setdefault(domain, []).append(stall.seconds)
+
     rows = []
     for stall in reversed(stalls[-LISTED_AT_MOST:]):
         domain = stall.integration or "unknown"
@@ -265,7 +280,20 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             index(libraries, library_index, stall.library, stall.library) if stall.library else -1,
             [index(automations, automation_index, n, n) for n in index_of_runs.during(domain, ended, stall.seconds)],
         ])
+    by_cause = []
+    for domain in by_domain.keys() | starting.keys():
+        lengths = sorted(by_domain.get(domain, []))
+        by_cause.append({
+            "cause": index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(domain)}),
+            "stalls": len(lengths),
+            "start_up_stalls": starting.get(domain, 0),
+            "held_seconds": round(sum(lengths), 3),
+            "longest_seconds": round(lengths[-1], 3) if lengths else 0.0,
+            "typical_seconds": round(statistics.median(lengths), 3) if lengths else 0.0,
+        })
+    by_cause.sort(key=lambda row: (-row["held_seconds"], -row["start_up_stalls"], row["cause"]))
     return {
+        "by_cause": by_cause,
         "figures": {
             # Stalls while Home Assistant starts are counted apart, as on
             # the sensors (rule LOOP-04); the time held up and the longest

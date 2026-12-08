@@ -9,16 +9,17 @@ DASH-01).
 
 `latency_sentinel/status` returns the version and the hash of the page
 Home Assistant serves this run, so a tab left open across an update
-knows it is out of date (rule DASH-05). `latency_sentinel/subscribe_panel`
-sends that hash once, when a tab subscribes: Home Assistant's frontend
-subscribes again each time it reconnects, as after the restart that
-follows an update, so an open tab hears of the new page without anyone
-pressing Refresh. It sends nothing else and holds no listener. `latency_sentinel/period` returns
+knows it is out of date (rule DASH-05). `latency_sentinel/subscribe_changes`
+sends that hash with the change marker, now and whenever the marker
+moves: Home Assistant's frontend subscribes again each time it
+reconnects, as after the restart that follows an update, so an open tab
+hears of the new page, and of new data, without anyone pressing Refresh. `latency_sentinel/period` returns
 a period's figures (rule DASH-09). Each view's own command is added with its view.
 """
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import probatio as vol
@@ -26,9 +27,10 @@ import probatio as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
-from .const import DATA_PANEL_FILE, DOMAIN
+from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
 from .figures import PERIODS, async_period
 
 if TYPE_CHECKING:
@@ -46,7 +48,7 @@ def async_register_dashboard_api(hass: HomeAssistant) -> None:
     hass.data[_REGISTERED] = True
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_period)
-    websocket_api.async_register_command(hass, ws_subscribe_panel)
+    websocket_api.async_register_command(hass, ws_subscribe_changes)
 
 
 def _watch(hass: HomeAssistant) -> LoopWatch | None:
@@ -75,14 +77,35 @@ async def ws_status(
         _not_loaded(connection, msg["id"])
         return
     integration = await async_get_integration(hass, DOMAIN)
+    version = str(integration.version)
+    entry_id = next((e.entry_id for e in hass.config_entries.async_entries(DOMAIN) if e.runtime_data is watch), None)
+    switch = er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{entry_id}_monitoring") if entry_id else None
     connection.send_result(
         msg["id"],
         {
-            "version": str(integration.version),
+            "version": version,
             "panel": hass.data.get(DATA_PANEL_FILE),
+            "marker": watch.change_marker,
             "monitoring": watch.monitoring,
+            # The Monitoring switch, found by its unique id, so a renamed
+            # entity is still the one the page turns on and off (rule DASH-11).
+            "monitoring_entity": switch,
+            # Full, stalled runs only or paused by the budget (rule BUD-03);
+            # off while Monitoring is off.
+            "automation_timing": watch.automations.mode if watch.monitoring else "off",
+            "release": release(version),
         },
     )
+
+
+def release(version: str) -> dict[str, str | None]:
+    """The release running, and a link to its notes only where the
+    version reads as a release tag (rule DASH-12)."""
+    tagged = re.fullmatch(r"\d+(?:\.\d+){1,3}", version) is not None
+    return {
+        "words": f"Latency Sentinel {version}".strip(),
+        "url": RELEASE_NOTES_URL.format(version=version) if tagged else None,
+    }
 
 
 @websocket_api.require_admin
@@ -104,19 +127,29 @@ async def ws_period(
 
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({"type": "latency_sentinel/subscribe_panel"})
+@websocket_api.websocket_command({"type": "latency_sentinel/subscribe_changes"})
 @callback
-def ws_subscribe_panel(
+def ws_subscribe_changes(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Send the page served this run, once, to a tab that subscribes
-    (rule DASH-05)."""
-    if _watch(hass) is None:
+    """Send the change marker now and whenever it moves, with the page
+    served this run (rules DASH-05, DASH-10). Home Assistant's frontend
+    subscribes again when it reconnects after a restart, so the first
+    marker after an update reaches an open tab without anyone pressing
+    Refresh."""
+    watch = _watch(hass)
+    if watch is None:
         _not_loaded(connection, msg["id"])
         return
-    # Nothing to stop: the subscription only marks the tab as listening.
-    connection.subscriptions[msg["id"]] = lambda: None
+
+    @callback
+    def _forward(marker: int) -> None:
+        connection.send_message(
+            websocket_api.event_message(msg["id"], {"marker": marker, "panel": hass.data.get(DATA_PANEL_FILE)})
+        )
+
+    connection.subscriptions[msg["id"]] = watch.async_subscribe_changes(_forward)
     connection.send_result(msg["id"])
-    connection.send_message(websocket_api.event_message(msg["id"], {"panel": hass.data.get(DATA_PANEL_FILE)}))
+    _forward(watch.change_marker)

@@ -74,6 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     watch.happenings.own_entry_id = entry.entry_id
     watch.happenings.start()
     entry.async_on_unload(watch.happenings.stop)
+    entry.async_on_unload(watch.stop_changes)
     versions = await watch.happenings.async_versions_now()
     if database.is_open:
         watch.happenings.compare_versions(await database.async_load_versions(), versions)

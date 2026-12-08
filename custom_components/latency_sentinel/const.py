@@ -85,3 +85,10 @@ PANEL_URL_PATH: Final = "latency-sentinel"
 PANEL_ELEMENT: Final = "latency-sentinel-panel"
 PANEL_STATIC_ROOT: Final = "/latency_sentinel_panel"
 DATA_PANEL_FILE: Final = f"{DOMAIN}_panel_file"
+
+# The dashboard's change marker is sent at most this often, so a burst of
+# stalls is one message to each open page (rule DASH-10).
+CHANGE_COALESCE_SECONDS: Final = 1.0
+
+# A release's notes, linked from the dashboard's footer (rule DASH-12).
+RELEASE_NOTES_URL: Final = "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/{version}"

@@ -19,6 +19,7 @@ is a person's own words and can hold a name or an address (rule EVT-06).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -105,9 +106,14 @@ def is_reload_or_restart(domain: str, service: str) -> bool:
 class HappeningLog:
     """Hears what happens and holds it until the next write."""
 
-    def __init__(self, hass: HomeAssistant, own_entry_id: str | None = None) -> None:
+    def __init__(
+        self, hass: HomeAssistant, own_entry_id: str | None = None, on_note: Callable[[], None] | None = None
+    ) -> None:
         self.hass = hass
         self.own_entry_id = own_entry_id
+        # Told of each happening, so an open dashboard's Refresh lights up
+        # (rule DASH-10).
+        self._on_note = on_note
         self.unwritten: list[Happening] = []
         self._last_state: dict[str, ConfigEntryState] = {}
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -115,6 +121,8 @@ class HappeningLog:
     def note(self, kind: str, subject: str = "", detail: str = "", at: datetime | None = None) -> None:
         """Keep one happening until the next write."""
         self.unwritten.append(Happening(at or dt_util.utcnow(), kind, subject, detail))
+        if self._on_note is not None:
+            self._on_note()
 
     @callback
     def start(self) -> None:
@@ -188,6 +196,11 @@ class HappeningLog:
         if entry.entry_id == self.own_entry_id:
             return
         running = self.hass.state is CoreState.running
+        # While Home Assistant stops, an integration still retrying is
+        # cancelled, which is the stop and not a fault: nothing is kept
+        # but the stop itself (rule EVT-03).
+        if self.hass.state in (CoreState.stopping, CoreState.final_write, CoreState.stopped):
+            return
         if state in _FAILED_STATES:
             self.note(FAILED, entry.domain, state.value)
         elif not running:
