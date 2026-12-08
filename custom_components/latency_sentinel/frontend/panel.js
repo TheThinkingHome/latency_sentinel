@@ -1080,7 +1080,14 @@ class LatencySentinelPanel extends HTMLElement {
   _stepParts(steps, period) {
     const title = el("h2", {}, "Budget Steps");
     if (!steps.length) return [title, el("p", { class: "muted" }, `No budget steps: Latency Sentinel stayed within its budget ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`)];
-    const words = { down: "Stepped down", up: "Stepped back up", over: "Over the budget, nowhere left to step" };
+    // Each step as the server records it (rules BUD-06, BUD-07).
+    const words = {
+      down: "Stepped down", up: "Stepped back up",
+      "over at the last step": "Over the budget, nowhere left to step", over: "Over the budget, nowhere left to step",
+      "full detail at start": "Back to full detail when Latency Sentinel started",
+    };
+    // A step back at start measured nothing: its cost is left blank.
+    const measured = (step) => step.happened !== "full detail at start";
     const withDay = !["today", "yesterday", "day"].includes(period.key);
     return [title, el("div", { class: "wide" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "What Happened"), el("th", { class: "num" }, "Level"),
@@ -1092,8 +1099,8 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, String(step.level)),
         el("td", { class: "num" }, `${step.look_seconds} s`),
         el("td", {}, step.automation_timing),
-        el("td", { class: "num" }, `${step.seconds_per_hour.toFixed(2)} s/h`),
-        el("td", { class: "num" }, `${Math.round(step.budget_used_percent)}%`))))))];
+        el("td", { class: "num" }, measured(step) ? `${step.seconds_per_hour.toFixed(2)} s/h` : ""),
+        el("td", { class: "num" }, measured(step) ? `${Math.round(step.budget_used_percent)}%` : ""))))))];
   }
 
   _toggleMore(open) {
