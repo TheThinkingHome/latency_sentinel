@@ -134,7 +134,7 @@ function lengthBand(seconds) {
   return "";
 }
 
-// Latency Sentinel's own cost against the budget: green under 70%, where
+// Latency Sentinel's Own Cost against the budget: green under 70%, where
 // the budget starts giving back detail, yellow up to the budget, red
 // over it (rule DASH-07).
 function costBand(usedPercent) {
@@ -146,31 +146,31 @@ function costBand(usedPercent) {
 const LONGER = [0, 0.3, 0.5, 1];
 const KINDS = [
   { key: "integration", label: "Integration", test: (s) => s.kind === "integration" },
-  { key: "python", label: "Python, clearing out memory", test: (s) => s.kind === "python" },
+  { key: "python", label: "Python, Clearing Out Memory", test: (s) => s.kind === "python" },
   { key: "homeassistant", label: "Home Assistant", test: (s) => s.kind === "homeassistant" },
-  { key: "another_thread", label: "Code outside the event loop", test: (s) => s.kind === "another_thread" },
-  { key: "unknown", label: "Not known", test: (s) => s.kind === "unknown" },
-  { key: "start_up", label: "While starting", test: (s) => s.during_start_up },
-  { key: "automation", label: "During an automation", test: (s) => s.automations.length > 0 },
+  { key: "another_thread", label: "Code Outside the Event Loop", test: (s) => s.kind === "another_thread" },
+  { key: "unknown", label: "Not Known", test: (s) => s.kind === "unknown" },
+  { key: "start_up", label: "While Starting", test: (s) => s.during_start_up },
+  { key: "automation", label: "During an Automation", test: (s) => s.automations.length > 0 },
 ];
 const STORE_KEY = "latency_sentinel.today";
 
 // The periods the page can show (rule DASH-09), as the server names them.
 const PERIODS = [
-  { key: "today", label: "Today", title: "Today's Stalls", count: "Stalls today", none: "No stalls today." },
-  { key: "last_24_hours", label: "Last 24 hours", title: "Stalls in the Last 24 Hours", count: "Stalls in the last 24 hours", none: "No stalls in the last 24 hours." },
-  { key: "yesterday", label: "Yesterday", title: "Yesterday's Stalls", count: "Stalls yesterday", none: "No stalls yesterday." },
-  { key: "last_7_days", label: "Last 7 days", title: "Stalls in the Last 7 Days", count: "Stalls in the last 7 days", none: "No stalls in the last 7 days." },
-  { key: "last_14_days", label: "Last 14 days", title: "Stalls in the Last 14 Days", count: "Stalls in the last 14 days", none: "No stalls in the last 14 days." },
+  { key: "today", label: "Today", title: "Today's Stalls", count: "Stalls Today", none: "No stalls today." },
+  { key: "last_24_hours", label: "Last 24 Hours", title: "Stalls in the Last 24 Hours", count: "Stalls in the Last 24 Hours", none: "No stalls in the last 24 hours." },
+  { key: "yesterday", label: "Yesterday", title: "Yesterday's Stalls", count: "Stalls Yesterday", none: "No stalls yesterday." },
+  { key: "last_7_days", label: "Last 7 Days", title: "Stalls in the Last 7 Days", count: "Stalls in the Last 7 Days", none: "No stalls in the last 7 days." },
+  { key: "last_14_days", label: "Last 14 Days", title: "Stalls in the Last 14 Days", count: "Stalls in the Last 14 Days", none: "No stalls in the last 14 days." },
 ];
 const periodOf = (key) => PERIODS.find((p) => p.key === key) || PERIODS[0];
 // What the period chip offers (rule DASH-14): one day, stepped through
 // with Back and Forward, or a span that runs to now.
 const SPANS = [
-  { key: "today", label: "One day" },
-  { key: "last_24_hours", label: "Last 24 hours" },
-  { key: "last_7_days", label: "Last 7 days" },
-  { key: "last_14_days", label: "Last 14 days" },
+  { key: "today", label: "One Day" },
+  { key: "last_24_hours", label: "Last 24 Hours" },
+  { key: "last_7_days", label: "Last 7 Days" },
+  { key: "last_14_days", label: "Last 14 Days" },
 ];
 // A reply's period in words; an earlier day is named by its date.
 function periodFor(reply) {
@@ -186,7 +186,7 @@ function fmtClock(date) {
 }
 // How many stalls the list shows at a time; 0 shows them all at once.
 const PAGE_SIZES = [100, 200, 500, 1000, 0];
-const sizeWords = (size) => (size ? `${size} at a time` : "All at once");
+const sizeWords = (size) => (size ? `${size} at a Time` : "All at Once");
 
 // A period's reply carries each stall as a short row of numbers pointing
 // into lists of names sent once (rule DASH-09); the page writes each out
@@ -195,14 +195,17 @@ function expand(reply) {
   const causes = reply.causes || [];
   const libraries = reply.libraries || [];
   const automations = reply.automations || [];
+  const traces = reply.automation_links || [];
   reply.list = (reply.rows || []).map((row) => ({
     ended: row[0],
     seconds: row[1],
     during_start_up: row[2] === 1,
     cause: causes[row[3]].name,
     kind: causes[row[3]].kind,
+    link: causes[row[3]].link || null,
     library: row[4] >= 0 ? libraries[row[4]] : null,
     automations: row[5].map((i) => automations[i]),
+    traces: row[5].map((i) => traces[i] || null),
   }));
   return reply;
 }
@@ -222,9 +225,11 @@ function svg(tag, attrs = {}, ...children) {
 // Home Assistant's own icons, as Device Sentinel's page draws them.
 const DOTS_PATH = "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z";
 const PRINTER_PATH = "M18,3H6V7H18M19,12A1,1 0 0,1 18,11A1,1 0 0,1 19,10A1,1 0 0,1 20,11A1,1 0 0,1 19,12M16,19H8V14H16M19,8H5A3,3 0 0,0 2,11V17H6V21H18V17H22V11A3,3 0 0,0 19,8Z";
+// The hour and minute, then the date in words, as Device Sentinel's
+// "As of" reads (rule DASH-12).
 function longMoment(date) {
   const day = clockFormatter("en-US", { month: "long", day: "numeric", year: "numeric" }).format(date);
-  return `${fmtTime(date)}, ${day}`;
+  return `${fmtClock(date)}, ${day}`;
 }
 // The views, each at its own address under the panel, so Back, a reload
 // and a bookmark return to the view on screen (rule DASH-12). Stalls
@@ -235,6 +240,8 @@ const TAB_BY_SLUG = Object.fromEntries(Object.entries(TAB_SLUG).map(([name, slug
 // Where Settings goes: the integration's own page, where Configure is one
 // click away. Home Assistant gives a custom panel no supported way to
 // open the options dialog itself (rule DASH-12).
+// How long the bar's note stays (rule DASH-12).
+const NOTE_SECONDS = 30;
 const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
 // The automation timing as the status tile says it, and its dot.
 const TIMING = {
@@ -366,6 +373,8 @@ const STYLE = `
   }
   .summary { margin: 0 0 8px; padding: 0 10px; color: var(--secondary-text-color); }
   .pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 10px; border-top: 1px solid var(--divider-color); }
+  .refused { font-size: 13px; color: var(--error-color, #db4437); }
+  .tag a.cause { color: var(--primary-color); }
   .chip-box { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .chip-box .dayname { min-width: 190px; text-align: center; font-weight: 500; }
   .chip-box .covers { font-size: 13px; color: var(--secondary-text-color); }
@@ -547,13 +556,14 @@ class LatencySentinelPanel extends HTMLElement {
     this._refreshButton = el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh");
     this._monitorButton = el("button", { class: "pill", type: "button", hidden: "", onclick: () => this._monitoring() }, "");
     this._asOf = el("span", { class: "asof" });
+    this._refused = el("span", { class: "refused", role: "status" });
     // The period chip opens every view, in the same place, above all it
     // changes (rule DASH-12). It is there on a day with nothing to list.
     this._periodBox = el("span", { class: "chip-box" });
     this._periodRow = el("div", { class: "chips period" }, this._periodBox);
     this._confirm = el("div", { class: "confirm", role: "alertdialog", hidden: "" });
     const actions = el("section", { class: "actions", "aria-label": "Actions" },
-      this._refreshButton, this._monitorButton, this._asOf);
+      this._refreshButton, this._monitorButton, this._refused, this._asOf);
     this._tabRow = el("div", { class: "tabs", role: "tablist", "aria-label": "Reports" });
     this._figures = el("section", { class: "figures", "aria-label": "Figures" });
     this._list = el("section", { class: "list", "aria-label": "Stalls" });
@@ -576,6 +586,33 @@ class LatencySentinelPanel extends HTMLElement {
       class: "tab", type: "button", role: "tab", "aria-selected": String(name === this._tab),
       onclick: () => { if (name !== this._tab) this._navigate(this._tabPath(name)); },
     }, name)));
+    // On a narrow screen the row scrolls sideways; the open tab is brought
+    // into its view. Only the row moves, never the page (rule DASH-12).
+    const open = this._tabRow.querySelector('[aria-selected="true"]');
+    if (open) {
+      const row = this._tabRow;
+      if (open.offsetLeft < row.scrollLeft) row.scrollLeft = open.offsetLeft;
+      else if (open.offsetLeft + open.offsetWidth > row.scrollLeft + row.clientWidth) {
+        row.scrollLeft = open.offsetLeft + open.offsetWidth - row.clientWidth;
+      }
+    }
+  }
+
+  // A name that opens a page of Home Assistant's own (rule DASH-15).
+  _link(words, path) {
+    return el("a", { class: "cause", href: path, onclick: (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
+      ev.preventDefault();
+      this._navigate(path);
+    } }, words);
+  }
+
+  // The bar's note: what happened, cleared after 30 seconds, as Device
+  // Sentinel's (rule DASH-12).
+  _say(words) {
+    this._moreNote.textContent = words;
+    clearTimeout(this._noteTimer);
+    this._noteTimer = setTimeout(() => { this._moreNote.textContent = ""; }, NOTE_SECONDS * 1000);
   }
 
   _paintPane() {
@@ -705,10 +742,14 @@ class LatencySentinelPanel extends HTMLElement {
     const entity = this._status && this._status.monitoring_entity;
     if (!entity) return;
     this._monitorButton.disabled = true;
+    this._refused.textContent = "";
     try {
       await this._hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: entity });
+      this._say(on ? "Monitoring turned on." : "Monitoring turned off.");
     } catch (err) {
-      this._moreNote.textContent = `Monitoring was not changed: ${err.message || err.code || err}`;
+      // Home Assistant's reason, beside the button that was refused
+      // (rule DASH-11).
+      this._refused.textContent = `Not changed: ${err.message || err.code || err}`;
     }
     this._monitorButton.disabled = false;
     await this._refresh();
@@ -722,7 +763,7 @@ class LatencySentinelPanel extends HTMLElement {
     const timing = TIMING[status.automation_timing] || [String(status.automation_timing || "off"), ""];
     this._statusRow.replaceChildren(
       part("Monitoring", status.monitoring ? "var(--success-color, #43a047)" : "", status.monitoring ? "on" : "off"),
-      part("Automation timing", timing[1], timing[0]));
+      part("Automation Timing", timing[1], timing[0]));
     this._monitorButton.hidden = !status.monitoring_entity;
     this._monitorButton.textContent = status.monitoring ? "Turn Off Monitoring" : "Turn On Monitoring";
     if (this._readAt) this._asOf.textContent = `As of ${longMoment(this._readAt)}`;
@@ -838,7 +879,7 @@ class LatencySentinelPanel extends HTMLElement {
       : (period.key === "today" ? "since midnight" : null);
     let cost;
     if (today.own_seconds_per_hour === null) {
-      cost = this._figure("Latency Sentinel's own cost", "Measuring",
+      cost = this._figure("Latency Sentinel's Own Cost", "Measuring",
         `The first figure comes 15 minutes after monitoring starts. Budget ${today.budget_seconds_per_hour} s an hour.`);
     } else {
       const used = today.budget_used_percent || 0;
@@ -846,13 +887,13 @@ class LatencySentinelPanel extends HTMLElement {
       const bar = el("div", { class: "meter", role: "img", "aria-label": `${used}% of the budget` },
         el("div", { class: band }));
       bar.firstChild.style.width = `${Math.min(used, 100)}%`;
-      cost = this._figure("Latency Sentinel's own cost", `${today.own_seconds_per_hour.toFixed(2)} s/h`,
+      cost = this._figure("Latency Sentinel's Own Cost", `${today.own_seconds_per_hour.toFixed(2)} s/h`,
         `${Math.round(used)}% of the ${today.budget_seconds_per_hour} s an hour budget`, bar, band);
     }
     this._figures.replaceChildren(
       this._figure(period.count, thousands(today.stalls), startUp),
-      this._figure("Time held up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
-      this._figure("Longest stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
+      this._figure("Time Held Up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
+      this._figure("Longest Stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
       cost);
     this._today = today;
     this._shownCount = this._pageSize || Infinity;
@@ -966,7 +1007,7 @@ class LatencySentinelPanel extends HTMLElement {
   _chips() {
     const f = this._filters;
     const longer = LONGER.map((t) => ({
-      value: t, label: t ? `Longer than ${t} s` : "All", chosen: f.longer === t,
+      value: t, label: t ? `Longer Than ${t} s` : "All", chosen: f.longer === t,
       count: this._count("longer", (stall) => stall.seconds >= t),
     }));
     const kinds = [{ value: "all", label: "All", chosen: f.kind === "all", count: this._count("kind", () => true) },
@@ -981,9 +1022,9 @@ class LatencySentinelPanel extends HTMLElement {
         .map(([cause, count]) => ({ value: cause, label: cause, chosen: f.cause === cause, count }))];
     const kindLabel = f.kind === "all" ? "Kind" : KINDS.find((k) => k.key === f.kind).label;
     return [
-      this._chip("longer", f.longer ? `Longer than ${f.longer} s` : "Any length", longer),
+      this._chip("longer", f.longer ? `Longer Than ${f.longer} s` : "Any Length", longer),
       this._chip("kind", kindLabel, kinds),
-      this._chip("cause", f.cause === "all" ? "What was running" : f.cause, causes),
+      this._chip("cause", f.cause === "all" ? "What Was Running" : f.cause, causes),
     ];
   }
 
@@ -1020,8 +1061,7 @@ class LatencySentinelPanel extends HTMLElement {
       this._chip("size", sizeWords(this._pageSize),
         PAGE_SIZES.map((size) => ({ value: size, label: sizeWords(size), chosen: this._pageSize === size }))));
     if (filtering) {
-      chips.append(el("span", { class: "shown" }, `${thousands(shown.length)} of ${thousands(today.list.length)} stalls`),
-        el("button", { class: "chip", type: "button", onclick: () => {
+      chips.append(el("button", { class: "chip", type: "button", onclick: () => {
           this._filters = { longer: 0, kind: "all", cause: "all" };
           this._shownCount = this._pageSize || Infinity;
           this._remember();
@@ -1063,8 +1103,11 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay),
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
         el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
-        el("td", {}, row.stall.cause, row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
-          row.stall.automations.length ? el("span", { class: "tag" }, `during ${row.stall.automations.join(", ")}`) : null)));
+        el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
+          row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
+          row.stall.automations.length ? el("span", { class: "tag" }, "during ",
+            ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
+              row.stall.traces[i] ? this._link(name, row.stall.traces[i]) : name])) : null)));
     const table = shown.length || !filtering
       ? el("table", {},
         el("thead", {}, el("tr", {}, this._sortHeading("ended", "Ended", false),
@@ -1086,7 +1129,12 @@ class LatencySentinelPanel extends HTMLElement {
           this._paintList();
         } }, "Show all") : null));
     }
-    this._list.replaceChildren(title, chips, ...notes, table, ...more);
+    // How many are listed and in what order, as Device Sentinel's lists
+    // say (rule DASH-06).
+    const order = { ended: { desc: "newest first", asc: "oldest first" }, seconds: { desc: "longest first", asc: "shortest first" } };
+    const summary = el("p", { class: "summary" }, `${filtering ? `${thousands(shown.length)} of ` : ""}`
+      + `${thousands(today.list.length)} ${today.list.length === 1 ? "stall" : "stalls"}, ${order[this._sort.by][this._sort.dir]}.`);
+    this._list.replaceChildren(title, chips, summary, ...notes, table, ...more);
     this._keepMenusOnScreen();
   }
 
