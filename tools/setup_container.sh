@@ -3,7 +3,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/setup_container.sh, Version: 0.0.0 (2026-11-30)
+# File: tools/setup_container.sh, Version: 0.0.5 (2026-12-08)
 #
 # Rebuild the whole test environment in a fresh build container
 # (rule CODE-10).
@@ -125,6 +125,20 @@ note "$("$TOOLS_ENV/bin/ruff" --version)"
 note "bandit $("$TOOLS_ENV/bin/bandit" --version 2>&1 | head -1 | awk '{print $2}')"
 note "$("$CURRENT_ENV/bin/mypy" --version)"
 
+# ------------------------------------------------------- panel checks
+#
+# The dashboard's own checks run its JavaScript in a simulated browser
+# (rule CODE-15). Node.js comes with the container; jsdom is installed
+# from the lock file beside the checks, so it is the same each time.
+
+say "panel checks"
+if command -v node >/dev/null 2>&1; then
+  (cd tools/panel_checks && npm ci --no-audit --no-fund --silent)
+  note "node $(node --version), jsdom $(node -p "require('./tools/panel_checks/node_modules/jsdom/package.json').version")"
+else
+  note "no Node.js: the panel checks cannot run here"
+fi
+
 # ------------------------------------------------------------- the gate
 #
 # A standard gate runs the suite once on each harness; GATE_RUNS=2 makes
@@ -181,6 +195,19 @@ done
   printf 'bandit issues: '; $TOOLS_ENV/bin/bandit -q -r custom_components 2>&1 | grep -c "Issue:"
   printf 'mypy errors: ';  $CURRENT_ENV/bin/mypy custom_components/latency_sentinel 2>&1 | grep -c "error:"
   printf 'comments: '; python3 tools/check_comments.py . 2>&1 | tail -1
+  printf 'panel checks: '
+  failed=0; passed=0
+  for check in tools/panel_checks/check_*.js; do
+    line=\$(LC_ALL=en_US.UTF-8 node "\$check" 2>&1 | tail -1)
+    # A check that stopped before its summary line counts as a failure.
+    case "\$line" in
+      *" passed, "*" failed") ;;
+      *) line="0 passed, 1 failed" ;;
+    esac
+    passed=\$((passed + \$(echo "\$line" | awk '{print \$1+0}')))
+    failed=\$((failed + \$(echo "\$line" | awk '{print \$3+0}')))
+  done
+  echo "\$passed passed, \$failed failed"
   echo "=== gate done \$(date -u) ==="
 } >> "\$SUM"
 GATE
