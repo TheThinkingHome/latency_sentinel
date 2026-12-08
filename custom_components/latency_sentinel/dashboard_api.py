@@ -31,7 +31,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
-from .figures import PERIODS, DayNotKept, async_period
+from .figures import PERIODS, DayNotKept, async_automations, async_period, async_stall
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
@@ -48,6 +48,8 @@ def async_register_dashboard_api(hass: HomeAssistant) -> None:
     hass.data[_REGISTERED] = True
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_period)
+    websocket_api.async_register_command(hass, ws_automations)
+    websocket_api.async_register_command(hass, ws_stall)
     websocket_api.async_register_command(hass, ws_subscribe_changes)
 
 
@@ -134,6 +136,54 @@ async def ws_period(
         connection.send_error(msg["id"], "not_kept", "That day is no longer kept.")
         return
     connection.send_result(msg["id"], reply)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        "type": "latency_sentinel/automations",
+        vol.Optional("period", default="today"): vol.In(PERIODS),
+        vol.Optional("day"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_automations(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """A period's automations and their held-up and holding runs (rule
+    DASH-17), read when the Automations view asks."""
+    watch = _watch(hass)
+    if watch is None:
+        _not_loaded(connection, msg["id"])
+        return
+    try:
+        reply = await async_automations(hass, watch, msg["period"], msg.get("day"))
+    except DayNotKept:
+        connection.send_error(msg["id"], "not_kept", "That day is no longer kept.")
+        return
+    connection.send_result(msg["id"], reply)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type": "latency_sentinel/stall", vol.Required("ended"): int})
+@websocket_api.async_response
+async def ws_stall(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """One stall in full, by when it ended in milliseconds (rule DASH-18)."""
+    watch = _watch(hass)
+    if watch is None:
+        _not_loaded(connection, msg["id"])
+        return
+    found = await async_stall(hass, watch, msg["ended"])
+    if found is None:
+        connection.send_error(msg["id"], "not_found", "That stall is no longer kept.")
+        return
+    connection.send_result(msg["id"], found)
 
 
 @websocket_api.require_admin

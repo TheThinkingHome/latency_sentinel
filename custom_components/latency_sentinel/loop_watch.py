@@ -24,7 +24,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -34,8 +34,8 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from .automations import AutomationWatch
-from .budget import Budget
+from .automations import AutomationRun, AutomationWatch
+from .budget import Budget, BudgetStep
 from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
     CHANGE_COALESCE_SECONDS,
@@ -51,9 +51,11 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
-from .database import Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
+from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
 from .events import HappeningLog
 from .watchdog import LOOK_SECONDS, Watchdog
+
+T = TypeVar("T")
 
 # How long after a late check the watchdog's report of the same stall
 # is waited for, and how far apart the two may be and still be one
@@ -77,6 +79,9 @@ class Stall:
     # The watchdog's look when the stall was seen; the budget may have
     # made it coarser (rule BUD-04).
     look_seconds: float = LOOK_SECONDS
+    # How long Python cleared out memory inside the stall, if it did
+    # (rule CAUSE-08).
+    cleared_seconds: float | None = None
 
     @property
     def local_date(self) -> str:
@@ -89,6 +94,7 @@ class Stall:
         return StoredStall(
             self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
             cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
+            self.cleared_seconds,
         )
 
     @classmethod
@@ -98,6 +104,7 @@ class Stall:
         return cls(
             datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by,
             stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
+            stored.cleared_seconds,
         )
 
 
@@ -307,14 +314,15 @@ class LoopWatch:
         return UNKNOWN
 
     @callback
-    def _stall_ended(self, seconds: float, snapshots: list[list[Frame]]) -> None:
+    def _stall_ended(self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None) -> None:
         """Take a stall from the watchdog, at or past the floor
-        (rule LOOP-03). One that arrives after monitoring was switched
-        off is dropped."""
+        (rule LOOP-03), with how long Python cleared memory inside it,
+        if it did (rule CAUSE-08). One that arrives after monitoring was
+        switched off is dropped."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
         self._watchdog_stalls_at.append(self.hass.loop.time())
-        self.record_stall(seconds, name_cause(snapshots))
+        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared)
 
     @callback
     def _python_held(
@@ -337,11 +345,16 @@ class LoopWatch:
         self.record_stall(seconds, cause, seen_by="held")
 
     @callback
-    def record_stall(self, seconds: float, cause: Cause, seen_by: str = "watchdog") -> None:
+    def record_stall(
+        self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None
+    ) -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
         during_start_up = self.hass.state is not CoreState.running
-        stall = Stall(dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look)
+        stall = Stall(
+            dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
+            round(cleared_seconds, 4) if cleared_seconds else None,
+        )
         for tally in (self.since_start, self.today):
             if during_start_up:
                 tally.start_up_stalls += 1
@@ -567,6 +580,46 @@ class LoopWatch:
                 for step in [*self.budget.unwritten, *self.budget.steps_today]
             ) or (self.automations.mode == AUTOMATIONS_PAUSED and until >= dt_util.utcnow() - timedelta(minutes=1))
             return record
+
+    async def async_with_period_runs(
+        self, since: datetime, until: datetime, use: Callable[[list[AutomationRun]], T]
+    ) -> T:
+        """Every run that started in a period and that no other run called,
+        oldest first, those written then those not yet, handed to `use` in
+        a worker thread: thousands of runs are never held on the event
+        loop (rule DASH-17)."""
+        def inside(at: datetime) -> bool:
+            return since <= at <= until
+
+        unwritten = [run for run in self.automations.unwritten if run.called_by is None and inside(run.started)]
+        if self.database is None or not self.database.is_open:
+            return await self.hass.async_add_executor_job(use, unwritten)
+        async with self._write_lock:
+            return await self.database.async_with_runs(since, until, unwritten, use)
+
+    async def async_period_steps(self, since: datetime, until: datetime) -> list[BudgetStep]:
+        """The budget's steps in a period, oldest first (rule DASH-18)."""
+        def inside(at: datetime) -> bool:
+            return since <= at <= until
+
+        if self.database is None or not self.database.is_open:
+            return [step for step in self.budget.steps_today if inside(step.at)]
+        async with self._write_lock:
+            written = await self.database.async_load_steps(since, until)
+            return [*written, *(step for step in self.budget.unwritten if inside(step.at))]
+
+    async def async_find_stall(self, ended: datetime) -> StoredStall | None:
+        """The stall that ended at a moment, with where Home Assistant
+        was held: one not yet written first, then the file (rule DASH-18)."""
+        held = [*self._unwritten_stalls, *self.today_stalls]
+        if held:
+            closest = min(held, key=lambda stall: abs((stall.ended - ended).total_seconds()))
+            if abs((closest.ended - ended).total_seconds()) < SAME_STALL_SECONDS:
+                return closest.stored()
+        if self.database is None or not self.database.is_open:
+            return None
+        async with self._write_lock:
+            return await self.database.async_find_stall(ended)
 
     async def async_today_record(self) -> PeriodRecord:
         """Today, from local midnight until now (rule EVT-02)."""

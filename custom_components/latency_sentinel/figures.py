@@ -26,6 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from . import events
 from .const import DOMAIN
+from .automations import AutomationRun
 from .database import StoredRunSpan, StoredStall
 from .events import Happening
 
@@ -225,11 +226,7 @@ async def async_period(
     true to the whole period; each is a short row of numbers pointing
     into the lists of names sent once beside them, which keeps 14 days
     of a busy house small enough to send at a press."""
-    now = dt_util.utcnow()
-    wanted = kept_day(day, now) if period == "day" else None
-    if wanted is not None and wanted == dt_util.as_local(now).date():
-        period = "today"
-    since, until = period_window(period, now, wanted)
+    period, wanted, since, until, now = _window(period, day)
     record = await watch.async_period_record(since, until)
     domains = {stall.integration or "unknown" for stall in record.stalls}
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
@@ -241,6 +238,7 @@ async def async_period(
     # thread, on data no one else holds (rule DASH-02).
     built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
     _add_links(hass, built)
+    steps = await watch.async_period_steps(since, until)
     return {
         "period": period,
         **_steps(period, wanted, now),
@@ -269,6 +267,126 @@ async def async_period(
         "automations": built["automations"],
         "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names),
+        # The budget's steps in the period, oldest first (rule DASH-18).
+        "budget_steps": [step.as_dict() for step in steps],
+    }
+
+
+def _window(period: str, day: str | None) -> tuple[str, date | None, datetime, datetime, datetime]:
+    """A period's name, its day if one, and its start, end and now."""
+    now = dt_util.utcnow()
+    wanted = kept_day(day, now) if period == "day" else None
+    if wanted is not None and wanted == dt_util.as_local(now).date():
+        period = "today"
+    since, until = period_window(period, now, wanted)
+    return period, wanted, since, until, now
+
+
+# The held-up and holding runs a reply lists at most, newest first.
+RUNS_LISTED_AT_MOST = 500
+
+
+async def async_automations(
+    hass: HomeAssistant, watch: LoopWatch, period: str = "today", day: str | None = None
+) -> dict[str, Any]:
+    """Each automation and script in a period, with its runs, how many a
+    stall held up or that held others up, its usual time and its slowest;
+    then those held-up and holding runs, newest first, each in stages with
+    its three slowest steps (rule DASH-17). Read in a worker thread."""
+    period, wanted, since, until, now = _window(period, day)
+    built = await watch.async_with_period_runs(since, until, _build_automations)
+    # The integrations named in the runs listed, by the names Home
+    # Assistant shows; a few, looked up once a run.
+    names = await async_names(hass, {d for run in built["runs"] for d in (*run["delayed_by"], *run["delaying"])})
+    for run in built["runs"]:
+        run["delayed_by"] = [names.get(d, d) for d in run["delayed_by"]]
+        run["delaying"] = [names.get(d, d) for d in run["delaying"]]
+    registry = er.async_get(hass)
+    for entry in built["automations"]:
+        found = registry.async_get(entry["entity_id"]) if entry["entity_id"].startswith("automation.") else None
+        entry["link"] = f"/config/automation/trace/{found.unique_id}" if found and found.unique_id else None
+    links = {entry["entity_id"]: entry["link"] for entry in built["automations"]}
+    for run in built["runs"]:
+        run["link"] = links.get(run.pop("entity_id"))
+    return {
+        "period": period,
+        **_steps(period, wanted, now),
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "monitoring": watch.monitoring,
+        "automation_timing": watch.automations.mode if watch.monitoring else "off",
+        **built,
+    }
+
+
+def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
+    """The period's automations and their held-up and holding runs. Run
+    in a worker thread."""
+    by_entity: dict[str, list[AutomationRun]] = {}
+    for run in runs:
+        by_entity.setdefault(run.entity_id, []).append(run)
+    automations: list[dict[str, Any]] = []
+    for entity_id, own in by_entity.items():
+        seconds = sorted(run.own_seconds for run in own)
+        slowest = max(own, key=lambda run: run.own_seconds)
+        automations.append({
+            "entity_id": entity_id,
+            "name": own[-1].name,
+            "kind": own[-1].kind,
+            "runs": len(own),
+            "delayed": sum(1 for run in own if run.delayed_by),
+            "delaying": sum(1 for run in own if run.delaying),
+            "usual_seconds": round(statistics.median(seconds), 4),
+            "slowest_seconds": round(slowest.own_seconds, 4),
+            "slowest_started": slowest.started.isoformat(),
+        })
+    automations.sort(key=lambda a: (-(int(a["delayed"]) + int(a["delaying"])), -float(a["slowest_seconds"]), str(a["name"])))
+    stalled = [run for run in runs if run.stalled]
+    listed = []
+    for run in sorted(stalled, key=lambda run: run.started, reverse=True)[:RUNS_LISTED_AT_MOST]:
+        found = run.as_dict()
+        listed.append({
+            "entity_id": run.entity_id,
+            "name": run.name,
+            "kind": run.kind,
+            "started": found["started_utc"],
+            "own_seconds": found["own_seconds"],
+            "normal_seconds": found["normal_seconds"],
+            "stages": found["stages"],
+            "slowest_steps": found["slowest_steps"][:3],
+            "delayed_by": list(run.delayed_by),
+            "delaying": list(run.delaying),
+        })
+    return {"automations": automations, "runs": listed, "runs_total": len(runs), "stalled_runs": len(stalled)}
+
+
+async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> dict[str, Any] | None:
+    """One stall in full: where Home Assistant was held, how it was seen,
+    and how long Python cleared memory inside it (rule DASH-18)."""
+    ended = datetime.fromtimestamp(ended_ms / 1000, tz=dt_util.UTC)
+    stall = await watch.async_find_stall(ended)
+    if stall is None:
+        return None
+    domain = stall.integration or "unknown"
+    names = await async_names(hass, {domain})
+    kind = stall_kind(stall.integration)
+    return {
+        "ended": stall.ended_utc,
+        "seconds": round(stall.seconds, 4),
+        "during_start_up": stall.during_start_up,
+        "cause": names[domain],
+        "kind": kind,
+        "link": (
+            f"/config/integrations/integration/{domain}"
+            if kind == "integration" and hass.config_entries.async_entries(domain)
+            else None
+        ),
+        "library": stall.library,
+        "where": list(stall.where),
+        "seen_by": stall.seen_by,
+        "snapshots": stall.snapshots,
+        "look_seconds": stall.look_seconds,
+        "cleared_seconds": stall.cleared_seconds,
     }
 
 
@@ -306,12 +424,40 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
         # one a build before that rule kept.
         if happening.kind == events.SLOW_SET_UP and happening.subject != DOMAIN:
             slow.setdefault(happening.at, []).append(happening)
+    # An integration that keeps failing the same way is told once, until
+    # it loads or unloads or Home Assistant starts or stops (rule EVT-04);
+    # a build before that rule kept each retry.
+    repeated: set[int] = set()
+    # Each failing integration: how it failed, when that moment began,
+    # and whether that moment was a repeat.
+    failing: dict[str, tuple[str, datetime, bool]] = {}
+    for happening in sorted(happenings, key=lambda h: h.at):
+        if happening.kind in (events.STARTED, events.STOPPING):
+            failing.clear()
+        elif happening.kind in (events.LOADED, events.UNLOADED):
+            failing.pop(happening.subject, None)
+        elif happening.kind == events.FAILED:
+            before = failing.get(happening.subject)
+            if before is not None and before[0] == happening.detail:
+                # Several entries failing in one moment are one line with
+                # a count; a later moment failing the same way is a repeat.
+                if (happening.at - before[1]).total_seconds() < SAME_MOMENT_SECONDS:
+                    repeat = before[2]
+                else:
+                    repeat = True
+                    before = (happening.detail, happening.at, True)
+            else:
+                repeat = False
+                before = (happening.detail, happening.at, False)
+            failing[happening.subject] = before
+            if repeat:
+                repeated.add(id(happening))
     told: list[dict[str, str]] = []
     # Each line told, by what it says, with when it happened and how many.
     groups: dict[tuple[str, str, str], tuple[datetime, dict[str, str], list[int]]] = {}
     # Newest first; those of one moment keep the order they happened in.
     for happening in sorted(happenings, key=lambda h: h.at, reverse=True):
-        if happening.kind == events.SLOW_SET_UP:
+        if happening.kind == events.SLOW_SET_UP or id(happening) in repeated:
             continue
         # One integration with several entries does the same thing for each
         # at once: told once, with how many (rule EVT-04).
@@ -377,6 +523,8 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             index(libraries, library_index, stall.library, stall.library) if stall.library else -1,
             [index(automations, automation_index, n, (n, e))
              for n, e in index_of_runs.during(domain, ended, stall.seconds)],
+            # How long Python cleared memory inside it, or 0 (rule CAUSE-08).
+            round(stall.cleared_seconds, 2) if stall.cleared_seconds else 0,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():

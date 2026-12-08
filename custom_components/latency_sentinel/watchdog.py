@@ -201,7 +201,7 @@ class Watchdog:
     def __init__(
         self,
         loop: asyncio.AbstractEventLoop,
-        on_stall: Callable[[float, list[list[Frame]]], None],
+        on_stall: Callable[[float, list[list[Frame]], float | None], None],
         on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None], None] | None = None,
     ) -> None:
         """Hold the loop and what to call on it when a stall has ended:
@@ -362,7 +362,10 @@ class Watchdog:
                     # this look. The middle of both is within one look.
                     shortest = last_seen - first_seen
                     longest = now - before_first
-                    if not self._report((shortest + longest) / 2, snapshots):
+                    # Python clearing out memory inside the stall is said
+                    # beside it (rule CAUSE-08).
+                    cleared = self.cleanups.during(before_first, now)
+                    if not self._report((shortest + longest) / 2, snapshots, cleared[0] if cleared else None):
                         return
                 held = callback
                 # A callback first seen after looks that skipped the read,
@@ -412,10 +415,10 @@ class Watchdog:
             return False
         return True
 
-    def _report(self, seconds: float, snapshots: list[list[Frame]]) -> bool:
+    def _report(self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None) -> bool:
         """Hand a stall to the loop; False once the loop has closed."""
         try:
-            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots)
+            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared)
         except RuntimeError:
             return False
         return True

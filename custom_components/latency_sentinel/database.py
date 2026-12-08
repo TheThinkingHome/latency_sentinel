@@ -26,7 +26,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -45,8 +46,15 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # automation runs; layout 3 keeps the stalls during a run as delaying it
 # or caused by it; layout 4 keeps script runs beside them; layout 5 keeps
 # each run's three longest steps; layout 6 keeps the watchdog's look
-# with each stall, and the budget's steps.
-LAYOUT_VERSION = 7
+# with each stall, and the budget's steps; layout 8 keeps how long Python
+# cleared out memory inside a stall.
+LAYOUT_VERSION = 8
+
+T = TypeVar("T")
+
+# The page sends a stall's end to the millisecond; one this close is the
+# stall it means (rule DASH-18).
+SAME_STALL_SECONDS = 0.002
 
 # How long each record is kept (rule STOR-06).
 STALLS_KEPT_DAYS = 14
@@ -65,7 +73,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     library TEXT,
     where_lines TEXT NOT NULL,
     snapshots INTEGER NOT NULL,
-    look_seconds REAL
+    look_seconds REAL,
+    cleared_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
 CREATE TABLE IF NOT EXISTS daily_totals (
@@ -154,6 +163,9 @@ class StoredStall:
     snapshots: int
     # None for a stall kept before layout 6.
     look_seconds: float | None = None
+    # How long Python cleared out memory inside the stall; None when it
+    # did not, or for a stall kept before layout 8 (rule CAUSE-08).
+    cleared_seconds: float | None = None
 
 
 @dataclass(slots=True)
@@ -206,11 +218,13 @@ class PeriodRecord:
 
 
 def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
-    """An older layout's stalls given the look column, empty, since the
-    look was not kept with them (rule STOR-10)."""
+    """An older layout's stalls given the look and clearing columns,
+    empty, since neither was kept with them (rule STOR-10)."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(stalls)")}
     if "look_seconds" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN look_seconds REAL")
+    if "cleared_seconds" not in columns:
+        connection.execute("ALTER TABLE stalls ADD COLUMN cleared_seconds REAL")
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
@@ -337,10 +351,10 @@ class StallDatabase:
         """Read one day's stalls back, oldest first (rule STOR-08)."""
         connection = self._open_connection()
         return [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " where_lines, snapshots, look_seconds FROM stalls WHERE local_date = ? ORDER BY id",
+                " where_lines, snapshots, look_seconds, cleared_seconds FROM stalls WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -367,11 +381,12 @@ class StallDatabase:
             for stall in batch.stalls:
                 connection.execute(
                     "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
-                    " library, where_lines, snapshots, look_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " library, where_lines, snapshots, look_seconds, cleared_seconds)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
-                        stall.look_seconds,
+                        stall.look_seconds, stall.cleared_seconds,
                     ),
                 )
                 connection.execute(
@@ -523,10 +538,10 @@ class StallDatabase:
             return since <= datetime.fromisoformat(at) <= until
 
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " snapshots, look_seconds FROM stalls WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                " snapshots, look_seconds, cleared_seconds FROM stalls WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
             if inside(r[1])
@@ -556,6 +571,68 @@ class StallDatabase:
             (first, last, AUTOMATIONS_PAUSED),
         ).fetchone() is not None
         return PeriodRecord(stalls, runs, happenings, paused)
+
+    async def async_with_runs(
+        self, since: datetime, until: datetime, more: list[AutomationRun], use: Callable[[list[AutomationRun]], T]
+    ) -> T:
+        """Every run of an automation or script that started from `since`
+        to `until`, not one called by another, oldest first, with `more`
+        after them, handed to `use` in a worker thread; only what `use`
+        makes comes back (rule DASH-17)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(
+                lambda: use([*self._load_runs_sync(since, until), *more])
+            )
+
+    def _load_runs_sync(self, since: datetime, until: datetime) -> list[AutomationRun]:
+        connection = self._open_connection()
+        first = dt_util.as_local(since).date().isoformat()
+        last = dt_util.as_local(until).date().isoformat()
+        runs = [
+            _run_from_row(r)
+            for r in connection.execute(
+                "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
+                " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
+                " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
+                " inside_seconds, slowest_steps FROM automation_runs"
+                " WHERE local_date BETWEEN ? AND ? AND called_by IS NULL ORDER BY id",
+                (first, last),
+            )
+        ]
+        return [run for run in runs if since <= run.started <= until]
+
+    async def async_load_steps(self, since: datetime, until: datetime) -> list[BudgetStep]:
+        """The budget's steps from `since` to `until`, oldest first (rule DASH-18)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_steps_sync, since, until)
+
+    def _load_steps_sync(self, since: datetime, until: datetime) -> list[BudgetStep]:
+        connection = self._open_connection()
+        first = dt_util.as_local(since).date().isoformat()
+        last = dt_util.as_local(until).date().isoformat()
+        steps = [
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6])
+            for r in connection.execute(
+                "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
+                " budget_used_percent FROM budget_steps WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                (first, last),
+            )
+        ]
+        return [step for step in steps if since <= step.at <= until]
+
+    async def async_find_stall(self, ended: datetime) -> StoredStall | None:
+        """The stall that ended at a moment, with where Home Assistant was
+        held, read in a worker thread (rule DASH-18)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._find_stall_sync, ended)
+
+    def _find_stall_sync(self, ended: datetime) -> StoredStall | None:
+        def apart(stall: StoredStall) -> float:
+            return abs((datetime.fromisoformat(stall.ended_utc) - ended).total_seconds())
+
+        stalls = self._load_stalls_sync(dt_util.as_local(ended).date().isoformat())
+        closest = min(stalls, key=apart, default=None)
+        return closest if closest is not None and apart(closest) < SAME_STALL_SECONDS else None
 
     async def async_load_versions(self) -> dict[str, str] | None:
         """The versions seen at the last start, or None at the first
