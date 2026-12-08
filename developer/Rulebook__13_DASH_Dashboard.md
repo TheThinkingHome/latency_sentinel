@@ -15,15 +15,16 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-02 Data Only When Asked
 
 **The page reads its figures when it opens and when Refresh is pressed, never on a timer.** A page left open costs nothing between presses, a closed page costs nothing at all, and nothing moves while a person reads.
-- **Anything read from the database is read in a worker thread,** never on the event loop, and while no write is under way, so no stall is missed or counted twice. Today's list is read from the database because the list held in memory stops at 200 a day (rule [LOOP-07](Rulebook__02_LOOP_Main_Loop.md#loop-07-the-record-is-capped)).
+- **Anything read from the database is read in a worker thread,** never on the event loop, and while no write is under way, so no stall is missed or counted twice. The list is read from the database because the list held in memory stops at 200 a day (rule [LOOP-07](Rulebook__02_LOOP_Main_Loop.md#loop-07-the-record-is-capped)). The rows are built in a worker thread too; the event loop only gathers names and hands the reply on.
+- **An integration's name is looked up once a run and kept,** a domain that is no integration this run included, so a Refresh reads no file.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
 
 ### DASH-03 The Figures Come From One Place
 
 **Every figure the page shows is worked out in `figures.py`. The page's commands only pass them on.** Device Sentinel will ask for the same answers when it carries a Latency tab, so the two always agree.
-- **Today** shows the stalls since midnight, the time Home Assistant was held up, the longest stall, and Latency Sentinel's own cost against its budget; then today's stalls, newest first, with the time each ended, its length and what was running.
-- **The list stops at the newest 500;** the figures count every stall, and the list's title says how many it shows.
+- **For the period chosen** (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)) the page shows the stalls, the time Home Assistant was held up, the longest stall, and Latency Sentinel's own cost against its budget as it stands now; then the period's stalls, newest first, with the time each ended (and its day, over more than today), its length and what was running.
+- **At most 20,000 stalls are sent for one period;** the figures count every stall, and the list's title says how many it shows past that.
 - **Stalls while Home Assistant starts are counted apart,** as on the sensors (rule [LOOP-04](Rulebook__02_LOOP_Main_Loop.md#loop-04-start-up-stalls-are-kept-apart)), and left out of the time held up and the longest.
 - **The own cost is not shown until 15 minutes have been measured** (rule [BUD-02](Rulebook__12_BUD_Budget.md#bud-02-how-the-cost-is-measured)); the page says it is measuring.
 
@@ -38,16 +39,19 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-05 A Tab Left Open Across an Update
 
-**The page's file is served at an address carrying a hash of its contents, so an update is never served from a stale copy. A tab running the old file says "Latency Sentinel was updated" and offers a reload.** The server sends the hash it serves with every status, and a newer copy loaded into the same tab tells the running page.
+**The page's file is served at an address carrying a hash of its contents, so an update is never served from a stale copy. A tab running the old file shows, at the top of the page, "Latency Sentinel was updated. Reload this page to use the new version." with a Reload button.**
+- **Without pressing Refresh:** the server names the file it serves with every status, and once to a tab that subscribes. Home Assistant's frontend subscribes again when it reconnects after a restart, so the banner appears on its own after the restart that follows an update. The subscription holds no listener and ends with the page. A newer copy loaded into the same tab tells the running page too.
+- **Motion:** the banner glows three times when it appears, then holds steady; a viewer whose device asks for less motion sees it still.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_stale_tab.js`](../tools/panel_checks/check_stale_tab.js).
 
 ### DASH-06 Choosing Which Stalls to See
 
-**Above today's list, three chips narrow it: "Longer than" (any length, 0.3, 0.5 or 1 second; the shortest stall Latency Sentinel can catch lasts about 0.2 seconds), "Kind" and "What was running". Each choice shows how many stalls it would list, counted with the other two chips as they are set. Clicking "Ended" or "Length" sorts the list by that column, and clicking again turns the order round.**
+**Above the list, three chips narrow it: "Longer than" (any length, 0.3, 0.5 or 1 second; the shortest stall Latency Sentinel can catch lasts about 0.2 seconds), "Kind" and "What was running". Each choice shows how many stalls it would list, counted with the other two chips as they are set. Clicking "Ended" or "Length" sorts the list by that column, and clicking again turns the order round.**
 - **The kinds:** Integration, Python clearing out memory, Home Assistant, Code outside the event loop, Not known, While starting, and During an automation.
-- **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so on a day the budget paused it the page says some may be missing.
-- **What was running** lists today's causes, largest first.
+- **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so in a period the budget paused it the page says some may be missing.
+- **What was running** lists the period's causes, largest first.
+- **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
 - **While any chip is set,** the list says how many of the day's stalls it shows, with "Clear" beside it.
 - **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, it is left out.
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
@@ -67,3 +71,12 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The words stay English;** a 24-hour time keeps its leading zero: 05:05:00.
 
 *Proof:* [`check_clock.js`](../tools/panel_checks/check_clock.js).
+
+### DASH-09 Periods and the List Shown So Many at a Time
+
+**A chip beside Refresh chooses the period: "Today", "Last 24 hours", "Yesterday", "Last 7 days" or "Last 14 days". Today, Yesterday and the last 7 and 14 days are whole days from midnight in Home Assistant's time zone; the last 24 hours run to the moment. The chip is there on a day with nothing to list, and the period is remembered in the browser.**
+- **Each stall in the period is sent,** as a short row of numbers pointing into lists of names sent once, so the chips' counts are true to the whole period and 14 days of a busy house stays small: on James's house, 6 days and 1,846 stalls are 62 KB, and 14 days of 4,211 stalls are 133 KB.
+- **The list shows so many at a time:** 100, 200, 500 or 1,000, or all at once, 200 at first and remembered. Below the list, "Showing 200 of 1,846 stalls" with "Show 200 more", or "Show the last 46" on the last page, and "Show all". A chip, a sort or a period starts again from the first page. What happened in Home Assistant shows among the stalls shown.
+- **The cost, measured on James's house** (build machine, monitoring stopped so only the Refresh counts): the event loop's share of one Refresh is 0.5 ms for today and 2.4 ms for 14 days of 4,211 stalls; the rest, reading and building the rows, takes up to 47 ms in a worker thread. Drawing every row is the browser's work alone: 4,247 rows take about 0.7 s on a desktop and 2.4 s on a phone-speed processor.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js), [`check_paging.js`](../tools/panel_checks/check_paging.js).

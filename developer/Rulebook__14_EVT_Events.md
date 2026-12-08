@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Events (EVT)
 
-*Version: rulebook, 7 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 8 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps of what happened in Home Assistant, so a stall can be lined up with a restart, a reload or an update (James, 8 December 2026: "I feel all of these should be inside the database because they will be needed later to corolate stalls").
 
@@ -16,7 +16,7 @@ This section covers what Latency Sentinel keeps of what happened in Home Assista
 - Home Assistant started, and stopping; a restart or stop asked for.
 - An integration loaded, unloaded, failing to load (with whether it is retrying) or failing to unload.
 - A reload of any kind: automations, scripts, scenes, a YAML integration, the core configuration, or all of it.
-- An update to Home Assistant or to a custom integration, an install and a removal, found at each start by comparing the versions with those seen at the last start. The first start keeps none.
+- An update to Home Assistant or to a custom integration, a step back to an older version ("rolled back"), an install and a removal, found at each start by comparing the versions with those seen at the last start. The first start keeps none.
 - Monitoring switched on or off.
 - A backup starting and finishing.
 
@@ -27,12 +27,14 @@ Each is kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-lo
 ### EVT-03 Start-Up
 
 **While Home Assistant starts or stops, every integration loads or unloads at once, so only failures are kept then. When it has started, each integration that took a second or more to set up is kept, slowest first, with its time.** Latency Sentinel's own loading is never kept.
+- **On the dashboard a start is one line:** "Home Assistant started. Slowest to set up:" and the three slowest with their times, then how many more.
 
 *Proof:* [`test_events.py`](../tests/test_events.py).
 
 ### EVT-04 One Change, One Event
 
 **An integration is kept when its state changes, not each time Home Assistant announces it.** A change of title or options leaves the state alone and keeps nothing.
+- **A retrying integration is kept once.** Each retry passes through setting up on its way back to retrying, which is no change; it is kept again when it loads or fails another way.
 
 *Proof:* [`test_events.py`](../tests/test_events.py).
 
