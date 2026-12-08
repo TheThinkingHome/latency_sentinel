@@ -140,9 +140,17 @@ async def test_it_shows_seconds_per_hour_and_per_minute(hass: HomeAssistant, loa
 async def test_the_figure_is_the_watch_and_the_thread_together(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     await asyncio.sleep(0.7)
-    assert watch.own_processor_seconds() == pytest.approx(
-        watch.cost_total_seconds + watch.watchdog.thread_cpu_seconds
-    )
+    # A database write and an automation read, as a house has within the
+    # first second, so the figure is seen to count them too (rule LOOP-08).
+    watch.database.write_processor_seconds += 0.004
+    watch.automations.processor_seconds += 0.002
+    # The watchdog's thread adds to its own total while this reads, so the
+    # figure lies between the thread's total just before and just after.
+    before = watch.watchdog.thread_cpu_seconds
+    figure = watch.own_processor_seconds()
+    after = watch.watchdog.thread_cpu_seconds
+    rest = watch.cost_total_seconds + watch.automations.processor_seconds + watch.database.write_processor_seconds
+    assert rest + before - 1e-9 <= figure <= rest + after + 1e-9, (figure, rest, before, after)
     assert watch.watchdog.thread_cpu_seconds > 0
 
 
