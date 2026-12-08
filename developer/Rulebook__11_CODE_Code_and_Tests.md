@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Code and Tests (CODE)
 
-*Version: rulebook, 30 November 2026, on Latency Sentinel 0.0.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 8 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel's code is written and checked: comments and the rule IDs they cite, the header on each file, the linters, the workflows, and how tests are written and timed. How a release is proven and shipped is under [REL](Rulebook__10_REL_Releases.md).
 
@@ -95,3 +95,10 @@ This section covers how Latency Sentinel's code is written and checked: comments
 **Latency Sentinel installs nothing.** Its manifest lists no requirements; what it needs is in Python and Home Assistant. An integration that is absent costs nothing.
 
 *Proof:* [`test_file_headers.py`](../tests/test_file_headers.py) reads the manifest.
+
+### CODE-15 The Dashboard Is Checked in a Browser
+
+**The dashboard's own code is checked by running it.** The Python suite cannot run JavaScript, so `tools/panel_checks/` loads the page into a simulated browser, answers its calls with replies captured from a made-up test house, and checks what it draws, one file per subject. The gate runs every check and counts a check that stops early as a failure. The replies are captured again whenever a reply changes, and carry no real name (rule [CODE-13](#code-13-private-details-stay-out)).
+- **What a simulated browser cannot see,** a page's layout on a narrow screen, is checked in a real browser before each build.
+
+*Proof:* [`tools/panel_checks/README.md`](../tools/panel_checks/README.md).

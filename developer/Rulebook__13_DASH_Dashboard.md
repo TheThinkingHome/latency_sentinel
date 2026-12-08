@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 7 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 8 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -27,20 +27,20 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Stalls while Home Assistant starts are counted apart,** as on the sensors (rule [LOOP-04](Rulebook__02_LOOP_Main_Loop.md#loop-04-start-up-stalls-are-kept-apart)), and left out of the time held up and the longest.
 - **The own cost is not shown until 15 minutes have been measured** (rule [BUD-02](Rulebook__12_BUD_Budget.md#bud-02-how-the-cost-is-measured)); the page says it is measuring.
 
-*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_today.js`](../tools/panel_checks/check_today.js).
 
 ### DASH-04 Names as Home Assistant Shows Them, Set as Text
 
 **A cause is named as Home Assistant names the integration. Causes that are not an integration have names of their own: "Home Assistant", "Python, clearing out memory", "Code outside the event loop" and "Not known". A domain Home Assistant cannot name is shown as it is.**
 - **Every name is set on the page as text, never as markup,** since names come from a person's own registry.
 
-*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_no_stray_words.js`](../tools/panel_checks/check_no_stray_words.js).
 
 ### DASH-05 A Tab Left Open Across an Update
 
 **The page's file is served at an address carrying a hash of its contents, so an update is never served from a stale copy. A tab running the old file says "Latency Sentinel was updated" and offers a reload.** The server sends the hash it serves with every status, and a newer copy loaded into the same tab tells the running page.
 
-*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_stale_tab.js`](../tools/panel_checks/check_stale_tab.js).
 
 ### DASH-06 Choosing Which Stalls to See
 
@@ -53,10 +53,17 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
 - **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.
 
-*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_chips.js`](../tools/panel_checks/check_chips.js), [`check_sort.js`](../tools/panel_checks/check_sort.js), [`check_remembered.js`](../tools/panel_checks/check_remembered.js).
 
 ### DASH-07 Colours
 
 **A stall's length is red from 1 second, yellow from half a second, and in the plain text colour below that. Latency Sentinel's own cost is green under 70% of the budget, yellow from 70% to the budget, and red over it.** 70% is where the budget starts giving back detail (rule [BUD-06](Rulebook__12_BUD_Budget.md#bud-06-stepping-down-and-back)). The colours are the theme's own success, warning and error colours.
 
-*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_today.js`](../tools/panel_checks/check_today.js).
+
+### DASH-08 Times as the Viewer's Profile Has Them
+
+**Times on the page follow what Home Assistant stores for the person looking: 12 or 24 hours as their profile chose, or as their profile's language has it when the choice is the language's or the system's. They never follow the browser or the device showing the page. With nothing saved, Home Assistant's own language decides. The time zone is always Home Assistant's own.**
+- **The words stay English;** a 24-hour time keeps its leading zero: 05:05:00.
+
+*Proof:* [`check_clock.js`](../tools/panel_checks/check_clock.js).
