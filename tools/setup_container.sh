@@ -208,6 +208,9 @@ done
     failed=\$((failed + \$(echo "\$line" | awk '{print \$3+0}')))
   done
   echo "\$passed passed, \$failed failed"
+  # The page on a phone, in a real browser, where Chrome is installed.
+  printf 'words whole: '
+  python3 tools/panel_checks/check_words_whole.py 2>&1 | tail -1
   echo "=== gate done \$(date -u) ==="
 } >> "\$SUM"
 GATE
