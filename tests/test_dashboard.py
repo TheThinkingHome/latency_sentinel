@@ -53,8 +53,8 @@ def _expanded(reply: dict) -> dict:
     return reply
 
 
-async def _period(client, period: str = "today") -> dict:
-    await client.send_json_auto_id({"type": "latency_sentinel/period", "period": period})
+async def _period(client, period: str = "today", day: str | None = None) -> dict:
+    await client.send_json_auto_id({"type": "latency_sentinel/period", "period": period, **({"day": day} if day else {})})
     return _expanded(await client.receive_json())
 
 
@@ -414,7 +414,7 @@ async def test_not_loaded_is_said(hass: HomeAssistant, loaded_entry, hass_ws_cli
 def test_each_periods_window() -> None:
     """Whole local days from midnight, or the last 24 hours to the
     moment (rule DASH-09). 15:00 UTC is 10:00 in Guayaquil."""
-    from datetime import datetime, timezone
+    from datetime import date, datetime, timezone
     from zoneinfo import ZoneInfo
 
     from homeassistant.util import dt as dt_util
@@ -431,6 +431,9 @@ def test_each_periods_window() -> None:
         assert period_window("last_24_hours", now) == (utc(2026, 12, 7, 15), now)
         assert period_window("last_7_days", now) == (utc(2026, 12, 2, 5), now)
         assert period_window("last_14_days", now) == (utc(2026, 11, 25, 5), now)
+        # One day, midnight to midnight, or to now when it is today (rule DASH-14).
+        assert period_window("day", now, date(2026, 12, 3)) == (utc(2026, 12, 3, 5), utc(2026, 12, 4, 5))
+        assert period_window("day", now, date(2026, 12, 8)) == (utc(2026, 12, 8, 5), now)
     finally:
         dt_util.set_default_time_zone(zone)
 
@@ -533,3 +536,69 @@ async def test_names_are_sent_once(hass: HomeAssistant, loaded_entry, hass_ws_cl
     assert len(result["by_cause"]) == 1
     assert result["libraries"] == ["aiohue"]
     assert {tuple(row[3:5]) for row in result["rows"]} == {(0, 0)}
+
+
+# ---------------------------------------------------------- Back and Forward
+
+async def test_today_steps_back_not_forward(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Today shows its day, Back goes to yesterday, and there is no
+    Forward (rule DASH-14)."""
+    from homeassistant.util import dt as dt_util
+
+    today = dt_util.now().date()
+    result = (await _period(await hass_ws_client(hass)))["result"]
+    assert result["day"] == today.isoformat()
+    assert result["back"] == (today - timedelta(days=1)).isoformat()
+    assert result["forward"] is None
+    assert result["is_today"] is True
+
+
+async def test_a_day_holds_its_own_stalls(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A day stepped to shows that day's stalls only, from midnight to
+    midnight, with the days either side (rule DASH-14)."""
+    from homeassistant.util import dt as dt_util
+
+    watch = loaded_entry.runtime_data
+    since_midnight = (dt_util.now() - dt_util.start_of_local_day()).total_seconds() / 3600
+    await _stall_ago(watch.database, since_midnight + 24 * 2 + 12, "zha")  # three days ago, midday
+    await _stall_ago(watch.database, since_midnight + 24 + 12, "hue")  # two days ago, midday
+    await _stall_ago(watch.database, 0.01, "mqtt")  # today
+    today = dt_util.now().date()
+    three = today - timedelta(days=3)
+    result = (await _period(await hass_ws_client(hass), "day", three.isoformat()))["result"]
+    assert result["period"] == "day"
+    assert [row["cause"] for row in result["list"]] == ["Zigbee Home Automation"]
+    assert result["day"] == three.isoformat() and result["is_today"] is False
+    assert result["back"] == (three - timedelta(days=1)).isoformat()
+    assert result["forward"] == (three + timedelta(days=1)).isoformat()
+    assert result["since"] == dt_util.as_utc(dt_util.start_of_local_day(three)).isoformat()
+    assert result["until"] == dt_util.as_utc(dt_util.start_of_local_day(three + timedelta(days=1))).isoformat()
+
+
+async def test_today_asked_as_a_day_is_today(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from homeassistant.util import dt as dt_util
+
+    result = (await _period(await hass_ws_client(hass), "day", dt_util.now().date().isoformat()))["result"]
+    assert result["period"] == "today" and result["forward"] is None
+
+
+async def test_back_stops_at_the_days_kept(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Back goes no further than the 14 days kept; a day outside them,
+    in the future, or not a day is refused (rule DASH-14)."""
+    from homeassistant.util import dt as dt_util
+
+    client = await hass_ws_client(hass)
+    today = dt_util.now().date()
+    oldest = (await _period(client, "day", (today - timedelta(days=13)).isoformat()))["result"]
+    assert oldest["back"] is None and oldest["forward"] is not None
+    for day in ((today - timedelta(days=14)).isoformat(), (today + timedelta(days=1)).isoformat(), "Tuesday"):
+        reply = await _period(client, "day", day)
+        assert not reply["success"]
+        assert reply["error"]["code"] == "not_kept"
+
+
+async def test_several_days_have_no_steps(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    client = await hass_ws_client(hass)
+    for period in ("last_24_hours", "last_7_days", "last_14_days"):
+        result = (await _period(client, period))["result"]
+        assert (result["day"], result["back"], result["forward"]) == (None, None, None)
