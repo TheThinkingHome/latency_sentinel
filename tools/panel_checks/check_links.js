@@ -34,6 +34,15 @@ const nameLink = (row) => { const first = causeCell(row).firstElementChild; retu
   ({ root } = await open("full", { change: { today: (reply) => { reply.automation_links = [null]; } } }));
   const noTrace = stallRows(root).find((row) => text(causeCell(row)).includes("during Porch lights"));
   check("An automation the registry does not know: its name", noTrace && noTrace.querySelector(".tag a") === null && text(noTrace).includes("during Porch lights"));
+  ({ root } = await open("full", { traced: ["other_1"] }));
+  const lost = stallRows(root).find((row) => text(causeCell(row)).includes("during Porch lights"));
+  const lostName = lost && [...lost.querySelectorAll(".tag span.untraced")].find((s) => text(s) === "Porch lights");
+  check("An automation with no trace kept: its name, not a link, and why when pointed at", lost && lost.querySelector(".tag a") === null
+    && lostName && /no trace/.test(lostName.getAttribute("title")));
+  ({ root } = await open("full", { traced: ["porch_1"] }));
+  const kept = stallRows(root).find((row) => text(causeCell(row)).includes("during Porch lights"));
+  check("An automation with a trace kept opens its traces", kept && kept.querySelector(".tag a.cause")
+    && kept.querySelector(".tag a.cause").getAttribute("href") === "/config/automation/trace/porch_1");
   ({ root } = await open("full", { change: { today: (reply) => { delete reply.automation_links; reply.causes.forEach((c) => delete c.link); } } }));
   check("An older server's reply: names, no error", stallRows(root).length > 0 && root.querySelectorAll("tbody td:nth-child(3) a").length === 0);
 

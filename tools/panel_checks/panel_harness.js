@@ -60,7 +60,7 @@ function newWindow() {
 // ended. `route` is the address Home Assistant gives the panel; `services`
 // collects each service the page calls.
 async function open(house = "full", {
-  window, errors, change, stored, served, pushed, marker = 100, locale, language = "en", fail, route, refuse,
+  window, errors, change, stored, served, pushed, marker = 100, locale, language = "en", fail, route, refuse, traced,
 } = {}) {
   if (!window) ({ window, errors } = newWindow());
   const panel = window.document.createElement("latency-sentinel-panel");
@@ -91,7 +91,13 @@ async function open(house = "full", {
       sendMessagePromise: async (message) => {
         asked.push(message.type);
         if (fail) throw fail;
-        if (message.type === "frontend/get_user_data") {
+        // Home Assistant's kept traces: the ids given, or, with none given,
+        // a command this Home Assistant does not answer.
+        if (message.type === "trace/list") {
+          if (!traced) throw new Error("unknown command");
+          return traced.map((id, i) => ({ item_id: id, run_id: `run_${i}`, domain: "automation" }));
+        }
+                if (message.type === "frontend/get_user_data") {
           if (stored === "refuse") throw new Error("refused");
           return { value: stored === undefined ? null : stored };
         }

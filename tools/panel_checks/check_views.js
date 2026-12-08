@@ -57,7 +57,12 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   await settle();
   const parts = root.querySelector(".autos tr.runparts");
   check("Pressed: its stages", parts && ["Trigger to start", "Conditions", "Actions", "Waiting on purpose"].every((w) => text(parts).includes(w)));
-  check("And its slowest steps, the step inside a script under it", parts && text(parts).includes("script.take_video") && text(parts).includes("camera.record") && text(parts).includes("at most"));
+  const stepLines = parts ? [...parts.querySelectorAll(".step")] : [];
+  const script = stepLines.find((l) => text(l).includes("script.take_video"));
+  const inside = stepLines.find((l) => text(l).includes("camera.record"));
+  check("And its slowest steps, the step inside a script on its own line under it", script && inside && !script.contains(inside)
+    && stepLines.indexOf(inside) === stepLines.indexOf(script) + 1 && parseInt(inside.style.marginLeft, 10) > parseInt(script.style.marginLeft || "0", 10)
+    && text(parts).includes("at most"));
   root.querySelector(".autos tr.run button.opener").click();
   await settle();
   check("Pressed again: closed", !root.querySelector(".autos tr.runparts"));
@@ -67,6 +72,12 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   [...root.querySelectorAll(".tab")][3].click();
   await settle();
   check("Opened again on the same period: not read again", opened.asked.filter((a) => a.startsWith("automations:")).length === before);
+  opened = await open("full", { route: at("/automations"), traced: [] });
+  ({ root } = opened);
+  await settle();
+  check("Home Assistant's kept traces read again when the view opens", opened.asked.filter((a) => a === "trace/list").length >= 2, opened.asked);
+  check("No trace kept: the automation and its runs are names, not links", root.querySelectorAll(".autos a.cause").length === 0
+    && root.querySelectorAll(".autos span.untraced").length === 2);
   ({ root } = await open("off", { route: at("/automations"), change: { automations: (r) => { r.automations = []; r.runs = []; r.automation_timing = "off"; } } }));
   await settle();
   check("Monitoring off: said", text(root.querySelector(".autos p")) === "Automation timing is off while monitoring is off.", text(root.querySelector(".autos")));
