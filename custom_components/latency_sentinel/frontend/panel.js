@@ -32,10 +32,13 @@ const PANEL_FILE = (() => {
   }
 })();
 
-// Times as the person looking chose them in their Home Assistant profile:
-// 12 or 24 hours as chosen, or as the language has it, in Home
-// Assistant's own time zone. The words stay English, as the rest of the
-// page is.
+// Times as the person looking chose them in their Home Assistant profile,
+// read from what Home Assistant stores for that person, never from the
+// browser (rule DASH-08): 12 or 24 hours as chosen, or as the profile's
+// language has it when the choice is the language's or the system's; with
+// nothing saved, Home Assistant's own language. Always Home Assistant's
+// own time zone. The words stay English, as the rest of the page is; a
+// 24-hour time keeps its leading zero.
 const CLOCK = { locale: {}, houseLanguage: undefined, serverZone: undefined };
 function clockLanguage() {
   return CLOCK.locale.language || CLOCK.houseLanguage || "en";
@@ -51,7 +54,8 @@ function clockHour12() {
   }
 }
 function fmtTime(date) {
-  const options = { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: clockHour12() };
+  const hour12 = clockHour12();
+  const options = { hour: hour12 ? "numeric" : "2-digit", minute: "2-digit", second: "2-digit", hour12 };
   if (CLOCK.serverZone) options.timeZone = CLOCK.serverZone;
   try {
     return new Intl.DateTimeFormat("en-US", options).format(date);
@@ -211,7 +215,6 @@ class LatencySentinelPanel extends HTMLElement {
     this._hass = hass;
     CLOCK.houseLanguage = hass && hass.config ? hass.config.language : undefined;
     CLOCK.serverZone = hass && hass.config ? hass.config.time_zone : undefined;
-    CLOCK.locale = (hass && hass.locale) || {};
     if (this._menu) this._menu.hass = hass;
     if (!this._started) {
       this._started = true;
@@ -263,10 +266,15 @@ class LatencySentinelPanel extends HTMLElement {
 
   async _refresh() {
     try {
-      const [status, today] = await Promise.all([
+      const [status, today, stored] = await Promise.all([
         this._call({ type: "latency_sentinel/status" }),
         this._call({ type: "latency_sentinel/today" }),
+        // The viewer's time choices as Home Assistant stores them; none
+        // saved, or none readable, leaves Home Assistant's own.
+        this._call({ type: "frontend/get_user_data", key: "language" }).catch(() => null),
       ]);
+      const chosen = stored && stored.value;
+      CLOCK.locale = chosen && typeof chosen === "object" ? chosen : {};
       this._served = status.panel;
       this._version.textContent = `Version ${status.version}`;
       if (PANEL_FILE && status.panel && status.panel !== PANEL_FILE) this._showStale();
