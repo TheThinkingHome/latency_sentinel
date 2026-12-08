@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.5 (2026-12-07)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.5 (2026-12-08)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -476,6 +476,7 @@ class LatencySentinelPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._started = false;
+    this._traced = null;
     this._loadedFrom = PANEL_FILE;
     this._unsubscribe = null;
     this._onUpdated = () => this._showStale();
@@ -877,7 +878,8 @@ class LatencySentinelPanel extends HTMLElement {
     this._autos = null;
     this._paintAutos();
     try {
-      const reply = await this._call({ type: "latency_sentinel/automations", ...this._periodAsked() });
+      const [reply] = await Promise.all([
+        this._call({ type: "latency_sentinel/automations", ...this._periodAsked() }), this._readTraced()]);
       if (this._autosFor !== key) return;
       this._autos = reply;
     } catch (err) {
@@ -913,7 +915,7 @@ class LatencySentinelPanel extends HTMLElement {
         ? "Automation timing is paused by the budget, so runs since are not timed."
         : "Only runs a stall touched are kept while the budget asks for less, so the counts are low."));
     }
-    const name = (a) => (a.link ? this._link(a.name, a.link) : a.name);
+    const name = (a) => this._traceLink(a.name, a.link);
     // Two automations of one name are told apart by their entity.
     const seen = new Set();
     const twice = new Set();
@@ -952,7 +954,7 @@ class LatencySentinelPanel extends HTMLElement {
           else this._autosOpen.add(key);
           this._paintAutos();
         } }, `${open ? "\u25BE" : "\u25B8"} ${fmtWhen(new Date(run.started), withDay)}`)),
-        el("td", {}, run.link ? this._link(run.name, run.link) : run.name),
+        el("td", {}, this._traceLink(run.name, run.link)),
         // Twice its usual time and half a second more is yellow.
         el("td", { class: `num ${run.normal_seconds !== null && run.own_seconds >= run.normal_seconds * 2
           && run.own_seconds - run.normal_seconds >= 0.5 ? "mid" : ""}` }, fmtRun(run.own_seconds)),
@@ -981,10 +983,14 @@ class LatencySentinelPanel extends HTMLElement {
   _runParts(run) {
     const stage = (label, seconds) => (seconds === null || seconds === undefined ? null
       : el("div", { class: "stage" }, el("span", { class: "label" }, label), el("span", {}, fmtRun(seconds))));
-    const steps = (list, depth) => list.map((step) => el("div", { class: "step", style: `margin-left:${depth * 18}px` },
-      el("span", { class: "steptime" }, `${step.at_most ? "at most " : ""}${fmtRun(step.seconds)}`),
-      el("span", {}, step.kind === "step" ? "A step" : step.kind), el("span", { class: "tag" }, step.path),
-      ...(step.inside ? steps([step.inside], depth + 1) : [])));
+    // Each step on its own line; the step inside a script it waited for
+    // on the line below, set in under it.
+    const steps = (list, depth) => list.flatMap((step) => [
+      el("div", { class: "step", style: `margin-left:${depth * 24}px` },
+        el("span", { class: "steptime" }, `${step.at_most ? "at most " : ""}${fmtRun(step.seconds)}`),
+        el("span", {}, step.kind === "step" ? "A step" : step.kind), el("span", { class: "tag" }, step.path)),
+      ...(step.inside ? steps([step.inside], depth + 1) : []),
+    ]);
     return el("div", { class: "parts" },
       el("div", { class: "stages" },
         stage("Trigger to start", run.stages.trigger_to_start), stage("Conditions", run.stages.conditions),
@@ -1206,6 +1212,30 @@ class LatencySentinelPanel extends HTMLElement {
     return this._hass.connection.sendMessagePromise(message);
   }
 
+  // Which automations Home Assistant still keeps a trace of (rule
+  // DASH-15). Home Assistant keeps a set number for each, and a restart
+  // can lose them, so a run in the period may have none left. Not
+  // readable leaves every name a link, as before.
+  async _readTraced() {
+    try {
+      const kept = await this._call({ type: "trace/list", domain: "automation" });
+      this._traced = new Set((kept || []).map((trace) => String(trace.item_id)));
+    } catch (err) {
+      this._traced = null;
+    }
+  }
+
+  // An automation's name: a link to its traces when Home Assistant has one
+  // to show, otherwise its name, with the reason when pointed at.
+  _traceLink(words, path) {
+    if (!path) return words;
+    const id = path.split("/").pop();
+    if (this._traced && !this._traced.has(id)) {
+      return el("span", { class: "untraced", title: "Home Assistant has no trace of this automation to show." }, words);
+    }
+    return this._link(words, path);
+  }
+
   async _refresh() {
     this._refreshButton.disabled = true;
     try {
@@ -1217,6 +1247,7 @@ class LatencySentinelPanel extends HTMLElement {
         // The viewer's time choices as Home Assistant stores them; none
         // saved, or none readable, leaves Home Assistant's own.
         this._call({ type: "frontend/get_user_data", key: "language" }).catch(() => null),
+        this._readTraced(),
       ]);
       const chosen = stored && stored.value;
       CLOCK.locale = chosen && typeof chosen === "object" ? chosen : {};
@@ -1530,7 +1561,7 @@ class LatencySentinelPanel extends HTMLElement {
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
             ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
-              row.stall.traces[i] ? this._link(name, row.stall.traces[i]) : name])) : null)));
+              this._traceLink(name, row.stall.traces[i])])) : null)));
     const table = shown.length || !filtering
       ? el("table", {},
         el("thead", {}, el("tr", {}, this._sortHeading("ended", "Ended", false),
