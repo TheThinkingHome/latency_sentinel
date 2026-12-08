@@ -105,6 +105,20 @@ async def test_while_starting_only_failures_are_kept(hass: HomeAssistant, loaded
     loads.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
 
+async def test_while_stopping_nothing_but_the_stop_is_kept(hass: HomeAssistant, loaded_entry) -> None:
+    """A retrying integration is cancelled as Home Assistant stops; that
+    is the stop, not a fault (rule EVT-03)."""
+    other = MockConfigEntry(domain="androidtv", title="TV")
+    other.add_to_hass(hass)
+    other.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    loaded_entry.runtime_data.happenings.unwritten.clear()
+    hass.set_state(CoreState.stopping)
+    other.mock_state(hass, ConfigEntryState.SETUP_ERROR)
+    other.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    hass.set_state(CoreState.running)
+    assert _kinds(loaded_entry.runtime_data) == []
+
+
 async def test_its_own_entry_is_left_out(hass: HomeAssistant, loaded_entry) -> None:
     await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()

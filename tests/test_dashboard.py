@@ -138,25 +138,70 @@ def test_the_page_asks_on_no_timer() -> None:
 async def test_status_names_the_version_and_the_file_served(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
     reply = await _ask(await hass_ws_client(hass), "status")
     assert reply["success"]
-    assert reply["result"]["version"] == MANIFEST_VERSION
-    assert reply["result"]["panel"] == DIGEST
-    assert reply["result"]["monitoring"] is True
+    result = reply["result"]
+    assert result["version"] == MANIFEST_VERSION
+    assert result["panel"] == DIGEST
+    assert result["monitoring"] is True
+    assert result["marker"] == loaded_entry.runtime_data.change_marker
+    assert result["automation_timing"] == "full"
+    assert result["monitoring_entity"] == "switch.latency_sentinel_monitoring"
+    # The footer's release and its notes (rule DASH-12).
+    assert result["release"] == {
+        "words": f"Latency Sentinel {MANIFEST_VERSION}",
+        "url": f"https://github.com/TheThinkingHome/latency_sentinel/releases/tag/{MANIFEST_VERSION}",
+    }
 
 
-async def test_a_tab_that_subscribes_hears_the_file_served(
-    hass: HomeAssistant, loaded_entry, hass_ws_client
-) -> None:
-    """Sent once on subscribing; Home Assistant's frontend subscribes
-    again when it reconnects after a restart (rule DASH-05)."""
+def test_a_version_that_is_no_release_tag_gets_no_link() -> None:
+    from custom_components.latency_sentinel.dashboard_api import release
+
+    assert release("0.0.5-dev")["url"] is None
+    assert release("0.0.5-dev")["words"] == "Latency Sentinel 0.0.5-dev"
+
+
+async def test_a_renamed_switch_is_still_found(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    er.async_get(hass).async_update_entity("switch.latency_sentinel_monitoring", new_entity_id="switch.watch_it")
+    await hass.async_block_till_done()
+    reply = await _ask(await hass_ws_client(hass), "status")
+    assert reply["result"]["monitoring_entity"] == "switch.watch_it"
+
+
+async def test_automation_timing_off_with_monitoring(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True
+    )
+    reply = await _ask(await hass_ws_client(hass), "status")
+    assert reply["result"]["automation_timing"] == "off"
+
+
+async def test_a_tab_that_subscribes_hears_each_change(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """The marker and the file served now, and the marker again as it
+    moves, at most once a second; Home Assistant's frontend subscribes
+    again when it reconnects after a restart (rules DASH-05, DASH-10)."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.latency_sentinel import events
+
+    watch = loaded_entry.runtime_data
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id({"type": "latency_sentinel/subscribe_panel"})
+    await client.send_json_auto_id({"type": "latency_sentinel/subscribe_changes"})
     reply = await client.receive_json()
     assert reply["success"]
-    event = await client.receive_json()
-    assert event["type"] == "event"
-    assert event["event"] == {"panel": DIGEST}
+    first = await client.receive_json()
+    assert first["event"] == {"marker": watch.change_marker, "panel": DIGEST}
+    watch.record_stall(0.3, HUE)
+    watch.record_stall(0.4, HUE)
+    watch.happenings.note(events.RELOADED, "automation", "reload")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
+    await hass.async_block_till_done()
+    moved = await client.receive_json()
+    assert moved["event"]["marker"] == first["event"]["marker"] + 3
     await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": reply["id"]})
     assert (await client.receive_json())["success"]
+    assert watch._change_listeners == []
 
 
 async def test_an_empty_day(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
@@ -347,7 +392,7 @@ async def test_the_stalls_are_read_back_after_a_restart(hass: HomeAssistant, loa
     assert today["list"][0]["cause"] == "Philips Hue"
 
 
-@pytest.mark.parametrize("kind", ["status", "period", "subscribe_panel"])
+@pytest.mark.parametrize("kind", ["status", "period", "subscribe_changes"])
 async def test_only_admins_may_ask(
     hass: HomeAssistant, loaded_entry, hass_ws_client, hass_read_only_access_token, kind: str
 ) -> None:
@@ -458,6 +503,26 @@ async def test_an_unknown_period_is_refused(hass: HomeAssistant, loaded_entry, h
     assert reply["error"]["code"] == "invalid_format"
 
 
+async def test_each_causes_share(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Stalls, time held up, longest and typical for each cause, largest
+    share first; those while starting counted apart (rule DASH-13)."""
+    watch = loaded_entry.runtime_data
+    for seconds in (0.3, 0.4, 0.5):
+        watch.record_stall(seconds, HUE)
+    watch.record_stall(1.2, memory_cleared(1.2, 2))
+    hass.set_state(CoreState.starting)
+    watch.record_stall(0.9, HUE)
+    hass.set_state(CoreState.running)
+    result = (await _period(await hass_ws_client(hass)))["result"]
+    shares = [{**row, "cause": result["causes"][row["cause"]]["name"]} for row in result["by_cause"]]
+    assert shares == [
+        {"cause": "Philips Hue", "stalls": 3, "start_up_stalls": 1, "held_seconds": 1.2,
+         "longest_seconds": 0.5, "typical_seconds": 0.4},
+        {"cause": "Python, clearing out memory", "stalls": 1, "start_up_stalls": 0, "held_seconds": 1.2,
+         "longest_seconds": 1.2, "typical_seconds": 1.2},
+    ]
+
+
 async def test_names_are_sent_once(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
     """Each row points into the lists of names (rule DASH-09)."""
     watch = loaded_entry.runtime_data
@@ -465,5 +530,6 @@ async def test_names_are_sent_once(hass: HomeAssistant, loaded_entry, hass_ws_cl
         watch.record_stall(0.3, HUE)
     result = (await _period(await hass_ws_client(hass)))["result"]
     assert result["causes"] == [{"name": "Philips Hue", "kind": "integration"}]
+    assert len(result["by_cause"]) == 1
     assert result["libraries"] == ["aiohue"]
     assert {tuple(row[3:5]) for row in result["rows"]} == {(0, 0)}
