@@ -20,6 +20,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.latency_sentinel.budget import (
+    HAPPENED_STARTED,
     MEASURE_SECONDS,
     Budget,
     Rung,
@@ -291,7 +292,38 @@ async def test_todays_steps_come_back_after_a_restart(hass: HomeAssistant, loade
     await hass.async_block_till_done()
     restored = loaded_entry.runtime_data.budget
     assert restored.level == 0
-    assert [(step.happened, step.level) for step in restored.steps_today] == [("down", 1), ("down", 2)]
+    # The day's steps, then the step back to full detail at the start
+    # (three steps down and none back read as never finished).
+    assert [(step.happened, step.level) for step in restored.steps_today] == [
+        ("down", 1), ("down", 2), (HAPPENED_STARTED, 0)]
+    back = restored.steps_today[-1]
+    assert back.look_seconds == LOOK_SECONDS and back.automations == AUTOMATIONS_FULL
+    assert back.seconds_per_hour == 0.0 and back.used_percent == 0.0, "nothing was measured for it"
     data = await async_get_config_entry_diagnostics(hass, loaded_entry)
-    assert [step["level"] for step in data["budget"]["steps_today"]] == [1, 2]
+    assert [step["level"] for step in data["budget"]["steps_today"]] == [1, 2, 0]
+
+
+async def test_the_step_back_at_start_is_written_once(hass: HomeAssistant, loaded_entry, budget) -> None:
+    """Written to the database, and not again at the next start, since
+    the detection was already at full detail (rules BUD-06, BUD-07)."""
+    import sqlite3
+    from pathlib import Path
+
+    from custom_components.latency_sentinel.database import FILE, FOLDER
+
+    _minutes(budget, 30, OVER)
+    await loaded_entry.runtime_data.async_write()
+    for _ in range(2):
+        assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+        await hass.async_block_till_done()
+        await loaded_entry.runtime_data.async_write()
+    with sqlite3.connect(Path(hass.config.path(FOLDER)) / FILE) as connection:
+        rows = connection.execute("SELECT happened, level FROM budget_steps ORDER BY id").fetchall()
+    assert rows == [("down", 1), ("down", 2), (HAPPENED_STARTED, 0)]
+
+
+async def test_a_start_at_full_detail_records_no_step(hass: HomeAssistant, loaded_entry) -> None:
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert loaded_entry.runtime_data.budget.steps_today == []
 

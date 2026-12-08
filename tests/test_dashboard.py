@@ -728,3 +728,34 @@ async def test_a_period_carries_its_budget_steps_and_clearings(hass: HomeAssista
     result = (await _period(await hass_ws_client(hass)))["result"]
     assert sorted(row[6] for row in result["rows"]) == [0, 0.58]
     assert [s["happened"] for s in result["budget_steps"]] == ["over"]
+
+
+def test_a_restart_after_a_step_down_shows_the_step_back() -> None:
+    """Steps recorded before a restart was recorded as a step: the restart
+    is shown as the step back to full detail (rules BUD-06, DASH-18;
+    three steps down and none back read as never finished)."""
+    from datetime import datetime
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.budget import HAPPENED_STARTED, BudgetStep
+    from custom_components.latency_sentinel.events import STARTED, Happening
+    from custom_components.latency_sentinel.figures import _with_starts
+
+    def at(minute: int) -> datetime:
+        return datetime(2026, 12, 7, 12, minute, tzinfo=dt_util.UTC)
+
+    def step(minute: int, happened: str, level: int) -> BudgetStep:
+        return BudgetStep(at(minute), happened, level, 0.1, "paused", 5.6, 112.0)
+
+    downs = [step(15, "down", 1), step(30, "down", 2), step(45, "down", 3)]
+    started = [Happening(at(10), STARTED), Happening(at(50), STARTED), Happening(at(55), STARTED)]
+    shown = _with_starts(downs, started)
+    assert [(s.happened, s.level, s.at) for s in shown] == [
+        ("down", 1, at(15)), ("down", 2, at(30)), ("down", 3, at(45)), (HAPPENED_STARTED, 0, at(50))]
+    # A step back already recorded, or one up before the restart: nothing added.
+    assert _with_starts([*downs, step(48, HAPPENED_STARTED, 0)], started)[-1].at == at(48)
+    assert len(_with_starts([step(15, "down", 1), step(40, "up", 0)], started)) == 2
+    # A restart before any step, or none at all: the steps as they are.
+    assert _with_starts(downs[:1], [Happening(at(10), STARTED)]) == downs[:1]
+    assert _with_starts([], started) == []

@@ -187,3 +187,35 @@ async def test_no_figure_until_fifteen_minutes_are_measured(hass: HomeAssistant,
     assert watch.budget.measured_per_hour is not None
     assert hass.states.get(OWN).state == STATE_UNKNOWN
 
+
+
+async def test_set_up_is_timed_and_its_own_work_counted(hass: HomeAssistant, loaded_entry) -> None:
+    """Each part of setting up, and Latency Sentinel's own work on the
+    event loop in it, in the diagnostics (rule LOOP-08), so a long set-up
+    on a house can be told apart from waiting while Home Assistant starts."""
+    from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+    set_up = loaded_entry.runtime_data.set_up
+    assert list(set_up["parts_seconds"]) == [
+        "opening the database", "reading today back", "reading versions", "setting up its entities",
+        "adding the dashboard",
+    ]
+    assert all(seconds >= 0 for seconds in set_up["parts_seconds"].values())
+    assert sum(set_up["parts_seconds"].values()) <= set_up["seconds"] + 0.002
+    assert 0 < set_up["own_work_on_event_loop_milliseconds"] <= set_up["seconds"] * 1000 + 1
+    data = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert data["set_up"] == set_up
+
+
+async def test_time_waited_is_not_counted_as_own_work() -> None:
+    """A part that only waits shows its time, but no work on the loop."""
+    import asyncio
+
+    from custom_components.latency_sentinel import SetUpClock
+
+    clock = SetUpClock()
+    await clock.wait(asyncio.sleep(0.2))
+    clock.part("waiting")
+    done = clock.done()
+    assert done["parts_seconds"]["waiting"] >= 0.19
+    assert done["own_work_on_event_loop_milliseconds"] < 20, done
