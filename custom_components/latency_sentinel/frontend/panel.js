@@ -164,6 +164,26 @@ const PERIODS = [
   { key: "last_14_days", label: "Last 14 days", title: "Stalls in the Last 14 Days", count: "Stalls in the last 14 days", none: "No stalls in the last 14 days." },
 ];
 const periodOf = (key) => PERIODS.find((p) => p.key === key) || PERIODS[0];
+// What the period chip offers (rule DASH-14): one day, stepped through
+// with Back and Forward, or a span that runs to now.
+const SPANS = [
+  { key: "today", label: "One day" },
+  { key: "last_24_hours", label: "Last 24 hours" },
+  { key: "last_7_days", label: "Last 7 days" },
+  { key: "last_14_days", label: "Last 14 days" },
+];
+// A reply's period in words; an earlier day is named by its date.
+function periodFor(reply) {
+  if (reply.period !== "day") return periodOf(reply.period);
+  const at = new Date(reply.since);
+  const named = `${clockFormatter("en-US", { weekday: "long" }).format(at)}, ${fmtDay(at)}`;
+  return { key: "day", label: named, title: `Stalls on ${named}`, count: `Stalls on ${fmtDay(at)}`, none: `No stalls on ${named}.` };
+}
+// The hour and minute, for the line beside the day.
+function fmtClock(date) {
+  const hour12 = clockHour12();
+  return clockFormatter("en-US", { hour: hour12 ? "numeric" : "2-digit", minute: "2-digit", hour12 }).format(date);
+}
 // How many stalls the list shows at a time; 0 shows them all at once.
 const PAGE_SIZES = [100, 200, 500, 1000, 0];
 const sizeWords = (size) => (size ? `${size} at a time` : "All at once");
@@ -209,8 +229,8 @@ function longMoment(date) {
 // The views, each at its own address under the panel, so Back, a reload
 // and a bookmark return to the view on screen (rule DASH-12). Stalls
 // owns the bare address. A view joins the row when it is built.
-const TABS = ["Stalls", "What's Causing It"];
-const TAB_SLUG = { "Stalls": "", "What's Causing It": "whats-causing-it" };
+const TABS = ["Stalls", "Causes"];
+const TAB_SLUG = { "Stalls": "", "Causes": "causes" };
 const TAB_BY_SLUG = Object.fromEntries(Object.entries(TAB_SLUG).map(([name, slug]) => [slug, name]));
 // Where Settings goes: the integration's own page, where Configure is one
 // click away. Home Assistant gives a custom panel no supported way to
@@ -300,7 +320,7 @@ const STYLE = `
   .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .figure { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
   .figure .label { font-size: 14px; color: var(--secondary-text-color); }
-  .figure .value { font-size: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .figure .value { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .figure .sub { font-size: 13px; color: var(--secondary-text-color); }
   .meter { height: 6px; border-radius: 3px; background: var(--divider-color); overflow: hidden; margin-top: 4px; }
   .meter > div { height: 100%; background: var(--success-color, #43a047); }
@@ -311,10 +331,10 @@ const STYLE = `
   .value.over { color: var(--error-color, #db4437); }
   td.num.mid { color: var(--warning-color, #ffa600); font-weight: 500; }
   td.num.long { color: var(--error-color, #db4437); font-weight: 500; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 16px 8px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 10px 8px; }
   .chip-wrap { position: relative; }
   .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--divider-color);
-    border-radius: 16px; padding: 4px 12px; font-size: 14px; font-weight: 400; max-width: 280px;
+    border-radius: 14px; min-height: 28px; padding: 0 11px; font-size: 14px; font-weight: 400; max-width: 280px;
     background: transparent; color: var(--primary-text-color); }
   .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip.set { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.12); }
@@ -329,12 +349,10 @@ const STYLE = `
   .menu .count { color: var(--secondary-text-color); font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
   @media (min-width: 601px) { .menu button > span:first-child { white-space: nowrap; } }
   .shown { font-size: 13px; color: var(--secondary-text-color); }
-  .sort { border: 0; background: transparent; padding: 0; font-size: 14px; font-weight: 500; color: inherit; }
+  .sort { border: 0; background: transparent; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; }
   .sort.on { color: var(--primary-text-color); }
   tr.event td { color: var(--secondary-text-color); font-size: 13px; }
-  tr.event td.what { border-left: 3px solid var(--primary-color); padding-left: 13px; }
-  .actions .chip { min-height: 44px; border-radius: 22px; padding: 0 18px; font-size: 15px; font-weight: 500;
-    background: var(--card-background-color); }
+  tr.event td.what { border-left: 3px solid var(--primary-color); padding-left: 7px; }
   a.cause { color: var(--primary-color); text-decoration: none; cursor: pointer; }
   a.cause:hover { text-decoration: underline; }
   .share { display: flex; align-items: center; gap: 8px; min-width: 140px; }
@@ -346,10 +364,15 @@ const STYLE = `
     .share { min-width: 0; }
     .share .bar { display: none; }
   }
-  .summary { margin: 0 0 8px; padding: 0 16px; color: var(--secondary-text-color); }
-  .pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--divider-color); }
-  .chip-box { display: inline-flex; }
-  .note { font-size: 13px; color: var(--secondary-text-color); padding: 0 16px 8px; margin: 0; }
+  .summary { margin: 0 0 8px; padding: 0 10px; color: var(--secondary-text-color); }
+  .pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 10px; border-top: 1px solid var(--divider-color); }
+  .chip-box { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .chip-box .dayname { min-width: 190px; text-align: center; font-weight: 500; }
+  .chip-box .covers { font-size: 13px; color: var(--secondary-text-color); }
+  .chip[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+  .chip[aria-pressed="true"] { border-color: var(--primary-color); color: var(--primary-color); }
+  .chips.period { padding: 0; }
+  .note { font-size: 13px; color: var(--secondary-text-color); padding: 0 10px 8px; margin: 0; }
   .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .asof { font-size: 13px; color: var(--secondary-text-color); }
   button { font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
@@ -358,16 +381,16 @@ const STYLE = `
   .pill:disabled { opacity: 0.6; cursor: default; }
   .pill.new { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .pill:hover { background: var(--secondary-background-color, rgba(127,127,127,0.1)); }
-  h2 { font-size: 18px; font-weight: 500; margin: 0; padding: 14px 16px 6px; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th { text-align: left; font-weight: 500; color: var(--secondary-text-color); padding: 8px 16px;
-    border-bottom: 1px solid var(--divider-color); }
-  td { padding: 8px 16px; border-bottom: 1px solid var(--divider-color); font-variant-numeric: tabular-nums; }
+  h2 { font-size: 16px; font-weight: 500; margin: 0; padding: 4px 10px 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th { text-align: left; font-size: 13px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--secondary-text-color); padding: 8px 10px; border-bottom: 1px solid var(--divider-color); }
+  td { padding: 9px 10px; border-bottom: 1px solid var(--divider-color); font-variant-numeric: tabular-nums; }
   tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; white-space: nowrap; }
   td.time { white-space: nowrap; }
   .tag { font-size: 12px; color: var(--secondary-text-color); margin-left: 6px; }
-  .muted { color: var(--secondary-text-color); padding: 8px 16px 16px; margin: 0; }
+  .muted { color: var(--secondary-text-color); padding: 8px 10px 16px; margin: 0; }
   .list { overflow-x: auto; }
   @media (max-width: 600px) {
     .body { padding: 12px; }
@@ -524,16 +547,17 @@ class LatencySentinelPanel extends HTMLElement {
     this._refreshButton = el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh");
     this._monitorButton = el("button", { class: "pill", type: "button", hidden: "", onclick: () => this._monitoring() }, "");
     this._asOf = el("span", { class: "asof" });
-    // The period chip sits with Refresh, above what it changes, so it is
-    // there on a day with nothing to list.
+    // The period chip opens every view, in the same place, above all it
+    // changes (rule DASH-12). It is there on a day with nothing to list.
     this._periodBox = el("span", { class: "chip-box" });
+    this._periodRow = el("div", { class: "chips period" }, this._periodBox);
     this._confirm = el("div", { class: "confirm", role: "alertdialog", hidden: "" });
     const actions = el("section", { class: "actions", "aria-label": "Actions" },
-      this._refreshButton, this._monitorButton, this._periodBox, this._asOf);
+      this._refreshButton, this._monitorButton, this._asOf);
     this._tabRow = el("div", { class: "tabs", role: "tablist", "aria-label": "Reports" });
     this._figures = el("section", { class: "figures", "aria-label": "Figures" });
     this._list = el("section", { class: "list", "aria-label": "Stalls" });
-    this._causes = el("section", { class: "causes", "aria-label": "What's causing it" });
+    this._causes = el("section", { class: "causes", "aria-label": "Causes" });
     this._pane = el("div", { class: "pane", role: "tabpanel" });
     // The release running, linked to its notes, at the foot of every view
     // (rule DASH-12).
@@ -555,16 +579,16 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   _paintPane() {
-    if (this._tab === "What's Causing It") {
-      this._pane.replaceChildren(this._causes);
+    if (this._tab === "Causes") {
+      this._pane.replaceChildren(this._periodRow, this._causes);
       this._paintCauses();
     } else {
-      this._pane.replaceChildren(this._figures, this._list);
+      this._pane.replaceChildren(this._periodRow, this._figures, this._list);
       this._paintList();
     }
   }
 
-  // What's causing it (rule DASH-13): each cause's stalls, time held up
+  // Causes (rule DASH-13): each cause's stalls, time held up
   // and share of it, longest and typical, largest share first, for the
   // period chosen. A cause's name opens the Stalls view on its stalls.
   _paintCauses() {
@@ -573,8 +597,8 @@ class LatencySentinelPanel extends HTMLElement {
       this._causes.replaceChildren();
       return;
     }
-    const period = periodOf(today.period);
-    const title = el("h2", {}, "What's Causing It");
+    const period = periodFor(today);
+    const title = el("h2", {}, "Causes");
     const rows = today.by_cause || [];
     if (!rows.length) {
       this._causes.replaceChildren(title, el("p", { class: "muted" }, period.none));
@@ -622,7 +646,7 @@ class LatencySentinelPanel extends HTMLElement {
   // Home Assistant's sidebar and bars (rule DASH-12). Built with DOM
   // calls, as the rest of the page is: nothing is written as markup.
   _print() {
-    const view = this._tab === "Stalls" && this._today ? periodOf(this._today.period).title : this._tab;
+    const view = this._tab === "Stalls" && this._today ? periodFor(this._today).title : this._tab;
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     frame.setAttribute("tabindex", "-1");
@@ -728,7 +752,9 @@ class LatencySentinelPanel extends HTMLElement {
     try {
       const [status, today, stored] = await Promise.all([
         this._call({ type: "latency_sentinel/status" }),
-        this._call({ type: "latency_sentinel/period", period: this._period }),
+        this._call(this._period === "today" && this._day
+          ? { type: "latency_sentinel/period", period: "day", day: this._day }
+          : { type: "latency_sentinel/period", period: this._period }),
         // The viewer's time choices as Home Assistant stores them; none
         // saved, or none readable, leaves Home Assistant's own.
         this._call({ type: "frontend/get_user_data", key: "language" }).catch(() => null),
@@ -744,9 +770,11 @@ class LatencySentinelPanel extends HTMLElement {
       this._paint(expand(today));
     } catch (err) {
       // What was on screen stays; the line says why it is not new.
+      if (err && err.code === "not_kept") this._day = null;
       this._notice.replaceChildren(err && err.code === "not_loaded"
         ? "Latency Sentinel is not running. Check it on the Devices & Services page."
-        : "The figures could not be read. Press Refresh to try again.");
+        : err && err.code === "not_kept" ? "That day is no longer kept. Press Today to go back to today."
+          : "The figures could not be read. Press Refresh to try again.");
       this._notice.hidden = false;
     } finally {
       this._refreshButton.disabled = false;
@@ -804,7 +832,7 @@ class LatencySentinelPanel extends HTMLElement {
     } else {
       this._notice.hidden = true;
     }
-    const period = periodOf(today.period);
+    const period = periodFor(today);
     const startUp = today.start_up_stalls
       ? `and ${plural(today.start_up_stalls, "while Home Assistant started", "while Home Assistant started")}`
       : (period.key === "today" ? "since midnight" : null);
@@ -870,6 +898,7 @@ class LatencySentinelPanel extends HTMLElement {
     this._open = null;
     if (key === "period") {
       this._period = value;
+      this._day = null;
       this._remember();
       this._asOf.textContent = "Reading\u2026";
       this._paintPeriod();
@@ -889,10 +918,49 @@ class LatencySentinelPanel extends HTMLElement {
     this._keepMenusOnScreen();
   }
 
+  // Back, the day, Forward and Today, then the period chip and what the
+  // period covers, at the top of every view, as Device Sentinel's Daily
+  // Brief (rule DASH-14). Back and Forward step a day at a time through
+  // the 14 days kept; over a span of days there is nothing to step.
   _paintPeriod() {
     if (!this._periodBox) return;
-    this._periodBox.replaceChildren(this._chip("period", periodOf(this._period).label,
-      PERIODS.map((p) => ({ value: p.key, label: p.label, chosen: this._period === p.key }))));
+    const reply = this._today;
+    const span = SPANS.find((p) => p.key === this._period) || SPANS[0];
+    const step = (words, day, label) => el("button", {
+      class: "chip step", type: "button", "aria-disabled": String(!day), "aria-label": label,
+      onclick: () => { if (day) this._goDay(day); },
+    }, words);
+    let label = span.label;
+    let covers = "";
+    if (reply) {
+      const since = new Date(reply.since);
+      if (reply.day) {
+        label = reply.is_today ? `Today, ${fmtDay(since)}` : periodFor(reply).label;
+        covers = reply.is_today ? `Midnight to ${fmtClock(new Date(reply.until))}, still running.` : "Midnight to midnight.";
+      } else if (reply.period === "last_24_hours") {
+        covers = `${fmtDay(since)}, ${fmtClock(since)} to now.`;
+      } else {
+        covers = `Midnight, ${fmtDay(since)}, to now.`;
+      }
+    }
+    const isToday = this._period === "today" && !this._day;
+    this._periodBox.replaceChildren(
+      step("\u2039 Back", reply && reply.back, "The day before"),
+      el("strong", { class: "dayname" }, label),
+      step("Forward \u203a", reply && reply.forward, "The day after"),
+      el("button", { class: "chip", type: "button", "aria-pressed": String(isToday), onclick: () => this._goDay(null) }, "Today"),
+      this._chip("period", span.label, SPANS.map((p) => ({ value: p.key, label: p.label, chosen: this._period === p.key }))),
+      el("span", { class: "covers" }, covers));
+  }
+
+  _goDay(day) {
+    this._open = null;
+    this._period = "today";
+    this._day = day;
+    this._remember();
+    this._asOf.textContent = "Reading\u2026";
+    this._paintPeriod();
+    this._refresh();
   }
 
   _chips() {
@@ -934,8 +1002,8 @@ class LatencySentinelPanel extends HTMLElement {
   _paintList() {
     const today = this._today;
     if (!today) return;
-    const period = periodOf(today.period);
-    const withDay = period.key !== "today";
+    const period = periodFor(today);
+    const withDay = !["today", "yesterday", "day"].includes(period.key);
     const total = today.stalls + today.start_up_stalls;
     const title = el("h2", {}, total > today.list.length
       ? `${period.title}: the newest ${thousands(today.list.length)} of ${thousands(total)}` : period.title);
@@ -1048,10 +1116,11 @@ class LatencySentinelPanel extends HTMLElement {
     this._filters = { longer: 0, kind: "all", cause: "all" };
     this._sort = { by: "ended", dir: "desc" };
     this._period = "today";
+    this._day = null;
     this._pageSize = 200;
     try {
       const kept = JSON.parse(window.localStorage.getItem(STORE_KEY) || "null");
-      if (kept && PERIODS.some((p) => p.key === kept.period)) this._period = kept.period;
+      if (kept && SPANS.some((p) => p.key === kept.period)) this._period = kept.period;
       if (kept && PAGE_SIZES.includes(kept.size)) this._pageSize = kept.size;
       if (kept && kept.filters) {
         if (LONGER.includes(kept.filters.longer)) this._filters.longer = kept.filters.longer;
