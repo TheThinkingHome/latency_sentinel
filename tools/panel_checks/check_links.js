@@ -35,7 +35,7 @@ const nameLink = (row) => { const first = causeCell(row).firstElementChild; retu
   const noTrace = stallRows(root).find((row) => text(causeCell(row)).includes("during Porch lights"));
   check("An automation the registry does not know: its name", noTrace && noTrace.querySelector(".tag a") === null && text(noTrace).includes("during Porch lights"));
   ({ root } = await open("full", { change: { today: (reply) => { delete reply.automation_links; reply.causes.forEach((c) => delete c.link); } } }));
-  check("An older server's reply: names, no error", stallRows(root).length > 0 && root.querySelectorAll("tbody a").length === 0);
+  check("An older server's reply: names, no error", stallRows(root).length > 0 && root.querySelectorAll("tbody td:nth-child(3) a").length === 0);
 
   console.log("The count line");
   ({ root } = await open("full"));

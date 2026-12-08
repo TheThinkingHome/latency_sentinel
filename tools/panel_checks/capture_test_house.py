@@ -35,7 +35,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel import events
-from custom_components.latency_sentinel.automations import AutomationRun
+from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.cause import ANOTHER_THREAD, UNKNOWN, Cause, memory_cleared
 from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
 from custom_components.latency_sentinel.database import Batch, StoredStall
@@ -75,6 +75,16 @@ async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days
             replies["periods"][f"day:{day}"] = await _ask(
                 client, {"type": "latency_sentinel/period", "period": "day", "day": day}
             )
+    # The Automations view's reply for each period captured, and each
+    # listed stall in full for Details (rules DASH-17, DASH-18).
+    replies["automations"] = {}
+    replies["stalls"] = {}
+    for key, reply in replies["periods"].items():
+        asked = {"period": "day", "day": key[4:]} if key.startswith("day:") else {"period": key}
+        replies["automations"][key] = await _ask(client, {"type": "latency_sentinel/automations", **asked})
+        for row in reply["rows"]:
+            if str(row[0]) not in replies["stalls"]:
+                replies["stalls"][str(row[0])] = await _ask(client, {"type": "latency_sentinel/stall", "ended": row[0]})
     return replies
 
 
@@ -130,13 +140,27 @@ def _fill(hass: HomeAssistant, watch) -> None:
         (0.22, UNKNOWN),
     ):
         watch.record_stall(seconds, cause)
+    # Stalls end at least a stall's length apart on a house; spread them
+    # so each is found again by when it ended.
+    for i, stall in enumerate(reversed(watch.today_stalls)):
+        stall.ended -= timedelta(seconds=7 * i)
+    # Memory cleared inside the longest feed stall (rule CAUSE-08).
+    watch.today_stalls[[s.seconds for s in watch.today_stalls].index(1.42)].cleared_seconds = 0.58
     # A run the last two hue stalls fell in, as the automation watch keeps it.
     hue = [stall for stall in watch.today_stalls if stall.cause.integration == "hue"]
     started = hue[0].ended - timedelta(seconds=1)
+    camera = Step("action/0/sequence/2", "script.take_video", 18.2, False, Step("sequence/2", "camera.record", 18.1))
+    steps = [camera, Step("action/1", "light.turn_on", 0.4), Step("action/2", "step", 0.01, True)]
     run = AutomationRun(
-        "automation.porch_lights", "Porch lights", started, 0.0, 0.0, 30.0, 0.0, 30.0, None, delayed_by=["hue"]
+        "automation.porch_lights", "Porch lights", started, 0.0003, 0.0002, 30.0, 0.0, 30.0, camera,
+        normal_seconds=9.9, delayed_by=["hue"], slowest_steps=steps,
     )
-    watch.automations.unwritten.append(run)
+    calm = [
+        AutomationRun("automation.hall", "Hall", started - timedelta(minutes=m), None, 0.0001, 0.003, 0.0, 0.003, None,
+                      normal_seconds=0.004)
+        for m in (5, 15, 25)
+    ]
+    watch.automations.unwritten.extend([*calm, run])
     log = watch.happenings
     log.note(events.UPDATED, "homeassistant", "2026.11.3 to 2026.12.0", at=hue[0].ended - timedelta(seconds=30))
     log.note(events.RELOADED, "automation", "reload", at=hue[1].ended + timedelta(milliseconds=1))

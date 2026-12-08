@@ -31,7 +31,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 PANEL = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[1] / "custom_components" / "latency_sentinel" / "frontend" / "panel.js"
 WIDTHS = (360, 390)
 CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if pathlib.Path(p).exists()), None)
-VIEWS = (("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"))
+VIEWS = (
+    ("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"),
+    ("/when", "last_7_days"), ("/automations", "today"), ("/details", "today"),
+)
 
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html,body{margin:0;background:#111;color:#e1e1e1;font-family:Roboto,Arial,sans-serif}
@@ -55,6 +58,8 @@ panel.hass = {
     sendMessagePromise: async (message) => {
       if (message.type === "frontend/get_user_data") return { value: null };
       if (message.type === "latency_sentinel/status") return house.status;
+      if (message.type === "latency_sentinel/automations") return JSON.parse(JSON.stringify(house.automations[message.period]));
+      if (message.type === "latency_sentinel/stall") return JSON.parse(JSON.stringify(house.stalls[String(message.ended)]));
       const key = message.period === "day" ? "day:" + message.day : message.period;
       return JSON.parse(JSON.stringify(house.periods[key] || house.periods.today));
     },
@@ -68,6 +73,8 @@ MEASURE = """() => {
   const probe = document.createElement("span");
   root.append(probe);
   const broken = [];
+  // Open each run, so its stages and steps are measured too.
+  for (const opener of root.querySelectorAll(".pane button.opener")) opener.click();
   const tables = root.querySelectorAll(".pane table");
   for (const table of tables) {
     for (const cell of table.querySelectorAll("th, td")) {

@@ -134,7 +134,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("Tabs");
   opened = await open("full");
   ({ root } = opened);
-  check("Two views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes");
+  check("Five views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes|When|Automations|Details");
   check("Stalls at the bare address", selected(root).join() === "Stalls" && root.querySelector(".pane .list") !== null);
   [...root.querySelectorAll(".tab")][1].click();
   await settle();

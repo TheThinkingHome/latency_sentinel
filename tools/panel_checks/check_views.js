@@ -1,0 +1,118 @@
+// File: tools/panel_checks/check_views.js, Version: 0.0.5 (2026-12-08)
+// Panel checks: the When, Automations and Details views (rules DASH-16,
+// DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
+// a stall said beside it (rule CAUSE-08), and events left out while a chip
+// is set (rule DASH-06).
+// Run with: LC_ALL=en_US.UTF-8 node check_views.js [path/to/panel.js]
+const { check, open, text, stallRows, rows, settle, finish, periodOf, payloads, choose } = require("./panel_harness");
+
+const at = (path) => ({ prefix: "/latency-sentinel", path });
+const view = (root, cls) => root.querySelector(`.pane .${cls}`);
+
+(async () => {
+  console.log("When");
+  let opened = await open("full", { route: at("/when") });
+  let { root } = opened;
+  const today = periodOf("full");
+  const columns = root.querySelectorAll(".when .cols .col");
+  check("One day: a column for each hour", columns.length === 24, columns.length);
+  const titled = [...columns].filter((c) => c.title.includes("stall"));
+  check("Each column says its hour, stalls and time held up", titled.length === 24 && /^\d{1,2} [AP]M: \d+ stalls?, /.test(titled[0].title), titled[0] && titled[0].title);
+  const heldUp = today.list.filter((s) => !s.during_start_up).reduce((sum, s) => sum + s.seconds, 0);
+  const said = [...columns].reduce((sum, c) => sum + Number((c.title.match(/stalls?, ([\d.]+) s held up/) || [0, 0])[1]), 0);
+  check("Every stall in an hour", Math.abs(said - heldUp) < 0.05 * 24, [said, heldUp]);
+  check("The busiest hour said", /^Busiest hour: \d{1,2} [AP]M, [\d.]+ s held up in \d+ stalls?\.$/.test(text(root.querySelector(".when .summary"))), text(root.querySelector(".when .summary")));
+  check("Hours marked every three", [...root.querySelectorAll(".when .tick")].filter((t) => text(t)).length === 8);
+  opened = await open("full", { route: at("/when") });
+  ({ root } = opened);
+  await choose(root, "One Day", "Last 7 Days");
+  const grid = root.querySelectorAll(".when table.grid tbody tr");
+  check("A span of days: a row for each day", grid.length === 7, grid.length);
+  check("Each row an hour to a square", [...grid].every((tr) => tr.querySelectorAll("td.cell").length === 24));
+  const lit = root.querySelectorAll(".when td.cell.on");
+  check("Squares with stalls lit and said", lit.length > 0 && [...lit].every((c) => c.title.includes("held up")));
+  const dayLink = grid[grid.length - 1].querySelector("a.cause");
+  dayLink.click();
+  await settle();
+  check("A day pressed: that day alone", opened.periods.at(-1).startsWith("day:") || opened.periods.at(-1) === "today", opened.periods.at(-1));
+  ({ root } = await open("empty", { route: at("/when") }));
+  check("Nothing yet: said", text(root.querySelector(".when p")) === "No stalls today." && !root.querySelector(".when .cols"));
+
+  console.log("Automations");
+  opened = await open("full", { route: at("/automations") });
+  ({ root } = opened);
+  await settle();
+  check("Read when the view opens, for its period", opened.asked.includes("automations:today"), opened.asked);
+  const autos = payloads.full.automations.today;
+  check("How many runs, how many held up or holding", text(root.querySelector(".autos .summary")) === `${autos.runs_total} runs, ${autos.stalled_runs} held up by a stall or holding others up.`, text(root.querySelector(".autos .summary")));
+  const first = root.querySelector(".autos table tbody tr");
+  check("Held-up ones first, each named and counted", text(first.children[0]) === "Porch lights" && text(first.children[2]) === "1" && text(first.children[3]) === "None", text(first));
+  check("An automation opens its traces", first.querySelector("a.cause").getAttribute("href") === "/config/automation/trace/porch_1");
+  const hall = [...root.querySelectorAll(".autos table")[0].querySelectorAll("tbody tr")].find((tr) => text(tr).startsWith("Hall"));
+  check("Thousandths read as under 0.01 s", text(hall.children[4]) === "under 0.01 s", text(hall.children[4]));
+  const run = root.querySelector(".autos tr.run");
+  check("Each held-up run, with what happened", run && text(run).includes("held up by Philips Hue"), run && text(run));
+  check("Took far longer than usual: yellow", run.children[2].classList.contains("mid"));
+  run.querySelector("button.opener").click();
+  await settle();
+  const parts = root.querySelector(".autos tr.runparts");
+  check("Pressed: its stages", parts && ["Trigger to start", "Conditions", "Actions", "Waiting on purpose"].every((w) => text(parts).includes(w)));
+  check("And its slowest steps, the step inside a script under it", parts && text(parts).includes("script.take_video") && text(parts).includes("camera.record") && text(parts).includes("at most"));
+  root.querySelector(".autos tr.run button.opener").click();
+  await settle();
+  check("Pressed again: closed", !root.querySelector(".autos tr.runparts"));
+  const before = opened.asked.filter((a) => a.startsWith("automations:")).length;
+  [...root.querySelectorAll(".tab")][0].click();
+  await settle();
+  [...root.querySelectorAll(".tab")][3].click();
+  await settle();
+  check("Opened again on the same period: not read again", opened.asked.filter((a) => a.startsWith("automations:")).length === before);
+  ({ root } = await open("off", { route: at("/automations"), change: { automations: (r) => { r.automations = []; r.runs = []; r.automation_timing = "off"; } } }));
+  await settle();
+  check("Monitoring off: said", text(root.querySelector(".autos p")) === "Automation timing is off while monitoring is off.", text(root.querySelector(".autos")));
+  ({ root } = await open("full", { route: at("/automations"), fail: undefined, change: { automations: () => { throw new Error("x"); } } }));
+  await settle();
+  check("Unreadable: said", text(root.querySelector(".autos p")).startsWith("The automations could not be read"));
+
+  console.log("Details");
+  opened = await open("full", { route: at("/details") });
+  ({ root } = opened);
+  await settle();
+  const longest = today.list.filter((s) => !s.during_start_up).reduce((a, b) => (b.seconds > a.seconds ? b : a));
+  check("The period's longest, by default", opened.asked.includes(`stall:${longest.ended}`), opened.asked.filter((a) => a.startsWith("stall:")));
+  const kv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("Its length, coloured", kv.Length === "1.42 s" && root.querySelector(".details table.kv td.long") !== null, kv.Length);
+  check("What was running and its library", kv["What Was Running"].startsWith("U.S. Geological") && kv.Library === "geojson");
+  check("Memory cleared inside it", kv["Memory Cleared Inside It"].startsWith("0.58 s"), kv["Memory Cleared Inside It"]);
+  check("How it was seen", kv["Seen By"].startsWith("The watchdog found"));
+  check("Where Home Assistant was held, innermost first", root.querySelectorAll(".details ol.where li").length >= 1);
+  check("The budget's steps, or none said", text(root.querySelector(".details")).includes("Budget Steps"));
+  ({ root } = await open("full", { route: at("/details"), change: { today: (r) => { r.budget_steps = [{ at_utc: "2026-12-08T12:00:05+00:00", happened: "down", level: 1, look_seconds: 0.1, automation_timing: "stalled runs only", seconds_per_hour: 22.4, budget_used_percent: 112 }]; } } }));
+  await settle();
+  const step = root.querySelectorAll(".details table")[1];
+  check("A step in words", step && text(step).includes("Stepped down") && text(step).includes("22.40 s/h") && text(step).includes("112%"), step && text(step));
+
+  console.log("From the Stalls list");
+  opened = await open("full");
+  ({ root } = opened);
+  const cleared = stallRows(root).find((r) => text(r).includes("memory cleared"));
+  check("Memory cleared said beside its stall", cleared && text(cleared).includes("memory cleared 0.58 s"), cleared && text(cleared));
+  const time = stallRows(root)[0].querySelector("td.time a");
+  check("A stall's time opens Details", time && time.getAttribute("href").startsWith("/latency-sentinel/details?stall="));
+  time.click();
+  await settle();
+  await settle();
+  check("Pressed: that stall on Details", text(root.querySelector(".details h2")).startsWith("Stall at") && root.querySelector(".details .summary") && text(root.querySelector(".details .summary")) === "Asked for from the Stalls list.");
+  ({ root } = await open("full", { route: at("/details"), change: { stall: () => { throw Object.assign(new Error("gone"), { code: "not_found" }); } } }));
+  await settle();
+  check("A stall no longer kept: said", text(root.querySelector(".details")).includes("That stall is no longer kept."));
+
+  console.log("Events while a chip is set");
+  ({ root } = await open("full"));
+  const events = () => rows(root).filter((r) => r.classList.contains("event")).length;
+  check("With no chip: events among the stalls", events() > 0);
+  await choose(root, "Kind", "Integration");
+  check("A chip set: stalls only", events() === 0 && stallRows(root).length > 0);
+
+  finish();
+})();

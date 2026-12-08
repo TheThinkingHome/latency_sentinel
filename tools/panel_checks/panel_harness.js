@@ -96,6 +96,18 @@ async function open(house = "full", {
           return { value: stored === undefined ? null : stored };
         }
         const kind = message.type.replace("latency_sentinel/", "");
+        // The Automations view's reply, and one stall in full (rules
+        // DASH-17, DASH-18), from the captures.
+        if (kind === "automations" || kind === "stall") {
+          asked.push(`${kind}:${message.period === "day" ? `day:${message.day}` : message.period || message.ended}`);
+          const source = kind === "automations"
+            ? (payloads[house].automations || {})[message.period === "day" ? `day:${message.day}` : message.period]
+            : (payloads[house].stalls || {})[String(message.ended)];
+          if (!source) throw Object.assign(new Error("not kept"), { code: kind === "stall" ? "not_found" : "not_kept" });
+          const reply = JSON.parse(JSON.stringify(source));
+          const changing = change && change[kind];
+          return changing ? changing(reply) || reply : reply;
+        }
         // One day is answered from its own capture, and a day not kept is
         // refused, as the server refuses it (rule DASH-14).
         const key = message.period === "day" ? `day:${message.day}` : message.period;
