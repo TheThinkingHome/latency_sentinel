@@ -6,3 +6,8 @@
 pytest-homeassistant-custom-component==0.13.371
 #
 # The suite must run serially (no pytest -n), rule CODE-06.
+#
+# The frontend Home Assistant 2026.10.0 pins. Latency Sentinel names frontend
+# and panel_custom as dependencies (rule DASH-01), so a test that sets
+# them up for real needs the frontend's files.
+home-assistant-frontend==20260930.2

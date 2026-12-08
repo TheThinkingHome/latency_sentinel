@@ -9,3 +9,8 @@ pytest-homeassistant @ git+https://github.com/home-assistant/core.git@2026.11.3#
 pytest-timeout==2.4.0
 #
 # The suite must run serially (no pytest -n), rule CODE-06.
+#
+# The frontend Home Assistant 2026.11.3 pins. Latency Sentinel names frontend
+# and panel_custom as dependencies (rule DASH-01), so a test that sets
+# them up for real needs the frontend's files.
+home-assistant-frontend==20261028.8
