@@ -130,7 +130,7 @@ async def test_its_own_entry_is_left_out(hass: HomeAssistant, loaded_entry) -> N
 async def test_started_is_kept_with_the_slow_set_ups(hass: HomeAssistant) -> None:
     hass.set_state(CoreState.starting)
     entry = await _set_up(hass)
-    with patch.object(events, "async_get_setup_timings", return_value={"light": 0.2, "hue": 3.24, "zha": 12.0}):
+    with patch.object(events, "async_get_setup_timings", return_value={"light": 0.2, "hue": 3.24, "zha": 12.0, DOMAIN: 2.5}):
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
         await hass.async_block_till_done()
     hass.set_state(CoreState.running)
@@ -266,3 +266,41 @@ async def test_no_entry_title_reaches_the_file_or_the_diagnostics(hass: HomeAssi
     assert data["events_today"][-1]["subject"] == "hue"
     assert "Jamie" not in str(data)
     other.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+# ------------------------------------------------------------ told in words
+
+def _told(happenings: list) -> list[str]:
+    from custom_components.latency_sentinel.figures import _events_in_words
+
+    return [event["words"] for event in _events_in_words(happenings, {"wyoming": "Wyoming Protocol", "zha": "Zigbee Home Automation"})]
+
+
+def test_one_integration_doing_the_same_at_once_is_one_line() -> None:
+    """Four entries of one integration failing in the same moment are
+    told once, with how many (rule EVT-04); the same later is told again."""
+    from datetime import datetime, timedelta, timezone
+
+    from custom_components.latency_sentinel.events import FAILED, Happening
+
+    at = datetime(2026, 12, 8, 14, 1, 21, tzinfo=timezone.utc)
+    happenings = [Happening(at + timedelta(milliseconds=i), FAILED, "wyoming", "setup_retry") for i in range(4)]
+    happenings.append(Happening(at + timedelta(minutes=5), FAILED, "wyoming", "setup_retry"))
+    happenings.append(Happening(at + timedelta(milliseconds=2), FAILED, "zha", "setup_retry"))
+    told = _told(happenings)
+    assert told[0] == "Wyoming Protocol failed to load, retrying"
+    assert "Wyoming Protocol failed to load, retrying (4)" in told
+    assert told.count("Zigbee Home Automation failed to load, retrying") == 1
+    assert len(told) == 3
+
+
+def test_a_start_never_names_latency_sentinel() -> None:
+    """Latency Sentinel's own set-up is left out of the start's line, even
+    where an earlier build kept it (rule EVT-03)."""
+    from datetime import datetime, timezone
+
+    from custom_components.latency_sentinel.events import SLOW_SET_UP, STARTED, Happening
+
+    at = datetime(2026, 12, 8, 17, 12, 49, tzinfo=timezone.utc)
+    told = _told([Happening(at, STARTED), Happening(at, SLOW_SET_UP, DOMAIN, "2.5"), Happening(at, SLOW_SET_UP, "zha", "7.3")])
+    assert told == ["Home Assistant started. Slowest to set up: Zigbee Home Automation 7.3 s"]

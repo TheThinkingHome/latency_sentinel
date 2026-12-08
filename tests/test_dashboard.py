@@ -127,10 +127,13 @@ def test_the_colour_bands(tmp_path) -> None:
 
 
 def test_the_page_asks_on_no_timer() -> None:
-    """A page left open costs nothing between presses (rule DASH-02)."""
+    """A page left open costs nothing between presses (rule DASH-02).
+    The one timer clears the bar's note in the page, asking Home
+    Assistant nothing (rule DASH-12)."""
     source = MODULE.read_text()
     assert "setInterval" not in source
-    assert "setTimeout" not in source
+    timers = [line.strip() for line in source.splitlines() if "setTimeout(" in line]
+    assert timers == ['this._noteTimer = setTimeout(() => { this._moreNote.textContent = ""; }, NOTE_SECONDS * 1000);']
 
 
 # ---------------------------------------------------------------- the commands
@@ -532,7 +535,7 @@ async def test_names_are_sent_once(hass: HomeAssistant, loaded_entry, hass_ws_cl
     for _ in range(5):
         watch.record_stall(0.3, HUE)
     result = (await _period(await hass_ws_client(hass)))["result"]
-    assert result["causes"] == [{"name": "Philips Hue", "kind": "integration"}]
+    assert result["causes"] == [{"name": "Philips Hue", "kind": "integration", "link": None}]
     assert len(result["by_cause"]) == 1
     assert result["libraries"] == ["aiohue"]
     assert {tuple(row[3:5]) for row in result["rows"]} == {(0, 0)}
@@ -602,3 +605,31 @@ async def test_several_days_have_no_steps(hass: HomeAssistant, loaded_entry, has
     for period in ("last_24_hours", "last_7_days", "last_14_days"):
         result = (await _period(client, period))["result"]
         assert (result["day"], result["back"], result["forward"]) == (None, None, None)
+
+
+# ------------------------------------------------------------- names that open
+
+async def test_names_open_their_pages(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """An integration set up on the house opens its own page, an
+    automation its traces, from the run kept or not yet kept (rule
+    DASH-15). An integration with no entry here, and an automation
+    unknown to the registry, are names in plain words."""
+    from homeassistant.helpers import entity_registry as er
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    MockConfigEntry(domain="hue", title="Hue bridge").add_to_hass(hass)
+    er.async_get(hass).async_get_or_create("automation", "automation", "porch_1", suggested_object_id="porch")
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.4, HUE)
+    ended = watch.today_stalls[-1].ended
+    watch.automations.unwritten.append(_run("Porch", ended - timedelta(seconds=2), 3.0, ["hue"]))
+    await watch.async_write()
+    watch.automations.unwritten.append(_run("Hall", ended - timedelta(seconds=1), 2.0, ["hue"]))
+    watch.record_stall(0.3, HUE)
+    watch.record_stall(0.25, UNKNOWN)
+    result = (await _period(await hass_ws_client(hass)))["result"]
+    links = {cause["name"]: cause["link"] for cause in result["causes"]}
+    assert links["Philips Hue"] == "/config/integrations/integration/hue"
+    assert None in links.values()
+    by_name = dict(zip(result["automations"], result["automation_links"], strict=True))
+    assert by_name == {"Porch": "/config/automation/trace/porch_1", "Hall": None}
