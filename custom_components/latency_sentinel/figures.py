@@ -16,7 +16,7 @@ the event loop.
 from __future__ import annotations
 
 import statistics
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
@@ -143,15 +143,44 @@ class _RunIndex:
 
 
 # The periods the dashboard offers (rule DASH-09), each from a start to
-# now, but yesterday, which ends at midnight.
-PERIODS = ("today", "last_24_hours", "yesterday", "last_7_days", "last_14_days")
+# now, but yesterday and an earlier day, which end at midnight.
+PERIODS = ("today", "last_24_hours", "yesterday", "last_7_days", "last_14_days", "day")
+# The days a person can step back through: today and the 13 before it,
+# the 14 days kept (rule DASH-14).
+DAYS_KEPT = 14
 
 
-def period_window(period: str, now: datetime) -> tuple[datetime, datetime]:
+class DayNotKept(ValueError):
+    """A day asked for that is not among the days kept."""
+
+
+def kept_day(day: str | None, now: datetime) -> date:
+    """The local day asked for, checked against the days kept; none
+    asked for is today (rule DASH-14)."""
+    today = dt_util.as_local(now).date()
+    if day is None:
+        return today
+    try:
+        wanted = date.fromisoformat(day)
+    except ValueError as err:
+        raise DayNotKept(day) from err
+    if not today - timedelta(days=DAYS_KEPT - 1) <= wanted <= today:
+        raise DayNotKept(day)
+    return wanted
+
+
+def period_window(period: str, now: datetime, day: date | None = None) -> tuple[datetime, datetime]:
     """A period's start and end in UTC: whole local days from midnight,
-    or the last 24 hours to the moment (rule DASH-09)."""
+    or the last 24 hours to the moment (rule DASH-09). A day runs from
+    its midnight to the next, or to now when it is today (rule DASH-14)."""
     local = dt_util.as_local(now)
     midnight = dt_util.start_of_local_day(local)
+    if period == "day" and day is not None:
+        start = dt_util.start_of_local_day(day)
+        if day >= local.date():
+            return dt_util.as_utc(start), now
+        end = dt_util.start_of_local_day(day + timedelta(days=1))
+        return dt_util.as_utc(start), dt_util.as_utc(end)
     if period == "last_24_hours":
         return now - timedelta(hours=24), now
     if period == "yesterday":
@@ -161,7 +190,27 @@ def period_window(period: str, now: datetime) -> tuple[datetime, datetime]:
     return dt_util.as_utc(first), now
 
 
-async def async_period(hass: HomeAssistant, watch: LoopWatch, period: str = "today") -> dict[str, Any]:
+def _steps(period: str, day: date | None, now: datetime) -> dict[str, Any]:
+    """The day shown and the days Back and Forward go to, for a period
+    of one day; none for a period of several (rule DASH-14)."""
+    today = dt_util.as_local(now).date()
+    shown = {"today": today, "yesterday": today - timedelta(days=1), "day": day}.get(period)
+    if shown is None:
+        return {"day": None, "back": None, "forward": None, "is_today": False}
+    first = today - timedelta(days=DAYS_KEPT - 1)
+    back = shown - timedelta(days=1)
+    forward = shown + timedelta(days=1)
+    return {
+        "day": shown.isoformat(),
+        "back": back.isoformat() if back >= first else None,
+        "forward": forward.isoformat() if forward <= today else None,
+        "is_today": shown == today,
+    }
+
+
+async def async_period(
+    hass: HomeAssistant, watch: LoopWatch, period: str = "today", day: str | None = None
+) -> dict[str, Any]:
     """A period at a glance, every stall in it, newest first, and what
     happened in Home Assistant (rules DASH-03, DASH-06, DASH-09). Read
     from the file in a worker thread (rule DASH-02).
@@ -170,7 +219,11 @@ async def async_period(hass: HomeAssistant, watch: LoopWatch, period: str = "tod
     true to the whole period; each is a short row of numbers pointing
     into the lists of names sent once beside them, which keeps 14 days
     of a busy house small enough to send at a press."""
-    since, until = period_window(period, dt_util.utcnow())
+    now = dt_util.utcnow()
+    wanted = kept_day(day, now) if period == "day" else None
+    if wanted is not None and wanted == dt_util.as_local(now).date():
+        period = "today"
+    since, until = period_window(period, now, wanted)
     record = await watch.async_period_record(since, until)
     domains = {stall.integration or "unknown" for stall in record.stalls}
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
@@ -183,6 +236,7 @@ async def async_period(hass: HomeAssistant, watch: LoopWatch, period: str = "tod
     built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
     return {
         "period": period,
+        **_steps(period, wanted, now),
         "since": since.isoformat(),
         "until": until.isoformat(),
         "monitoring": watch.monitoring,

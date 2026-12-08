@@ -31,7 +31,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
-from .figures import PERIODS, async_period
+from .figures import PERIODS, DayNotKept, async_period
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
@@ -110,7 +110,11 @@ def release(version: str) -> dict[str, str | None]:
 
 @websocket_api.require_admin
 @websocket_api.websocket_command(
-    {"type": "latency_sentinel/period", vol.Optional("period", default="today"): vol.In(PERIODS)}
+    {
+        "type": "latency_sentinel/period",
+        vol.Optional("period", default="today"): vol.In(PERIODS),
+        vol.Optional("day"): str,
+    }
 )
 @websocket_api.async_response
 async def ws_period(
@@ -118,12 +122,18 @@ async def ws_period(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """A period's figures and its stalls (rules DASH-03, DASH-09)."""
+    """A period's figures and its stalls (rules DASH-03, DASH-09), or one
+    day's, stepped to with Back and Forward (rule DASH-14)."""
     watch = _watch(hass)
     if watch is None:
         _not_loaded(connection, msg["id"])
         return
-    connection.send_result(msg["id"], await async_period(hass, watch, msg["period"]))
+    try:
+        reply = await async_period(hass, watch, msg["period"], msg.get("day"))
+    except DayNotKept:
+        connection.send_error(msg["id"], "not_kept", "That day is no longer kept.")
+        return
+    connection.send_result(msg["id"], reply)
 
 
 @websocket_api.require_admin
