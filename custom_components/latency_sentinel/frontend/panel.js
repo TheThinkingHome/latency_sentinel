@@ -192,6 +192,38 @@ function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  for (const child of children) node.append(child);
+  return node;
+}
+// Home Assistant's own icons, as Device Sentinel's page draws them.
+const DOTS_PATH = "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z";
+const PRINTER_PATH = "M18,3H6V7H18M19,12A1,1 0 0,1 18,11A1,1 0 0,1 19,10A1,1 0 0,1 20,11A1,1 0 0,1 19,12M16,19H8V14H16M19,8H5A3,3 0 0,0 2,11V17H6V21H18V17H22V11A3,3 0 0,0 19,8Z";
+function longMoment(date) {
+  const day = clockFormatter("en-US", { month: "long", day: "numeric", year: "numeric" }).format(date);
+  return `${fmtTime(date)}, ${day}`;
+}
+// The views, each at its own address under the panel, so Back, a reload
+// and a bookmark return to the view on screen (rule DASH-12). Stalls
+// owns the bare address. A view joins the row when it is built.
+const TABS = ["Stalls", "What's Causing It"];
+const TAB_SLUG = { "Stalls": "", "What's Causing It": "whats-causing-it" };
+const TAB_BY_SLUG = Object.fromEntries(Object.entries(TAB_SLUG).map(([name, slug]) => [slug, name]));
+// Where Settings goes: the integration's own page, where Configure is one
+// click away. Home Assistant gives a custom panel no supported way to
+// open the options dialog itself (rule DASH-12).
+const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
+// The automation timing as the status tile says it, and its dot.
+const TIMING = {
+  "full": ["full", "var(--success-color, #43a047)"],
+  "stalled runs only": ["stalled runs only", "var(--warning-color, #ffa600)"],
+  "paused": ["paused", "var(--warning-color, #ffa600)"],
+  "off": ["off", ""],
+};
+
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -212,8 +244,44 @@ const STYLE = `
     color: var(--primary-text-color); font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif); }
   .toolbar { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 16px;
     border-bottom: 1px solid var(--divider-color); font-size: 20px; }
-  .toolbar .version { margin-left: auto; font-size: 13px; color: var(--secondary-text-color); }
-  .body { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 1100px; }
+  .dots, .print { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+    border: 0; border-radius: 22px; padding: 0; background: transparent; color: var(--primary-text-color); cursor: pointer; }
+  .toolbar > .note { margin-left: auto; min-width: 0; font-size: 13px; color: var(--secondary-text-color);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dots:hover, .print:hover { background: var(--secondary-background-color, rgba(127,127,127,0.1)); }
+  .body { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+  .head { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 20px; row-gap: 12px;
+    padding: 14px 14px 22px; position: relative;
+    background: var(--secondary-background-color, rgba(127,127,127,0.08)); border: 1px solid var(--divider-color);
+    border-radius: var(--ha-card-border-radius, 12px); margin-bottom: 8px; }
+  .head > .status { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .part { padding: 6px 12px; display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
+  .part .label { font-size: 14px; color: var(--secondary-text-color); }
+  .part .state { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 500; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; background: var(--disabled-text-color, #888); }
+  .head > .actions { flex: 0 1 auto; }
+  .head .asof { position: absolute; right: 18px; bottom: 4px; font-size: 14px; }
+  .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--divider-color); overflow-x: auto;
+    background: var(--secondary-background-color, rgba(127,127,127,0.08));
+    border-radius: var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px) 0 0; }
+  .tab { min-height: 48px; padding: 0 18px; background: transparent; border: 0; border-bottom: 3px solid transparent;
+    color: var(--primary-text-color); font-size: 15px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+  .tab:hover { background: rgba(127,127,127,0.12); }
+  .tab[aria-selected="true"] { color: var(--primary-color); font-weight: 600; border-bottom-color: var(--primary-color);
+    background: var(--card-background-color, var(--ha-card-background)); }
+  .pane { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .more { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+  .more .menu { position: absolute; top: calc(100% + 4px); right: 0; left: auto; z-index: 5; font-size: 15px; min-width: 200px; padding: 6px 0;
+    background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); border-radius: 12px;
+    box-shadow: var(--ha-card-box-shadow, 0 2px 8px rgba(0,0,0,0.25)); }
+  .more .menu[hidden] { display: none; }
+  .more .menu button { display: block; width: 100%; text-align: left; padding: 10px 16px; min-height: 44px;
+    background: transparent; border: 0; color: var(--primary-text-color); cursor: pointer; }
+  .release { margin: 12px 4px 0; font-size: 13px; color: var(--secondary-text-color); text-align: center; }
+  .release a { color: inherit; }
+  .confirm { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px;
+    border: 1px solid var(--divider-color); border-radius: 12px; background: var(--card-background-color); }
+  .confirm > span { flex: 1 1 260px; }
   .card { background: var(--card-background-color, var(--ha-card-background)); border-radius: var(--ha-card-border-radius, 12px);
     box-shadow: var(--ha-card-box-shadow, none); border: 1px solid var(--divider-color); }
   .notice { padding: 12px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -264,15 +332,31 @@ const STYLE = `
   .sort { border: 0; background: transparent; padding: 0; font-size: 14px; font-weight: 500; color: inherit; }
   .sort.on { color: var(--primary-text-color); }
   tr.event td { color: var(--secondary-text-color); font-size: 13px; }
-  tr.event td:last-child { border-left: 3px solid var(--primary-color); }
-  .more { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--divider-color); }
+  tr.event td.what { border-left: 3px solid var(--primary-color); padding-left: 13px; }
+  .actions .chip { min-height: 44px; border-radius: 22px; padding: 0 18px; font-size: 15px; font-weight: 500;
+    background: var(--card-background-color); }
+  a.cause { color: var(--primary-color); text-decoration: none; cursor: pointer; }
+  a.cause:hover { text-decoration: underline; }
+  .share { display: flex; align-items: center; gap: 8px; min-width: 140px; }
+  .share .bar { flex: 1 1 auto; height: 8px; border-radius: 4px; background: var(--divider-color); overflow: hidden; }
+  .share .bar > div { height: 100%; background: var(--primary-color); }
+  .share .pct { min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums; }
+  .wide { overflow-x: auto; }
+  @media (max-width: 600px) {
+    .share { min-width: 0; }
+    .share .bar { display: none; }
+  }
+  .summary { margin: 0 0 8px; padding: 0 16px; color: var(--secondary-text-color); }
+  .pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--divider-color); }
   .chip-box { display: inline-flex; }
   .note { font-size: 13px; color: var(--secondary-text-color); padding: 0 16px 8px; margin: 0; }
   .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .asof { font-size: 13px; color: var(--secondary-text-color); }
   button { font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
-  .pill { border: 1px solid var(--divider-color); border-radius: 18px; padding: 6px 16px;
-    background: var(--card-background-color, transparent); color: var(--primary-text-color); }
+  .pill { min-height: 44px; padding: 0 18px; border-radius: 22px; cursor: pointer;
+    background: var(--card-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); }
+  .pill:disabled { opacity: 0.6; cursor: default; }
+  .pill.new { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .pill:hover { background: var(--secondary-background-color, rgba(127,127,127,0.1)); }
   h2 { font-size: 18px; font-weight: 500; margin: 0; padding: 14px 16px 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -292,6 +376,26 @@ const STYLE = `
   }
 `;
 
+// The printout's own look: light on white whatever the theme, with the
+// colours kept, as Device Sentinel's (rule DASH-12).
+const PRINT_STYLE = `
+  :root { --primary-background-color: #ffffff; --card-background-color: #ffffff;
+    --secondary-background-color: #f2f2f2; --primary-text-color: #1a1a19; --secondary-text-color: #5f5e5a;
+    --divider-color: #d3d1c7; --primary-color: #1e6fb8; --text-primary-color: #ffffff;
+    --success-color: #2e7d32; --warning-color: #c77700; --error-color: #c62828;
+    --disabled-text-color: #9e9e9e; color-scheme: light; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  html, body { background: #ffffff; color: #1a1a19; margin: 0; }
+  body { font-family: Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 12px; padding: 16px; }
+  .printhead { border-bottom: 1px solid #d3d1c7; margin-bottom: 12px; padding-bottom: 8px; }
+  .printhead h1 { margin: 0; font-size: 18px; font-weight: 500; }
+  .printhead p { margin: 4px 0 0; color: #5f5e5a; }
+  .chips, .pager, .menu { display: none; }
+  button { border: 0; background: none; color: inherit; font: inherit; padding: 0; }
+  a { color: #1e6fb8; text-decoration: none; }
+  tr { break-inside: avoid; }
+`;
+
 class LatencySentinelPanel extends HTMLElement {
   constructor() {
     super();
@@ -302,9 +406,17 @@ class LatencySentinelPanel extends HTMLElement {
     this._onUpdated = () => this._showStale();
     this._open = null;
     this._today = null;
+    this._tab = "Stalls";
+    this._stale = null;
+    this._updated = false;
+    this._latestMarker = null;
+    this._shownMarker = null;
     this._recall();
     this._shownCount = this._pageSize || Infinity;
-    this._onOutside = () => { if (this._open) { this._open = null; this._repaint(); } };
+    this._onOutside = () => {
+      if (this._moreMenu && !this._moreMenu.hidden) this._toggleMore(false);
+      if (this._open) { this._open = null; this._repaint(); }
+    };
     this._onKey = (ev) => { if (ev.key === "Escape") this._onOutside(); };
   }
 
@@ -312,13 +424,46 @@ class LatencySentinelPanel extends HTMLElement {
     this._hass = hass;
     CLOCK.houseLanguage = hass && hass.config ? hass.config.language : undefined;
     CLOCK.serverZone = hass && hass.config ? hass.config.time_zone : undefined;
+    // The viewer's stored choices are read with the rest of the page, and
+    // again when the viewer changes them (rule DASH-08).
+    const locale = JSON.stringify((hass && hass.locale) || {});
+    if (this._started && locale !== this._localeSeen) this._refresh();
+    this._localeSeen = locale;
     if (this._menu) this._menu.hass = hass;
     if (!this._started) {
       this._started = true;
       this._build();
-      this._subscribe();
       this._refresh();
+      this._subscribe();
     }
+  }
+
+  // The view on screen comes from the address (rule DASH-12).
+  get route() {
+    return this._route;
+  }
+
+  set route(route) {
+    this._route = route;
+    if (route && route.prefix) this._base = route.prefix;
+    const slug = ((route && route.path) || "").replace(/^\//, "").split("/")[0];
+    const tab = TAB_BY_SLUG[slug] || "Stalls";
+    if (tab === this._tab) return;
+    this._tab = tab;
+    if (this._tabRow) {
+      this._paintTabs();
+      this._paintPane();
+    }
+  }
+
+  _tabPath(name) {
+    const base = this._base || "/latency-sentinel";
+    return TAB_SLUG[name] ? `${base}/${TAB_SLUG[name]}` : base;
+  }
+
+  _navigate(path) {
+    history.pushState(null, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   set narrow(narrow) {
@@ -328,6 +473,9 @@ class LatencySentinelPanel extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener(UPDATED_EVENT, this._onUpdated);
+    // Back on the page: what was on screen stays, and the live marker
+    // is heard again.
+    if (this._started && !this._unsubscribe) this._subscribe();
     window.addEventListener("click", this._onOutside);
     window.addEventListener("keydown", this._onKey);
   }
@@ -337,9 +485,6 @@ class LatencySentinelPanel extends HTMLElement {
       this._unsubscribe();
       this._unsubscribe = null;
     }
-    // Opened again, the page subscribes again.
-    this._started = false;
-    this.shadowRoot.replaceChildren();
     window.removeEventListener(UPDATED_EVENT, this._onUpdated);
     window.removeEventListener("click", this._onOutside);
     window.removeEventListener("keydown", this._onKey);
@@ -351,21 +496,227 @@ class LatencySentinelPanel extends HTMLElement {
     this._menu = document.createElement("ha-menu-button");
     this._menu.hass = this._hass;
     this._menu.narrow = this._narrow;
-    this._version = el("span", { class: "version" });
-    root.append(el("div", { class: "toolbar" }, this._menu, "Latency Sentinel", this._version));
+    // Print, then the ⋮ menu, at the top right as on Home Assistant's own
+    // pages and Device Sentinel's (rule DASH-12). The toolbar is not part
+    // of a printout.
+    const printer = el("button", {
+      class: "print", type: "button", title: "Print this page", "aria-label": "Print this page", onclick: () => this._print(),
+    }, svg("svg", { width: "24", height: "24", viewBox: "0 0 24 24", "aria-hidden": "true" },
+      svg("path", { d: PRINTER_PATH, fill: "currentColor" })));
+    this._moreMenu = el("div", { class: "menu", role: "menu", hidden: "" },
+      el("button", { type: "button", role: "menuitem", class: "settings", onclick: () => {
+        this._toggleMore(false);
+        this._navigate(SETTINGS_PATH);
+      } }, "Settings"));
+    this._moreButton = el("button", { class: "dots", type: "button", "aria-label": "More actions", "aria-haspopup": "menu",
+      "aria-expanded": "false", title: "More actions", onclick: (ev) => { ev.stopPropagation(); this._toggleMore(); } },
+    svg("svg", { width: "24", height: "24", viewBox: "0 0 24 24", "aria-hidden": "true" },
+      svg("path", { d: DOTS_PATH, fill: "currentColor" })));
+    this._moreNote = el("span", { class: "note", role: "status" });
+    root.append(el("div", { class: "toolbar" }, this._menu, "Latency Sentinel", this._moreNote, printer,
+      el("div", { class: "more" }, this._moreButton, this._moreMenu)));
+
     this._stale = el("div", { class: "card notice updated", role: "status", hidden: "" },
       el("span", {}, "Latency Sentinel was updated. Reload this page to use the new version."),
       el("button", { class: "pill", type: "button", onclick: () => window.location.reload() }, "Reload"));
     this._notice = el("div", { class: "card notice warn", hidden: "" });
+    this._statusRow = el("section", { class: "status", "aria-label": "Status" });
+    this._refreshButton = el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh");
+    this._monitorButton = el("button", { class: "pill", type: "button", hidden: "", onclick: () => this._monitoring() }, "");
     this._asOf = el("span", { class: "asof" });
-    // The period chip sits with Refresh, above the figures it changes,
-    // so it is there on a day with nothing to list.
+    // The period chip sits with Refresh, above what it changes, so it is
+    // there on a day with nothing to list.
     this._periodBox = el("span", { class: "chip-box" });
-    const actions = el("div", { class: "actions" },
-      el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh"), this._periodBox, this._asOf);
-    this._figures = el("section", { class: "figures", "aria-label": "Today" });
-    this._list = el("section", { class: "card list", "aria-label": "Today's stalls" });
-    root.append(el("div", { class: "body" }, this._stale, this._notice, actions, this._figures, this._list));
+    this._confirm = el("div", { class: "confirm", role: "alertdialog", hidden: "" });
+    const actions = el("section", { class: "actions", "aria-label": "Actions" },
+      this._refreshButton, this._monitorButton, this._periodBox, this._asOf);
+    this._tabRow = el("div", { class: "tabs", role: "tablist", "aria-label": "Reports" });
+    this._figures = el("section", { class: "figures", "aria-label": "Figures" });
+    this._list = el("section", { class: "list", "aria-label": "Stalls" });
+    this._causes = el("section", { class: "causes", "aria-label": "What's causing it" });
+    this._pane = el("div", { class: "pane", role: "tabpanel" });
+    // The release running, linked to its notes, at the foot of every view
+    // (rule DASH-12).
+    this._release = el("p", { class: "release" });
+    this._body = el("div", { class: "body" }, this._stale, this._notice,
+      el("div", { class: "head" }, this._statusRow, actions), this._confirm,
+      el("div", { class: "card" }, this._tabRow, this._pane), this._release);
+    root.append(this._body);
+    if (this._updated) this._stale.hidden = false;
+    this._paintTabs();
+    this._paintPane();
+  }
+
+  _paintTabs() {
+    this._tabRow.replaceChildren(...TABS.map((name) => el("button", {
+      class: "tab", type: "button", role: "tab", "aria-selected": String(name === this._tab),
+      onclick: () => { if (name !== this._tab) this._navigate(this._tabPath(name)); },
+    }, name)));
+  }
+
+  _paintPane() {
+    if (this._tab === "What's Causing It") {
+      this._pane.replaceChildren(this._causes);
+      this._paintCauses();
+    } else {
+      this._pane.replaceChildren(this._figures, this._list);
+      this._paintList();
+    }
+  }
+
+  // What's causing it (rule DASH-13): each cause's stalls, time held up
+  // and share of it, longest and typical, largest share first, for the
+  // period chosen. A cause's name opens the Stalls view on its stalls.
+  _paintCauses() {
+    const today = this._today;
+    if (!today) {
+      this._causes.replaceChildren();
+      return;
+    }
+    const period = periodOf(today.period);
+    const title = el("h2", {}, "What's Causing It");
+    const rows = today.by_cause || [];
+    if (!rows.length) {
+      this._causes.replaceChildren(title, el("p", { class: "muted" }, period.none));
+      return;
+    }
+    const held = today.held_seconds || 0;
+    const summary = el("p", { class: "summary" },
+      `${period.label}: ${plural(today.stalls, "stall", "stalls")}, ${fmtSeconds(held)} held up`
+      + (today.start_up_stalls ? `, and ${today.start_up_stalls} while Home Assistant started.` : "."));
+    const body = rows.map((row) => {
+      const cause = today.causes[row.cause];
+      const share = held > 0 ? (row.held_seconds / held) * 100 : 0;
+      const bar = el("div", { class: "bar" }, el("div", {}));
+      bar.firstChild.style.width = `${Math.min(share, 100)}%`;
+      const link = el("a", { class: "cause", href: this._tabPath("Stalls"), onclick: (ev) => {
+        ev.preventDefault();
+        this._filters = { longer: 0, kind: "all", cause: cause.name };
+        this._shownCount = this._pageSize || Infinity;
+        this._remember();
+        this._navigate(this._tabPath("Stalls"));
+      } }, cause.name);
+      return el("tr", {},
+        el("td", {}, link, row.start_up_stalls ? el("span", { class: "tag" }, `and ${row.start_up_stalls} while starting`) : null),
+        el("td", { class: "num" }, thousands(row.stalls)),
+        el("td", { class: "num" }, row.stalls ? fmtSeconds(row.held_seconds) : "None"),
+        el("td", {}, el("div", { class: "share" }, bar, el("span", { class: "pct" }, `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`))),
+        el("td", { class: `num ${row.stalls ? lengthBand(row.longest_seconds) : ""}` }, row.stalls ? fmtSeconds(row.longest_seconds) : "None"),
+        el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"));
+    });
+    this._causes.replaceChildren(title, summary, el("div", { class: "wide" }, el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "What Was Running"), el("th", { class: "num" }, "Stalls"), el("th", { class: "num" }, "Time Held Up"),
+        el("th", {}, "Share"), el("th", { class: "num" }, "Longest"), el("th", { class: "num" }, "Typical"))),
+      el("tbody", {}, body))));
+  }
+
+  _toggleMore(open) {
+    const show = open === undefined ? this._moreMenu.hidden : open;
+    this._moreMenu.hidden = !show;
+    this._moreButton.setAttribute("aria-expanded", show ? "true" : "false");
+  }
+
+  // The view on screen, copied into a frame off the side of the screen
+  // and printed from there, so the printout holds only the view and not
+  // Home Assistant's sidebar and bars (rule DASH-12). Built with DOM
+  // calls, as the rest of the page is: nothing is written as markup.
+  _print() {
+    const view = this._tab === "Stalls" && this._today ? periodOf(this._today.period).title : this._tab;
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("tabindex", "-1");
+    frame.style.cssText = "position:fixed;left:-10000px;top:0;width:1100px;height:600px;border:0;opacity:0";
+    document.body.append(frame);
+    const doc = frame.contentDocument;
+    doc.title = `Latency Sentinel: ${view}`;
+    const style = doc.createElement("style");
+    style.textContent = STYLE + PRINT_STYLE;
+    doc.head.append(style);
+    const head = doc.createElement("div");
+    head.className = "printhead";
+    const title = doc.createElement("h1");
+    title.textContent = `Latency Sentinel: ${view}`;
+    const when = doc.createElement("p");
+    when.textContent = `${this._readAt ? `Data as of ${longMoment(this._readAt)}. ` : ""}Printed ${longMoment(new Date())}.`;
+    head.append(title, when);
+    doc.body.append(head, doc.importNode(this._pane, true));
+    const tabTitle = document.title;
+    const done = () => {
+      document.title = tabTitle;
+      frame.remove();
+    };
+    frame.contentWindow.addEventListener("afterprint", done);
+    // A browser names a saved PDF after the tab's title, so the tab
+    // carries the name for the moment of printing.
+    document.title = `Latency Sentinel - ${view}`;
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+    document.title = tabTitle;
+    // A browser that sends no afterprint keeps the frame until the next
+    // print, which removes it first.
+    if (this._printFrame && this._printFrame !== frame) this._printFrame.remove();
+    this._printFrame = frame;
+  }
+
+  // Monitoring, turned on at once, or off after a question (rule DASH-11).
+  // The page turns the integration's own switch, so a person who is not
+  // an administrator is refused, the change is kept as an event, and the
+  // switch reads the same everywhere.
+  _monitoring() {
+    const status = this._status || {};
+    if (!status.monitoring) {
+      this._setMonitoring(true);
+      return;
+    }
+    this._confirm.replaceChildren(
+      el("span", {}, "Turn off monitoring? No stalls are recorded while it is off."),
+      el("button", { class: "pill", type: "button", onclick: () => this._setMonitoring(false) }, "Turn Off"),
+      el("button", { class: "pill", type: "button", onclick: () => { this._confirm.hidden = true; } }, "Cancel"));
+    this._confirm.hidden = false;
+  }
+
+  async _setMonitoring(on) {
+    this._confirm.hidden = true;
+    const entity = this._status && this._status.monitoring_entity;
+    if (!entity) return;
+    this._monitorButton.disabled = true;
+    try {
+      await this._hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: entity });
+    } catch (err) {
+      this._moreNote.textContent = `Monitoring was not changed: ${err.message || err.code || err}`;
+    }
+    this._monitorButton.disabled = false;
+    await this._refresh();
+  }
+
+  _paintHead() {
+    const status = this._status;
+    const part = (label, colour, words) => el("div", { class: "card part" },
+      el("div", { class: "label" }, label),
+      el("div", { class: "state" }, el("span", { class: "dot", style: colour ? `background:${colour}` : "" }), words));
+    const timing = TIMING[status.automation_timing] || [String(status.automation_timing || "off"), ""];
+    this._statusRow.replaceChildren(
+      part("Monitoring", status.monitoring ? "var(--success-color, #43a047)" : "", status.monitoring ? "on" : "off"),
+      part("Automation timing", timing[1], timing[0]));
+    this._monitorButton.hidden = !status.monitoring_entity;
+    this._monitorButton.textContent = status.monitoring ? "Turn Off Monitoring" : "Turn On Monitoring";
+    if (this._readAt) this._asOf.textContent = `As of ${longMoment(this._readAt)}`;
+    const release = status.release || {};
+    const words = typeof release.words === "string" ? release.words : "";
+    const url = typeof release.url === "string"
+      && release.url.startsWith("https://github.com/TheThinkingHome/latency_sentinel/releases/tag/") ? release.url : null;
+    this._release.replaceChildren(...(!words ? [] : url
+      ? [el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, words)] : [words]));
+  }
+
+  // Refresh lights as "Refresh: new data" once the server has kept
+  // something the page has not read: a stall, or something that happened
+  // (rule DASH-10). The page itself changes only when Refresh is pressed.
+  _paintRefresh() {
+    const fresh = this._latestMarker !== null && this._shownMarker !== null && this._latestMarker > this._shownMarker;
+    this._refreshButton.classList.toggle("new", fresh);
+    this._refreshButton.textContent = fresh ? "Refresh: new data" : "Refresh";
   }
 
   async _call(message) {
@@ -373,6 +724,7 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   async _refresh() {
+    this._refreshButton.disabled = true;
     try {
       const [status, today, stored] = await Promise.all([
         this._call({ type: "latency_sentinel/status" }),
@@ -383,27 +735,40 @@ class LatencySentinelPanel extends HTMLElement {
       ]);
       const chosen = stored && stored.value;
       CLOCK.locale = chosen && typeof chosen === "object" ? chosen : {};
-      this._version.textContent = `Version ${status.version}`;
+      this._status = status;
+      this._readAt = new Date();
       this._noteServed(status.panel);
+      this._shownMarker = status.marker;
+      if (this._latestMarker === null || this._latestMarker < status.marker) this._latestMarker = status.marker;
+      this._paintHead();
       this._paint(expand(today));
-      this._asOf.textContent = `As of ${fmtTime(new Date())}`;
     } catch (err) {
-      this._notice.replaceChildren(
-        err && err.code === "not_loaded"
-          ? "Latency Sentinel is not running. Check it on the Devices & Services page."
-          : "The figures could not be read. Press Refresh to try again.");
+      // What was on screen stays; the line says why it is not new.
+      this._notice.replaceChildren(err && err.code === "not_loaded"
+        ? "Latency Sentinel is not running. Check it on the Devices & Services page."
+        : "The figures could not be read. Press Refresh to try again.");
       this._notice.hidden = false;
+    } finally {
+      this._refreshButton.disabled = false;
+      this._paintRefresh();
     }
   }
 
   async _subscribe() {
     try {
       this._unsubscribe = await this._hass.connection.subscribeMessage(
-        (event) => this._noteServed(event && event.panel),
-        { type: "latency_sentinel/subscribe_panel" },
+        (event) => {
+          if (!event) return;
+          this._noteServed(event.panel);
+          if (Number.isFinite(event.marker)) {
+            this._latestMarker = event.marker;
+            this._paintRefresh();
+          }
+        },
+        { type: "latency_sentinel/subscribe_changes" },
       );
     } catch (err) {
-      // No banner from the server; Refresh still compares the file.
+      // Nothing live from the server; Refresh still reads it all.
       this._unsubscribe = null;
     }
   }
@@ -420,7 +785,8 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   _showStale() {
-    this._stale.hidden = false;
+    this._updated = true;
+    if (this._stale) this._stale.hidden = false;
   }
 
   _figure(label, value, sub, extra, band) {
@@ -433,7 +799,7 @@ class LatencySentinelPanel extends HTMLElement {
 
   _paint(today) {
     if (!today.monitoring) {
-      this._notice.replaceChildren("Monitoring is off. Turn on the Monitoring switch to record stalls.");
+      this._notice.replaceChildren("Monitoring is off. Press Turn On Monitoring to record stalls.");
       this._notice.hidden = false;
     } else {
       this._notice.hidden = true;
@@ -519,7 +885,7 @@ class LatencySentinelPanel extends HTMLElement {
 
   _repaint() {
     this._paintPeriod();
-    this._paintList();
+    this._paintPane();
     this._keepMenusOnScreen();
   }
 
@@ -623,7 +989,8 @@ class LatencySentinelPanel extends HTMLElement {
     }
     const body = visible.map((row) => row.event
       ? el("tr", { class: "event" },
-        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { colspan: "2" }, row.event.words))
+        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
+        el("td", { class: "what" }, row.event.words))
       : el("tr", {},
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay),
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
@@ -640,7 +1007,7 @@ class LatencySentinelPanel extends HTMLElement {
     const left = shown.length - stallsShown;
     if (left > 0) {
       const next = Math.min(this._pageSize || left, left);
-      more.push(el("div", { class: "more" },
+      more.push(el("div", { class: "pager" },
         el("span", { class: "shown" }, `Showing ${thousands(stallsShown)} of ${thousands(shown.length)} stalls`),
         el("button", { class: "pill", type: "button", onclick: () => {
           this._shownCount = stallsShown + next;
