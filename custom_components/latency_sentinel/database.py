@@ -33,7 +33,7 @@ from homeassistant.util import dt as dt_util
 
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
-from .const import LOGGER
+from .const import AUTOMATIONS_PAUSED, LOGGER
 from .events import Happening, happenings_from_rows
 
 FOLDER = "latency_sentinel"
@@ -192,12 +192,15 @@ class StoredRunSpan:
 
 
 @dataclass(slots=True)
-class TodayRecord:
-    """One day read back for the dashboard (rule DASH-02)."""
+class PeriodRecord:
+    """The days of a period read back for the dashboard, oldest first
+    (rules DASH-02, DASH-09): the stalls, the runs a stall touched, what
+    happened, and whether the budget paused automation timing."""
 
     stalls: list[StoredStall]
     runs: list[StoredRunSpan]
     happenings: list[Happening]
+    timing_paused: bool = False
 
 
 def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
@@ -502,28 +505,54 @@ class StallDatabase:
         async with self._lock:
             return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
 
-    async def async_load_today(self, local_date: date) -> TodayRecord:
-        """Read one day's stalls, the runs a stall touched, and what
-        happened, in a worker thread, for the dashboard (rule DASH-02)."""
+    async def async_load_period(self, since: datetime, until: datetime) -> PeriodRecord:
+        """Read what fell from `since` to `until` in a worker thread, for
+        the dashboard (rule DASH-02). The page needs no stall's stack, so
+        none is read."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_today_sync, local_date.isoformat())
+            return await self.hass.async_add_executor_job(self._load_period_sync, since, until)
 
-    def _load_today_sync(self, local_date: str) -> TodayRecord:
+    def _load_period_sync(self, since: datetime, until: datetime) -> PeriodRecord:
         connection = self._open_connection()
+        first = dt_util.as_local(since).date().isoformat()
+        last = dt_util.as_local(until).date().isoformat()
+
+        def inside(at: str) -> bool:
+            return since <= datetime.fromisoformat(at) <= until
+
+        stalls = [
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8])
+            for r in connection.execute(
+                "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+                " snapshots, look_seconds FROM stalls WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                (first, last),
+            )
+            if inside(r[1])
+        ]
         runs = []
         for name, started, trigger, conditions, actions, delayed_by, delaying in connection.execute(
             "SELECT name, started_utc, trigger_seconds, conditions_seconds, actions_seconds, delayed_by, delaying"
-            " FROM automation_runs WHERE local_date = ? AND stalled = 1 AND called_by IS NULL ORDER BY id",
-            (local_date,),
+            " FROM automation_runs WHERE local_date BETWEEN ? AND ? AND stalled = 1 AND called_by IS NULL"
+            " ORDER BY id",
+            (first, last),
         ):
             runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
                                  [*json.loads(delayed_by), *json.loads(delaying)]))
-        happenings = happenings_from_rows(
-            connection.execute(
-                "SELECT at_utc, kind, subject, detail FROM events WHERE local_date = ? ORDER BY id", (local_date,)
-            ).fetchall()
-        )
-        return TodayRecord(self._load_stalls_sync(local_date), runs, happenings)
+        happenings = [
+            happening
+            for happening in happenings_from_rows(
+                connection.execute(
+                    "SELECT at_utc, kind, subject, detail FROM events WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                    (first, last),
+                ).fetchall()
+            )
+            if since <= happening.at <= until
+        ]
+        paused = connection.execute(
+            "SELECT 1 FROM budget_steps WHERE local_date BETWEEN ? AND ? AND automation_timing = ? LIMIT 1",
+            (first, last, AUTOMATIONS_PAUSED),
+        ).fetchone() is not None
+        return PeriodRecord(stalls, runs, happenings, paused)
 
     async def async_load_versions(self) -> dict[str, str] | None:
         """The versions seen at the last start, or None at the first

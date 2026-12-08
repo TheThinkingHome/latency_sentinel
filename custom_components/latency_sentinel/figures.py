@@ -20,18 +20,20 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import IntegrationNotFound, async_get_integration
+from homeassistant.util import dt as dt_util
 
 from . import events
-from .const import AUTOMATIONS_PAUSED
+from .const import DOMAIN
 from .database import StoredRunSpan, StoredStall
+from .events import Happening
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
 
-# The newest stalls the page lists; the figures count them all, so a
-# house that stalls every few seconds still gets a page that opens
-# quickly (rule DASH-03).
-LISTED_AT_MOST = 500
+# The most stalls sent for one period, newest first; the figures count
+# them all. 14 days of a house stalling every few seconds stays a page
+# that opens at a press (rule DASH-09).
+LISTED_AT_MOST = 20000
 
 # Causes that are not an integration of their own, in the words the
 # page shows (rule DASH-04).
@@ -43,20 +45,21 @@ NAMES_NOT_INTEGRATIONS = {
 }
 
 
+_NAMES_KNOWN = f"{DOMAIN}_names_known"
+
+
 async def async_names(hass: HomeAssistant, domains: set[str]) -> dict[str, str]:
     """Each cause's name as Home Assistant shows it: an integration's own
-    name, or the words above. Names are looked up once and kept by Home
-    Assistant, so this reads no file after the first time."""
-    names: dict[str, str] = {}
-    for domain in domains:
-        if domain in NAMES_NOT_INTEGRATIONS:
-            names[domain] = NAMES_NOT_INTEGRATIONS[domain]
-            continue
+    name, or the words above. Each is looked up once a run and kept, so a
+    Refresh reads no file; a domain that is no integration this run, one
+    since removed, is kept by its domain and not looked for again."""
+    known: dict[str, str] = hass.data.setdefault(_NAMES_KNOWN, dict(NAMES_NOT_INTEGRATIONS))
+    for domain in domains - known.keys():
         try:
-            names[domain] = (await async_get_integration(hass, domain)).name
+            known[domain] = (await async_get_integration(hass, domain)).name
         except IntegrationNotFound:
-            names[domain] = domain
-    return names
+            known[domain] = domain
+    return {domain: known[domain] for domain in domains}
 
 
 def stall_kind(integration: str | None) -> str:
@@ -99,6 +102,8 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return f"{name} reloaded ({detail.removeprefix('reload_').replace('_', ' ')})"
     if kind == events.UPDATED:
         return f"{name} updated, {detail}"
+    if kind == events.ROLLED_BACK:
+        return f"{name} rolled back, {detail}"
     if kind == events.INSTALLED:
         return f"{name} installed, version {detail}" if detail else f"{name} installed"
     if kind == events.REMOVED:
@@ -114,74 +119,164 @@ def _event_words(kind: str, name: str, detail: str) -> str:
     return kind
 
 
-def _runs_during(stall: StoredStall, spans: list[tuple[datetime, datetime, StoredRunSpan]]) -> list[str]:
-    """The runs a stall touched: it fell in a run's working stretch, and
-    the run recorded its integration (rules AUTO-08, DASH-06)."""
-    ended = datetime.fromisoformat(stall.ended_utc)
-    began = ended - timedelta(seconds=stall.seconds)
-    integration = stall.integration or "unknown"
-    names: list[str] = []
-    for run_began, run_ended, run in spans:
-        if began <= run_ended and ended >= run_began and integration in run.integrations and run.name not in names:
-            names.append(run.name)
-    return names
+class _RunIndex:
+    """The runs a stall touched, found by its integration: each stall is
+    held only against the runs that recorded its integration (rules
+    AUTO-08, DASH-06)."""
+
+    def __init__(self, runs: list[StoredRunSpan]) -> None:
+        self._by_integration: dict[str, list[tuple[float, float, str]]] = {}
+        for run in runs:
+            began = datetime.fromisoformat(run.began_utc).timestamp()
+            ended = datetime.fromisoformat(run.ended_utc).timestamp()
+            for integration in set(run.integrations):
+                self._by_integration.setdefault(integration, []).append((began, ended, run.name))
+
+    def during(self, integration: str, ended: float, seconds: float) -> list[str]:
+        began = ended - seconds
+        names: list[str] = []
+        for run_began, run_ended, name in self._by_integration.get(integration, ()):
+            if began <= run_ended and ended >= run_began and name not in names:
+                names.append(name)
+        return names
 
 
-async def async_today(hass: HomeAssistant, watch: LoopWatch) -> dict[str, Any]:
-    """Today at a glance, every stall today, newest first, and what
-    happened in Home Assistant (rules DASH-03, DASH-06). Read from the
-    file in a worker thread (rule DASH-02)."""
-    record = await watch.async_today_record()
-    stalls = record.stalls
-    domains = {stall.integration or "unknown" for stall in stalls}
+# The periods the dashboard offers (rule DASH-09), each from a start to
+# now, but yesterday, which ends at midnight.
+PERIODS = ("today", "last_24_hours", "yesterday", "last_7_days", "last_14_days")
+
+
+def period_window(period: str, now: datetime) -> tuple[datetime, datetime]:
+    """A period's start and end in UTC: whole local days from midnight,
+    or the last 24 hours to the moment (rule DASH-09)."""
+    local = dt_util.as_local(now)
+    midnight = dt_util.start_of_local_day(local)
+    if period == "last_24_hours":
+        return now - timedelta(hours=24), now
+    if period == "yesterday":
+        return dt_util.as_utc(dt_util.start_of_local_day(midnight - timedelta(hours=12))), dt_util.as_utc(midnight)
+    days_back = {"last_7_days": 6, "last_14_days": 13}.get(period, 0)
+    first = dt_util.start_of_local_day((midnight - timedelta(days=days_back)).date())
+    return dt_util.as_utc(first), now
+
+
+async def async_period(hass: HomeAssistant, watch: LoopWatch, period: str = "today") -> dict[str, Any]:
+    """A period at a glance, every stall in it, newest first, and what
+    happened in Home Assistant (rules DASH-03, DASH-06, DASH-09). Read
+    from the file in a worker thread (rule DASH-02).
+
+    Every stall is sent, up to a safety limit, so the page's counts are
+    true to the whole period; each is a short row of numbers pointing
+    into the lists of names sent once beside them, which keeps 14 days
+    of a busy house small enough to send at a press."""
+    since, until = period_window(period, dt_util.utcnow())
+    record = await watch.async_period_record(since, until)
+    domains = {stall.integration or "unknown" for stall in record.stalls}
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
-    running = [stall for stall in stalls if not stall.during_start_up]
-    spans = [(datetime.fromisoformat(r.began_utc), datetime.fromisoformat(r.ended_utc), r) for r in record.runs]
     budget = watch.budget
     used = budget.used_percent
-    paused = watch.automations.mode == AUTOMATIONS_PAUSED or any(
-        step.automations == AUTOMATIONS_PAUSED for step in budget.steps_today
-    )
+    # Building the rows takes the longest, so it is done in a worker
+    # thread, on data no one else holds (rule DASH-02).
+    built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
     return {
+        "period": period,
+        "since": since.isoformat(),
+        "until": until.isoformat(),
         "monitoring": watch.monitoring,
-        # Stalls while Home Assistant starts are counted apart, as on
-        # the sensors (rule LOOP-04); the time held up and the longest
-        # count only those after it.
-        "stalls": len(running),
-        "start_up_stalls": len(stalls) - len(running),
-        "held_seconds": round(sum(stall.seconds for stall in running), 3),
-        "longest_seconds": round(max((stall.seconds for stall in running), default=0.0), 3),
+        **built["figures"],
         "own_seconds_per_hour": (
             round(watch.processor_seconds_per_hour, 2) if watch.processor_seconds_per_hour is not None else None
         ),
         "budget_seconds_per_hour": budget.seconds_per_hour_allowed,
         "budget_used_percent": round(used, 1) if used is not None else None,
-        # Runs are kept only while automation timing is on, so a day it
-        # was paused undercounts the stalls during an automation.
-        "automation_timing_paused_today": paused,
+        # Runs are kept only while automation timing is on, so a period
+        # it was paused in undercounts the stalls during an automation.
+        "automation_timing_paused": record.timing_paused,
         "listed_at_most": LISTED_AT_MOST,
-        "list": [
-            {
-                "ended": stall.ended_utc,
-                "seconds": round(stall.seconds, 3),
-                "during_start_up": stall.during_start_up,
-                "kind": stall_kind(stall.integration),
-                "cause": names[stall.integration or "unknown"],
-                "library": stall.library,
-                "look_seconds": stall.look_seconds,
-                "automations": _runs_during(stall, spans),
-            }
-            for stall in reversed(stalls[-LISTED_AT_MOST:])
-        ],
-        "events": [
-            {
-                "at": happening.at.isoformat(),
-                "kind": happening.kind,
-                "words": _event_words(happening.kind, names.get(happening.subject, happening.subject),
-                                      happening.detail),
-            }
-            for happening in reversed(record.happenings)
-        ],
+        # Each row: when it ended (milliseconds since 1970, UTC), its
+        # length in seconds, 1 if while starting, its cause and library
+        # by place in the lists below (-1 for none), and the automations
+        # it fell in.
+        "rows": built["rows"],
+        "causes": built["causes"],
+        "libraries": built["libraries"],
+        "automations": built["automations"],
+        "events": _events_in_words(record.happenings, names),
+    }
+
+
+# How many of the integrations slowest to set up are named beside
+# "Home Assistant started"; the rest are counted.
+SLOWEST_NAMED = 3
+
+
+def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list[dict[str, str]]:
+    """What happened, newest first, in plain words (rule EVT-02). The
+    integrations slow to set up are told with the start they belong to,
+    slowest first, so a restart is one line, not twenty."""
+    slow: dict[datetime, list[Happening]] = {}
+    for happening in happenings:
+        if happening.kind == events.SLOW_SET_UP:
+            slow.setdefault(happening.at, []).append(happening)
+    told = []
+    # Newest first; those of one moment keep the order they happened in.
+    for happening in sorted(happenings, key=lambda h: h.at, reverse=True):
+        if happening.kind == events.SLOW_SET_UP:
+            continue
+        words = _event_words(happening.kind, names.get(happening.subject, happening.subject), happening.detail)
+        if happening.kind == events.STARTED and slow.get(happening.at):
+            ranked = sorted(slow[happening.at], key=lambda h: -float(h.detail or 0))
+            named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
+            more = len(ranked) - SLOWEST_NAMED
+            words += f". Slowest to set up: {named}" + (f", and {more} more" if more > 0 else "")
+        told.append({"at": happening.at.isoformat(), "kind": happening.kind, "words": words})
+    return told
+
+
+def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dict[str, str]) -> dict[str, Any]:
+    """The period's figures and its rows, newest first, each pointing
+    into lists of names sent once (rule DASH-09). Run in a worker thread."""
+    running = [stall for stall in stalls if not stall.during_start_up]
+    index_of_runs = _RunIndex(runs)
+    causes: list[dict[str, str]] = []
+    cause_index: dict[str, int] = {}
+    libraries: list[str] = []
+    library_index: dict[str, int] = {}
+    automations: list[str] = []
+    automation_index: dict[str, int] = {}
+
+    def index(table: list, lookup: dict, key: str, entry: Any) -> int:
+        if key not in lookup:
+            lookup[key] = len(table)
+            table.append(entry)
+        return lookup[key]
+
+    rows = []
+    for stall in reversed(stalls[-LISTED_AT_MOST:]):
+        domain = stall.integration or "unknown"
+        ended = datetime.fromisoformat(stall.ended_utc).timestamp()
+        rows.append([
+            round(ended * 1000),
+            round(stall.seconds, 3),
+            1 if stall.during_start_up else 0,
+            index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(stall.integration)}),
+            index(libraries, library_index, stall.library, stall.library) if stall.library else -1,
+            [index(automations, automation_index, n, n) for n in index_of_runs.during(domain, ended, stall.seconds)],
+        ])
+    return {
+        "figures": {
+            # Stalls while Home Assistant starts are counted apart, as on
+            # the sensors (rule LOOP-04); the time held up and the longest
+            # count only those after it.
+            "stalls": len(running),
+            "start_up_stalls": len(stalls) - len(running),
+            "held_seconds": round(sum(stall.seconds for stall in running), 3),
+            "longest_seconds": round(max((stall.seconds for stall in running), default=0.0), 3),
+        },
+        "rows": rows,
+        "causes": causes,
+        "libraries": libraries,
+        "automations": automations,
     }

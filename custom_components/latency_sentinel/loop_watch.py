@@ -37,6 +37,7 @@ from .automations import AutomationWatch
 from .budget import Budget
 from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
 from .const import (
+    AUTOMATIONS_PAUSED,
     CHECK_INTERVAL_SECONDS,
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
@@ -48,7 +49,7 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
-from .database import Batch, DayRecord, StallDatabase, StoredStall, TodayRecord, run_span
+from .database import Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
 from .events import HappeningLog
 from .watchdog import LOOK_SECONDS, Watchdog
 
@@ -395,8 +396,11 @@ class LoopWatch:
             self.processor_seconds_per_hour = self.budget.measured_per_hour
         if local.minute == 0 and self._hour_mark is not None:
             used = self.own_processor_seconds()
-            self.last_hour = (used - self._hour_mark[0], self._hour_mark[1], now)
-            self._hour_mark = (used, now)
+            # Kept in UTC, as the diagnostics label it; the sensor shows
+            # it in local time.
+            at = dt_util.as_utc(now)
+            self.last_hour = (used - self._hour_mark[0], self._hour_mark[1], at)
+            self._hour_mark = (used, at)
             self._write_soon()
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
@@ -490,28 +494,40 @@ class LoopWatch:
         if self.database is not None:
             self.hass.async_create_task(self.async_write(), eager_start=False)
 
-    async def async_today_record(self) -> TodayRecord:
-        """Today as the dashboard needs it, oldest first: the stalls, the
-        runs a stall touched, and what happened (rule DASH-02). Those
-        written are read in a worker thread, then those not yet written
-        are added. The list held in memory stops at the day's limit
-        (rule LOOP-07); the file does not. Read while no write is under
-        way, so nothing is missed or counted twice."""
-        if self.database is None or self.today_date is None:
-            return TodayRecord([stall.stored() for stall in self.today_stalls], [], [])
+    async def async_period_record(self, since: datetime, until: datetime) -> PeriodRecord:
+        """A period as the dashboard needs it, oldest first: the stalls,
+        the runs a stall touched, and what happened from `since` to
+        `until` (rules DASH-02, DASH-09). Those written are read in a
+        worker thread, then those not yet written are added. The list
+        held in memory stops at the day's limit (rule LOOP-07); the file
+        does not. Read while no write is under way, so nothing is missed
+        or counted twice."""
+        def inside(at: datetime) -> bool:
+            return since <= at <= until
+
+        if self.database is None or not self.database.is_open:
+            return PeriodRecord([s.stored() for s in self.today_stalls if inside(s.ended)], [], [])
         async with self._write_lock:
-            day = self.today_date.isoformat()
-            record = await self.database.async_load_today(self.today_date)
-            # Yesterday's last ones wait for the first write after midnight.
-            record.stalls += [stored for stored in (s.stored() for s in self._unwritten_stalls) if stored.local_date == day]
+            record = await self.database.async_load_period(since, until)
+            record.stalls += [s.stored() for s in self._unwritten_stalls if inside(s.ended)]
             record.runs += [
                 run_span(run.name, run.started, run.trigger_seconds, run.conditions_seconds, run.actions_seconds,
                          [*run.delayed_by, *run.delaying])
                 for run in self.automations.unwritten
-                if run.stalled and run.called_by is None and run.local_date == day
+                if run.stalled and run.called_by is None and inside(run.started)
             ]
-            record.happenings += [h for h in self.happenings.unwritten if h.local_date == day]
+            record.happenings += [h for h in self.happenings.unwritten if inside(h.at)]
+            record.timing_paused = record.timing_paused or any(
+                step.automations == AUTOMATIONS_PAUSED and inside(step.at)
+                for step in [*self.budget.unwritten, *self.budget.steps_today]
+            ) or (self.automations.mode == AUTOMATIONS_PAUSED and until >= dt_util.utcnow() - timedelta(minutes=1))
             return record
+
+    async def async_today_record(self) -> PeriodRecord:
+        """Today, from local midnight until now (rule EVT-02)."""
+        now = dt_util.utcnow()
+        midnight = dt_util.start_of_local_day()
+        return await self.async_period_record(dt_util.as_utc(midnight), now)
 
     async def async_write(self) -> None:
         """Write the stalls not yet written and today's record, in one

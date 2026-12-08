@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from awesomeversion import AwesomeVersion, AwesomeVersionException
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
     ConfigEntry,
@@ -52,6 +53,7 @@ UNLOADED = "integration_unloaded"
 FAILED = "integration_failed"
 RELOADED = "reloaded"
 UPDATED = "updated"
+ROLLED_BACK = "rolled_back"
 INSTALLED = "installed"
 REMOVED = "removed"
 MONITORING_ON = "monitoring_on"
@@ -59,7 +61,8 @@ MONITORING_OFF = "monitoring_off"
 BACKUP_STARTED = "backup_started"
 BACKUP_FINISHED = "backup_finished"
 KINDS = (
-    STARTED, STOPPING, RESTART_ASKED, SLOW_SET_UP, LOADED, UNLOADED, FAILED, RELOADED, UPDATED, INSTALLED,
+    STARTED, STOPPING, RESTART_ASKED, SLOW_SET_UP, LOADED, UNLOADED, FAILED, RELOADED, UPDATED, ROLLED_BACK,
+    INSTALLED,
     REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED,
 )
 
@@ -174,6 +177,11 @@ class HappeningLog:
             self._last_state.pop(entry.entry_id, None)
             return
         state = entry.state
+        # A retry passes through setting up on its way back to retrying;
+        # that pass is no change, so a retrying integration is noted once,
+        # and again only when it loads or fails another way (rule EVT-04).
+        if state is ConfigEntryState.SETUP_IN_PROGRESS:
+            return
         if self._last_state.get(entry.entry_id) is state:
             return
         self._last_state[entry.entry_id] = state
@@ -208,10 +216,20 @@ class HappeningLog:
             if domain not in before:
                 self.note(INSTALLED, domain, version)
             elif before[domain] != version:
-                self.note(UPDATED, domain, f"{before[domain]} to {version}")
+                self.note(UPDATED if _newer(version, before[domain]) else ROLLED_BACK, domain,
+                          f"{before[domain]} to {version}")
         for domain, version in before.items():
             if domain not in now:
                 self.note(REMOVED, domain, version)
+
+
+def _newer(version: str, than: str) -> bool:
+    """Whether a version is newer than another; one that cannot be read
+    as a version counts as newer, as an update is the likelier change."""
+    try:
+        return bool(AwesomeVersion(version) > AwesomeVersion(than))
+    except AwesomeVersionException:
+        return True
 
 
 def happenings_from_rows(rows: list[tuple[str, str, str, str]]) -> list[Happening]:
