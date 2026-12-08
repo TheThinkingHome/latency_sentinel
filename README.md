@@ -19,10 +19,12 @@ Was Home Assistant busy doing something else? Did the automation get stuck on a 
 
 Latency Sentinel watches quietly in the background and saves a clear record of every slow moment so you can inspect it later.
 
-- **Catches Home Assistant stalls.** Whenever Home Assistant stops responding for a tenth of a second or more, Latency Sentinel logs when it happened, how long it lasted, and which integration was running. This includes whole-system pauses, such as Python pausing to clear memory.
+- **Catches Home Assistant stalls.** Whenever Home Assistant stops responding for a tenth of a second or more, Latency Sentinel logs when it happened, how long it lasted, and which integration was running. This includes whole-system pauses, such as Python pausing to clear memory, and memory cleared in the middle of an integration's work is noted beside its stall.
 - **Breaks down automations and scripts step by step.** Every run is timed from trigger to finish: startup delay, conditions, actions, and the three slowest steps, ignoring any delays you intentionally added. If a stall happens during a run, Latency Sentinel tells you whether Home Assistant held the automation up or the automation caused the stall. Scripts that an automation waits on are timed as part of that run.
+- **Shows it all on its own dashboard.** "Latency Sentinel" in the sidebar, for admins, laid out like [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel)'s. Five tabs: "Stalls", each stall with what was happening in Home Assistant between them; "Causes", each cause's share of the time Home Assistant was held up; "When", hour by hour; "Automations", each one's runs and the ones held up; and "Details", one stall down to the line of code that was running. Step back day by day through two weeks, or look at the last 24 hours, 7 days or 14 days. It reads its figures only when you open it or press Refresh.
 - **Gives you quick sensors and full details.** Check the **"Worst stall today"**, **"Last stall"**, and **"Automations delayed or delaying today"** sensors at a glance, or download the diagnostics file for the day's stalls and the runs they touched, in full.
 - **Keeps history across restarts.** Detailed stalls and runs are saved for 14 days, and daily totals are kept for a full year, so restarting Home Assistant won't wipe out your clues.
+- **Keeps a record of what happened.** Restarts, integrations loading or failing, reloads, updates and backups are kept beside the stalls for 14 days, so a slowdown can be lined up with what changed.
 - **Stays completely quiet.** Latency Sentinel never sends notifications. It simply keeps a record ready whenever you want to look.
 
 ## What's Planned
@@ -32,13 +34,13 @@ Latency Sentinel watches quietly in the background and saves a clear record of e
 | **Home Assistant stalls and what was running** | Working |
 | **Automations and scripts, stage by stage** | Working |
 | **Self-monitoring within a processor budget you set** | Working |
+| **A dashboard of its own** | Working |
 | **Work backed up waiting its turn inside Home Assistant** | Planned |
 | **Home Assistant's history falling behind** | Planned |
 | **Timers firing late** | Planned |
 | **Integrations slow to update** | Planned |
 | **Commands slow to leave Home Assistant** | Planned |
 | **Slow devices, meshes, or networks** | Planned: Latency Sentinel will flag them as the likely cause, pointing you to [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) to dig deeper |
-| **A dedicated dashboard** | Planned, once the underlying data is complete |
 
 ## The End Goal
 
