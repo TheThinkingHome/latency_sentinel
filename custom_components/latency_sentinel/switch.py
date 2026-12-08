@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/switch.py, Version: 0.0.2 (2026-12-03)
+# File: custom_components/latency_sentinel/switch.py, Version: 0.0.5 (2026-12-07)
 
 """The Monitoring switch: all of Latency Sentinel's watching, on or off.
 
@@ -26,6 +26,7 @@ from homeassistant.loader import async_get_integration
 from . import LatencySentinelConfigEntry
 from .const import DOMAIN
 from .entity import LatencySentinelEntity
+from .events import MONITORING_OFF, MONITORING_ON
 
 
 async def async_setup_entry(
@@ -60,12 +61,16 @@ class MonitoringSwitch(LatencySentinelEntity, SwitchEntity, RestoreEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Start watching, for an administrator or an automation."""
         await self._check_administrator()
+        if not self.watch.monitoring:
+            self.watch.happenings.note(MONITORING_ON)
         self.watch.start()
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Stop watching, for an administrator or an automation."""
         await self._check_administrator()
+        if self.watch.monitoring:
+            self.watch.happenings.note(MONITORING_OFF)
         self.watch.stop()
         self.async_write_ha_state()
         await self.watch.async_write()

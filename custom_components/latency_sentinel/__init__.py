@@ -69,6 +69,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     watch.automations.restore(*await database.async_load_automations(today))
     watch.budget.restore_steps(await database.async_load_budget_steps(today))
     entry.runtime_data = watch
+    # What happened in Home Assistant (rules EVT-01, EVT-02): listen from
+    # now until unload, and keep any update since the last start.
+    watch.happenings.own_entry_id = entry.entry_id
+    watch.happenings.start()
+    entry.async_on_unload(watch.happenings.stop)
+    versions = await watch.happenings.async_versions_now()
+    if database.is_open:
+        watch.happenings.compare_versions(await database.async_load_versions(), versions)
+        await database.async_save_versions(versions)
 
     @callback
     def _stop_with_home_assistant(event: Event) -> None:

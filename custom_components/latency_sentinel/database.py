@@ -5,7 +5,8 @@
 # File: custom_components/latency_sentinel/database.py, Version: 0.0.5 (2026-12-07)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
-and each automation run.
+each automation run, the budget's steps and what happened in Home
+Assistant.
 
 Every touch of the file, opening, reading and writing, runs in Home
 Assistant's worker threads, never on the event loop, so the file can
@@ -33,6 +34,7 @@ from homeassistant.util import dt as dt_util
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .const import LOGGER
+from .events import Happening, happenings_from_rows
 
 FOLDER = "latency_sentinel"
 FILE = "latency_sentinel.db"
@@ -44,7 +46,7 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # or caused by it; layout 4 keeps script runs beside them; layout 5 keeps
 # each run's three longest steps; layout 6 keeps the watchdog's look
 # with each stall, and the budget's steps.
-LAYOUT_VERSION = 6
+LAYOUT_VERSION = 7
 
 # How long each record is kept (rule STOR-06).
 STALLS_KEPT_DAYS = 14
@@ -121,6 +123,15 @@ CREATE TABLE IF NOT EXISTS budget_steps (
     budget_used_percent REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS budget_steps_by_date ON budget_steps (local_date);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    at_utc TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_by_date ON events (local_date);
 """
 
 
@@ -166,6 +177,27 @@ class Batch:
     days: list[DayRecord] = field(default_factory=list)
     runs: list[AutomationRun] = field(default_factory=list)
     steps: list[BudgetStep] = field(default_factory=list)
+    happenings: list[Happening] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class StoredRunSpan:
+    """A run a stall touched, as the dashboard needs it: when it ran and
+    which integrations' stalls fell in it (rule DASH-03)."""
+
+    name: str
+    began_utc: str
+    ended_utc: str
+    integrations: list[str]
+
+
+@dataclass(slots=True)
+class TodayRecord:
+    """One day read back for the dashboard (rule DASH-02)."""
+
+    stalls: list[StoredStall]
+    runs: list[StoredRunSpan]
+    happenings: list[Happening]
 
 
 def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
@@ -267,6 +299,11 @@ class StallDatabase:
                 extra.unlink()
         self.damaged_set_aside += 1
         LOGGER.warning("The database could not be read (%s); it was set aside as %s and a new one started", error, aside.name)
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the file is open."""
+        return self._connection is not None
 
     def _open_connection(self) -> sqlite3.Connection:
         if self._connection is None:
@@ -376,6 +413,12 @@ class StallDatabase:
                         step.automations, step.seconds_per_hour, step.used_percent,
                     ),
                 )
+            for happening in batch.happenings:
+                connection.execute(
+                    "INSERT INTO events (local_date, at_utc, kind, subject, detail) VALUES (?, ?, ?, ?, ?)",
+                    (happening.local_date, happening.at.isoformat(), happening.kind, happening.subject,
+                     happening.detail),
+                )
             for day in batch.days:
                 connection.execute(
                     "INSERT INTO days (local_date, checks, lateness, processor_seconds) VALUES (?, ?, ?, ?)"
@@ -388,6 +431,7 @@ class StallDatabase:
             connection.execute("DELETE FROM stalls WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM automation_runs WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM budget_steps WHERE local_date < ?", (stalls_from,))
+            connection.execute("DELETE FROM events WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
             # The time of this write, kept in the file so it survives a
@@ -438,6 +482,7 @@ class StallDatabase:
             "days_kept": connection.execute("SELECT COUNT(*) FROM days").fetchone()[0],
             "automation_runs_kept": connection.execute("SELECT COUNT(*) FROM automation_runs").fetchone()[0],
             "budget_steps_kept": connection.execute("SELECT COUNT(*) FROM budget_steps").fetchone()[0],
+            "events_kept": connection.execute("SELECT COUNT(*) FROM events").fetchone()[0],
         }
 
     def _close_sync(self) -> None:
@@ -457,11 +502,50 @@ class StallDatabase:
         async with self._lock:
             return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
 
-    async def async_load_stalls(self, local_date: date) -> list[StoredStall]:
-        """Read one day's stalls in a worker thread, for the dashboard
-        (rule DASH-02)."""
+    async def async_load_today(self, local_date: date) -> TodayRecord:
+        """Read one day's stalls, the runs a stall touched, and what
+        happened, in a worker thread, for the dashboard (rule DASH-02)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_stalls_sync, local_date.isoformat())
+            return await self.hass.async_add_executor_job(self._load_today_sync, local_date.isoformat())
+
+    def _load_today_sync(self, local_date: str) -> TodayRecord:
+        connection = self._open_connection()
+        runs = []
+        for name, started, trigger, conditions, actions, delayed_by, delaying in connection.execute(
+            "SELECT name, started_utc, trigger_seconds, conditions_seconds, actions_seconds, delayed_by, delaying"
+            " FROM automation_runs WHERE local_date = ? AND stalled = 1 AND called_by IS NULL ORDER BY id",
+            (local_date,),
+        ):
+            runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
+                                 [*json.loads(delayed_by), *json.loads(delaying)]))
+        happenings = happenings_from_rows(
+            connection.execute(
+                "SELECT at_utc, kind, subject, detail FROM events WHERE local_date = ? ORDER BY id", (local_date,)
+            ).fetchall()
+        )
+        return TodayRecord(self._load_stalls_sync(local_date), runs, happenings)
+
+    async def async_load_versions(self) -> dict[str, str] | None:
+        """The versions seen at the last start, or None at the first
+        (rule EVT-02)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_versions_sync)
+
+    def _load_versions_sync(self) -> dict[str, str] | None:
+        row = self._open_connection().execute("SELECT value FROM meta WHERE key = 'versions'").fetchone()
+        return json.loads(row[0]) if row else None
+
+    async def async_save_versions(self, versions: dict[str, str]) -> None:
+        """Keep the versions seen at this start."""
+        async with self._lock:
+            await self.hass.async_add_executor_job(self._save_versions_sync, versions)
+
+    def _save_versions_sync(self, versions: dict[str, str]) -> None:
+        self._open_connection().execute(
+            "INSERT INTO meta (key, value) VALUES ('versions', ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (json.dumps(versions, sort_keys=True),),
+        )
 
     async def async_load_budget_steps(self, local_date: date) -> list[BudgetStep]:
         """Read back the day's budget steps in a worker thread
@@ -568,3 +652,18 @@ def _run_from_row(r: Any) -> AutomationRun:
         r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
         slowest_steps=steps,
     )
+
+
+def run_span(
+    name: str,
+    started: datetime,
+    trigger_seconds: float | None,
+    conditions_seconds: float,
+    actions_seconds: float,
+    integrations: list[str],
+) -> StoredRunSpan:
+    """The stretch a run worked in, as its stalls were judged (rule
+    AUTO-08): from its trigger to the end of its actions."""
+    began = started - timedelta(seconds=trigger_seconds or 0.0)
+    ended = started + timedelta(seconds=conditions_seconds + actions_seconds)
+    return StoredRunSpan(name, began.isoformat(), ended.isoformat(), integrations)

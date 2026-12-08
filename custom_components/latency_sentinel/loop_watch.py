@@ -48,7 +48,8 @@ from .const import (
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
-from .database import Batch, DayRecord, StallDatabase, StoredStall
+from .database import Batch, DayRecord, StallDatabase, StoredStall, TodayRecord, run_span
+from .events import HappeningLog
 from .watchdog import LOOK_SECONDS, Watchdog
 
 # How long after a late check the watchdog's report of the same stall
@@ -160,6 +161,10 @@ class LoopWatch:
         self.processor_seconds_per_hour: float | None = None
         self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held)
         self.automations = AutomationWatch(hass, lambda: self.today_stalls)
+        # What happened in Home Assistant, kept beside the stalls (rule
+        # EVT-01). It listens from setup to unload, whether or not
+        # Monitoring is on.
+        self.happenings = HappeningLog(hass)
         self.budget = Budget(self, DEFAULT_BUDGET_SECONDS, DEFAULT_FULL_DETAIL)
 
     @property
@@ -485,20 +490,28 @@ class LoopWatch:
         if self.database is not None:
             self.hass.async_create_task(self.async_write(), eager_start=False)
 
-    async def async_stalls_today(self) -> list[StoredStall]:
-        """Every stall today, oldest first: those written, read in a worker
-        thread, then those not yet written (rule DASH-02). The list held
-        in memory stops at the day's limit (rule LOOP-07); the file does
-        not. Read while no write is under way, so none is missed or
-        counted twice."""
+    async def async_today_record(self) -> TodayRecord:
+        """Today as the dashboard needs it, oldest first: the stalls, the
+        runs a stall touched, and what happened (rule DASH-02). Those
+        written are read in a worker thread, then those not yet written
+        are added. The list held in memory stops at the day's limit
+        (rule LOOP-07); the file does not. Read while no write is under
+        way, so nothing is missed or counted twice."""
         if self.database is None or self.today_date is None:
-            return [stall.stored() for stall in self.today_stalls]
+            return TodayRecord([stall.stored() for stall in self.today_stalls], [], [])
         async with self._write_lock:
-            day = self.today_date
-            written = await self.database.async_load_stalls(day)
-            # Yesterday's last stalls wait for the first write after midnight.
-            waiting = [stall.stored() for stall in self._unwritten_stalls]
-            return [*written, *(stall for stall in waiting if stall.local_date == day.isoformat())]
+            day = self.today_date.isoformat()
+            record = await self.database.async_load_today(self.today_date)
+            # Yesterday's last ones wait for the first write after midnight.
+            record.stalls += [stored for stored in (s.stored() for s in self._unwritten_stalls) if stored.local_date == day]
+            record.runs += [
+                run_span(run.name, run.started, run.trigger_seconds, run.conditions_seconds, run.actions_seconds,
+                         [*run.delayed_by, *run.delaying])
+                for run in self.automations.unwritten
+                if run.stalled and run.called_by is None and run.local_date == day
+            ]
+            record.happenings += [h for h in self.happenings.unwritten if h.local_date == day]
+            return record
 
     async def async_write(self) -> None:
         """Write the stalls not yet written and today's record, in one
@@ -513,8 +526,12 @@ class LoopWatch:
             days = [*self._unwritten_days, self._day_record()]
             runs = list(self.automations.unwritten)
             steps = list(self.budget.unwritten)
-            written = await database.async_write(Batch([stall.stored() for stall in stalls], days, runs, steps))
+            happenings = list(self.happenings.unwritten)
+            written = await database.async_write(
+                Batch([stall.stored() for stall in stalls], days, runs, steps, happenings)
+            )
             if written:
+                del self.happenings.unwritten[: len(happenings)]
                 del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]
                 del self._unwritten_days[: len(days) - 1]
