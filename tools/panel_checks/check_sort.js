@@ -16,7 +16,7 @@ const kinds = (root) => rows(root).map((row) => (row.classList.contains("event")
   check("Newest first at the start", heading(root, "Ended").classList.contains("on") && text(heading(root, "Ended")).endsWith("↓"));
   check("Its column marked as sorted", heading(root, "Ended").parentElement.getAttribute("aria-sort") === "descending");
   check("Events between the stalls", kinds(root).filter((kind) => kind === "event").length === periodOf("full").events.length, kinds(root));
-  const words = rows(root).filter((row) => row.classList.contains("event")).map((row) => text(row.children[1]));
+  const words = rows(root).filter((row) => row.classList.contains("event")).map((row) => text(row.querySelector("td.what")));
   check("Events in plain words", words.includes("Automation reloaded") && words.includes("Home Assistant updated, 2026.11.3 to 2026.12.0"), words);
   const stamps = rows(root).map((row) => row.children[0].textContent);
   check("Every row has its time", stamps.every((stamp) => /\d{1,2}:\d{2}:\d{2}/.test(stamp)), stamps);

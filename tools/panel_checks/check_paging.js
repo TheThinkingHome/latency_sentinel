@@ -9,8 +9,8 @@ const { check, open, newWindow, text, stallRows, chip, menuItems, choose, settle
 
 const busy = periodOf("busy", "last_7_days");
 const total = busy.list.length;
-const footer = (root) => root.querySelector(".more");
-const button = (root, words) => [...root.querySelectorAll(".more button")].find((b) => text(b).startsWith(words));
+const footer = (root) => root.querySelector(".pager");
+const button = (root, words) => [...root.querySelectorAll(".pager button")].find((b) => text(b).startsWith(words));
 const fmt = (n) => n.toLocaleString("en-US");
 const remember = (tab, more) => tab.window.localStorage.setItem("latency_sentinel.today", JSON.stringify({ period: "last_7_days", ...more }));
 

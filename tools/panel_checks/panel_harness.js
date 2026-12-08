@@ -53,10 +53,15 @@ function newWindow() {
 // replies in payloads.json; `change` may alter a copy of a reply;
 // `stored` is the viewer's time choices as Home Assistant stores them
 // (undefined for none saved); `served` the hash the server says it serves.
-// `pushed` is what the server sends a tab that subscribes, as Home
-// Assistant's frontend subscribes again on each reconnect; `subscriptions`
-// collects each one so a check can push more or see it ended.
-async function open(house = "full", { window, errors, change, stored, served, pushed, locale, language = "en", fail } = {}) {
+// `pushed` is the page hash the server sends a tab that subscribes, and
+// `marker` the change marker it sends with it (the status says 100), as
+// Home Assistant's frontend subscribes again on each reconnect;
+// `subscriptions` collects each one so a check can push more or see it
+// ended. `route` is the address Home Assistant gives the panel; `services`
+// collects each service the page calls.
+async function open(house = "full", {
+  window, errors, change, stored, served, pushed, marker = 100, locale, language = "en", fail, route, refuse,
+} = {}) {
   if (!window) ({ window, errors } = newWindow());
   const panel = window.document.createElement("latency-sentinel-panel");
   panel.narrow = false;
@@ -64,7 +69,13 @@ async function open(house = "full", { window, errors, change, stored, served, pu
   const asked = [];
   const periods = [];
   const subscriptions = [];
+  const services = [];
+  panel.route = route || { prefix: "/latency-sentinel", path: "" };
   panel.hass = {
+    callService: async (domain, service, data) => {
+      services.push({ domain, service, data });
+      if (refuse) throw refuse;
+    },
     config: { time_zone: "America/Guayaquil", language },
     // What the browser says; the page must not follow it (rule DASH-08).
     locale: locale || { language: "en", time_format: "12" },
@@ -74,7 +85,7 @@ async function open(house = "full", { window, errors, change, stored, served, pu
         if (fail) throw fail;
         const subscription = { callback, message, ended: false };
         subscriptions.push(subscription);
-        callback({ panel: pushed === undefined ? DIGEST : pushed });
+        callback({ panel: pushed === undefined ? DIGEST : pushed, marker });
         return () => { subscription.ended = true; };
       },
       sendMessagePromise: async (message) => {
@@ -90,7 +101,10 @@ async function open(house = "full", { window, errors, change, stored, served, pu
           ? payloads[house].periods[message.period] || payloads[house].periods.today
           : payloads[house][kind];
         const reply = JSON.parse(JSON.stringify(source));
-        if (kind === "status") reply.panel = served === undefined ? DIGEST : served;
+        if (kind === "status") {
+          reply.panel = served === undefined ? DIGEST : served;
+          reply.marker = 100;
+        }
         // A check changes a period's reply by the name the page used for
         // it before periods: "today".
         const changing = change && (change[kind] || (kind === "period" && change.today));
@@ -98,8 +112,17 @@ async function open(house = "full", { window, errors, change, stored, served, pu
       },
     },
   };
+  // Home Assistant's router, as far as the page needs it: an address
+  // under the panel becomes its route, and every address is collected.
+  const navigated = [];
+  window.addEventListener("location-changed", () => {
+    const where = window.location.pathname;
+    navigated.push(where);
+    const prefix = panel.route.prefix;
+    if (where === prefix || where.startsWith(`${prefix}/`)) panel.route = { prefix, path: where.slice(prefix.length) };
+  });
   await settle();
-  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods };
+  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods, services, navigated };
 }
 
 // A period's reply with its rows written out by name, as the page does.
@@ -137,7 +160,7 @@ function chip(root, words) {
   return [...root.querySelectorAll("button.chip")].find((button) => text(button).startsWith(words));
 }
 function menuItems(root) {
-  return [...root.querySelectorAll(".menu button")].map((button) => ({
+  return [...root.querySelectorAll(".chips .menu button, .chip-box .menu button")].map((button) => ({
     button,
     label: text(button.firstChild),
     count: Number(text(button.lastChild).replace(/[(),]/g, "")),

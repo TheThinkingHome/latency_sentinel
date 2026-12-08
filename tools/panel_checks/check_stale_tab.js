@@ -25,7 +25,7 @@ const { SOURCE } = require("./panel_harness");
 
   console.log("Without pressing Refresh");
   let opened = await open("full");
-  check("The page subscribes", opened.subscriptions.length === 1 && opened.subscriptions[0].message.type === "latency_sentinel/subscribe_panel");
+  check("The page subscribes", opened.subscriptions.length === 1 && opened.subscriptions[0].message.type === "latency_sentinel/subscribe_changes");
   check("This file pushed: no banner", staleLine(opened.root).hidden);
   // Home Assistant restarts after an update; its frontend reconnects and
   // subscribes again, and the new server names the new file.

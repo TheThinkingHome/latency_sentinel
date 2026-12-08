@@ -17,7 +17,7 @@ const STRAY = /\b(null|undefined|NaN)\b|\[object/;
       if (!button) continue;
       button.click();
       await settle();
-      check(`Nothing stray with ${words} open`, !STRAY.test(text(root.querySelector(".menu"))), text(root.querySelector(".menu")));
+      check(`Nothing stray with ${words} open`, root.querySelector(".chips .menu, .chip-box .menu") !== null && !STRAY.test(text(root.querySelector(".chips .menu, .chip-box .menu"))), text(root.querySelector(".chips .menu, .chip-box .menu")));
       button.click();
       await settle();
     }
