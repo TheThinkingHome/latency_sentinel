@@ -74,7 +74,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-09 Periods and the List Shown So Many at a Time
 
-**A chip beside Refresh chooses the period: "Today", "Last 24 hours", "Yesterday", "Last 7 days" or "Last 14 days". Today, Yesterday and the last 7 and 14 days are whole days from midnight in Home Assistant's time zone; the last 24 hours run to the moment. The chip is there on a day with nothing to list, and the period is remembered in the browser.**
+**A chip in the period row at the top of every view chooses the period: "One day" (today, or a day stepped to, rule DASH-14), "Last 24 hours", "Last 7 days" or "Last 14 days". A day, and the last 7 and 14 days, are whole days from midnight in Home Assistant's time zone; the last 24 hours run to the moment. The row is there on a day with nothing to list, and the period is remembered in the browser; a day stepped to is not.**
 - **Each stall in the period is sent,** as a short row of numbers pointing into lists of names sent once, so the chips' counts are true to the whole period and 14 days of a busy house stays small: on James's house, 6 days and 1,846 stalls are 62 KB, and 14 days of 4,211 stalls are 133 KB.
 - **The list shows so many at a time:** 100, 200, 500 or 1,000, or all at once, 200 at first and remembered. Below the list, "Showing 200 of 1,846 stalls" with "Show 200 more", or "Show the last 46" on the last page, and "Show all". A chip, a sort or a period starts again from the first page. What happened in Home Assistant shows among the stalls shown.
 - **The cost, measured on James's house** (build machine, monitoring stopped so only the Refresh counts): the event loop's share of one Refresh is 0.5 ms for today and 2.4 ms for 14 days of 4,211 stalls; the rest, reading and building the rows, takes up to 47 ms in a worker thread. Drawing every row is the browser's work alone: 4,247 rows take about 0.7 s on a desktop and 2.4 s on a phone-speed processor.
@@ -98,9 +98,10 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-12 The Frame Device Sentinel's Users Know
 
-**The page is laid out as Device Sentinel's, so a person who uses one knows the other.**
+**The page is laid out as Device Sentinel's, so a person who uses one knows the other.** It takes the full width of the screen, and its text is Device Sentinel's size: tables 15 px with headings 13 px in capitals, section titles 16 px, chips 14 px, buttons 15 px.
 - **The bar:** the title, then print and the ⋮ menu at the right. Its Settings opens the integration's page, where Configure is one click away; the menu closes on Escape or a press elsewhere.
-- **The head:** a tile for Monitoring and one for Automation timing, each with its dot; Refresh, the Monitoring button and the period chip, all 44 px high; "As of" with the time and the date in words.
+- **The head:** a tile for Monitoring and one for Automation timing, each with its dot; Refresh and the Monitoring button, 44 px high; "As of" with the time and the date in words.
+- **The period row** opens every view, in the same place, above everything it changes (rule DASH-14). A view's own chips sit under its title.
 - **Tabs:** each view at its own address under the panel, so Back, a reload and a bookmark return to it. Stalls has the bare address; an address that names no view opens Stalls. A view joins the row when it is built.
 - **The foot:** "Latency Sentinel" and the version, linked to that release's notes on GitHub. A version that is not a release tag is shown without a link, and a link anywhere else is not drawn.
 - **Print:** the view on screen alone, light on white whatever the theme, headed "Latency Sentinel:" and the view's title, with when its data was read and when it was printed.
@@ -108,8 +109,16 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_frame.js`](../tools/panel_checks/check_frame.js).
 
-### DASH-13 What's Causing It
+### DASH-13 Causes
 
 **For the period chosen, each cause with its stalls, its time held up and its share of the period's, its longest stall and its typical one, largest share first.** Stalls while Home Assistant started are counted beside the name ("and 5 while starting") and left out of the figures, as in Stalls. A cause seen only while starting shows None. The longest is coloured as in Stalls (rule DASH-07). A cause's name opens Stalls on that cause. The server works it out with the rest of the period, away from the event loop.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_causes.js`](../tools/panel_checks/check_causes.js).
+
+### DASH-14 Back, Forward and Today
+
+**The period row at the top of every view is Device Sentinel's Daily Brief row: "‹ Back", the day, "Forward ›" and "Today", then the period chip and what the period covers ("Midnight to 11:16 AM, still running.", "Midnight to midnight.").**
+- **Back and Forward step a day at a time** through the 14 days kept: today and the 13 before it. Back is greyed on the oldest day, Forward on today, and both over a span of days, which has no day to step from. Today goes straight back to today.
+- **A day stepped to** is named by its weekday and date, and every view shows that day's figures, stalls and causes, midnight to midnight. A day no longer kept is refused by the server and said: "That day is no longer kept."
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js).
