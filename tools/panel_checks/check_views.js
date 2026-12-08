@@ -102,6 +102,15 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   await settle();
   const step = root.querySelectorAll(".details table")[1];
   check("A step in words", step && text(step).includes("Stepped down") && text(step).includes("22.40 s/h") && text(step).includes("112%"), step && text(step));
+  ({ root } = await open("full", { route: at("/details"), change: { today: (r) => { r.budget_steps = [
+    { at_utc: "2026-12-08T12:00:05+00:00", happened: "over at the last step", level: 4, look_seconds: 0.2, automation_timing: "paused", seconds_per_hour: 31.0, budget_used_percent: 207 },
+    { at_utc: "2026-12-08T12:20:00+00:00", happened: "full detail at start", level: 0, look_seconds: 0.1, automation_timing: "full", seconds_per_hour: 0, budget_used_percent: 0 }]; } } }));
+  await settle();
+  const rowsOf = [...root.querySelectorAll(".details table")[1].querySelectorAll("tbody tr")];
+  check("Over at the last step: in words", rowsOf[0] && text(rowsOf[0].children[1]) === "Over the budget, nowhere left to step", rowsOf[0] && text(rowsOf[0]));
+  check("A restart back to full detail: in words, its cost left blank", rowsOf[1]
+    && text(rowsOf[1].children[1]) === "Back to full detail when Latency Sentinel started"
+    && text(rowsOf[1].children[5]) === "" && text(rowsOf[1].children[6]) === "", rowsOf[1] && text(rowsOf[1]));
 
   console.log("From the Stalls list");
   opened = await open("full");
