@@ -25,10 +25,12 @@ from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
 from . import events
-from .const import DOMAIN
 from .automations import AutomationRun
+from .budget import HAPPENED_STARTED, BudgetStep
+from .const import AUTOMATIONS_FULL, DOMAIN
 from .database import StoredRunSpan, StoredStall
-from .events import Happening
+from .events import STARTED, Happening
+from .watchdog import LOOK_SECONDS
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
@@ -238,7 +240,7 @@ async def async_period(
     # thread, on data no one else holds (rule DASH-02).
     built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
     _add_links(hass, built)
-    steps = await watch.async_period_steps(since, until)
+    steps = _with_starts(await watch.async_period_steps(since, until), record.happenings)
     return {
         "period": period,
         **_steps(period, wanted, now),
@@ -270,6 +272,25 @@ async def async_period(
         # The budget's steps in the period, oldest first (rule DASH-18).
         "budget_steps": [step.as_dict() for step in steps],
     }
+
+
+def _with_starts(steps: list[BudgetStep], happenings: list[Happening]) -> list[BudgetStep]:
+    """The budget's steps, with each restart that put the detection back
+    at full detail where no step said so (rules BUD-06, DASH-18): steps
+    recorded before a restart was recorded as a step of its own."""
+    starts = [h.at for h in happenings if h.kind == STARTED]
+    if not steps or not starts:
+        return steps
+    shown: list[BudgetStep] = []
+    for i, step in enumerate(steps):
+        shown.append(step)
+        if step.level == 0:
+            continue
+        upto = steps[i + 1].at if i + 1 < len(steps) else None
+        after = [at for at in starts if at > step.at and (upto is None or at < upto)]
+        if after:
+            shown.append(BudgetStep(after[0], HAPPENED_STARTED, 0, LOOK_SECONDS, AUTOMATIONS_FULL, 0.0, 0.0))
+    return shown
 
 
 def _window(period: str, day: str | None) -> tuple[str, date | None, datetime, datetime, datetime]:

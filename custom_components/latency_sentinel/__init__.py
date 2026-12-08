@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.5 (2026-12-08)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -18,7 +18,10 @@ sidebar for admins and taken out with the integration (rule DASH-01).
 from __future__ import annotations
 
 import hashlib
+import time
+from collections.abc import Awaitable
 from pathlib import Path
+from typing import Any, TypeVar
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -51,12 +54,57 @@ PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.SWITCH]
 
 type LatencySentinelConfigEntry = ConfigEntry[LoopWatch]
 
+T = TypeVar("T")
+
+
+class SetUpClock:
+    """Times Latency Sentinel's own set-up (rule LOOP-08): how long each
+    part took from start to finish, and how much of it was Latency
+    Sentinel's own work on the event loop. The rest of a part's time was
+    spent waiting: on a worker thread, or for the event loop while Home
+    Assistant ran other work during start-up."""
+
+    def __init__(self) -> None:
+        """Start the clock."""
+        self._began = time.perf_counter()
+        self._part_began = self._began
+        self._work_from = time.thread_time()
+        self.loop_seconds = 0.0
+        self.parts: dict[str, float] = {}
+
+    async def wait(self, awaitable: Awaitable[T]) -> T:
+        """Wait for something, counting the time waited as not Latency
+        Sentinel's own work on the loop."""
+        self.loop_seconds += time.thread_time() - self._work_from
+        try:
+            return await awaitable
+        finally:
+            self._work_from = time.thread_time()
+
+    def part(self, name: str) -> None:
+        """End a part of the set-up and note how long it took."""
+        now = time.perf_counter()
+        self.parts[name] = now - self._part_began
+        self._part_began = now
+
+    def done(self) -> dict[str, Any]:
+        """The set-up's times, for the diagnostics download."""
+        self.loop_seconds += time.thread_time() - self._work_from
+        self._work_from = time.thread_time()
+        return {
+            "seconds": round(time.perf_counter() - self._began, 3),
+            "own_work_on_event_loop_milliseconds": round(self.loop_seconds * 1e3, 3),
+            "parts_seconds": {name: round(seconds, 3) for name, seconds in self.parts.items()},
+        }
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> bool:
     """Open the database, read today back, then set up the entities."""
+    clock = SetUpClock()
     watch = LoopWatch(hass)
     database = StallDatabase(hass)
-    await database.async_open()
+    await clock.wait(database.async_open())
+    clock.part("opening the database")
     watch.database = database
     watch.save_minutes = entry.options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES)
     watch.budget = Budget(
@@ -65,9 +113,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
         entry.options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
     )
     today = dt_util.now().date()
-    watch.restore(*await database.async_load_day(today))
-    watch.automations.restore(*await database.async_load_automations(today))
-    watch.budget.restore_steps(await database.async_load_budget_steps(today))
+    watch.restore(*await clock.wait(database.async_load_day(today)))
+    watch.automations.restore(*await clock.wait(database.async_load_automations(today)))
+    watch.budget.restore_steps(await clock.wait(database.async_load_budget_steps(today)))
+    # A restart or a reload starts at full detail: said, when the last
+    # step had left it below (rules BUD-06, BUD-07).
+    watch.budget.started_after(await clock.wait(database.async_last_budget_step()))
+    clock.part("reading today back")
     entry.runtime_data = watch
     # What happened in Home Assistant (rules EVT-01, EVT-02): listen from
     # now until unload, and keep any update since the last start.
@@ -75,10 +127,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     watch.happenings.start()
     entry.async_on_unload(watch.happenings.stop)
     entry.async_on_unload(watch.stop_changes)
-    versions = await watch.happenings.async_versions_now()
+    versions = await clock.wait(watch.happenings.async_versions_now())
     if database.is_open:
-        watch.happenings.compare_versions(await database.async_load_versions(), versions)
-        await database.async_save_versions(versions)
+        watch.happenings.compare_versions(await clock.wait(database.async_load_versions()), versions)
+        await clock.wait(database.async_save_versions(versions))
+    clock.part("reading versions")
 
     @callback
     def _stop_with_home_assistant(event: Event) -> None:
@@ -93,9 +146,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, _final_write))
     entry.async_on_unload(entry.add_update_listener(_settings_changed))
     entry.async_on_unload(async_remove_retired(hass, entry.entry_id))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await clock.wait(hass.config_entries.async_forward_entry_setups(entry, PLATFORMS))
+    clock.part("setting up its entities")
     async_register_dashboard_api(hass)
-    await _async_register_panel(hass)
+    await clock.wait(_async_register_panel(hass))
+    clock.part("adding the dashboard")
+    watch.set_up = clock.done()
     return True
 
 

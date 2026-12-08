@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.5 (2026-12-08)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -161,6 +161,9 @@ class LoopWatch:
         self._watchdog_stalls_at: deque[float] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
+        # How long setting up took, and Latency Sentinel's own work in it
+        # (rule LOOP-08).
+        self.set_up: dict[str, Any] | None = None
         self.save_minutes = DEFAULT_STORAGE_WRITE_MINUTES
         self._unsub_save: CALLBACK_TYPE | None = None
         self._unwritten_stalls: list[Stall] = []

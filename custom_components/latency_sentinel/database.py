@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.5 (2026-12-08)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -655,6 +655,23 @@ class StallDatabase:
             " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             (json.dumps(versions, sort_keys=True),),
         )
+
+    def _last_budget_step_sync(self) -> BudgetStep | None:
+        """The last budget step recorded on any day kept (rule BUD-06)."""
+        connection = self._open_connection()
+        row = connection.execute(
+            "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
+            " budget_used_percent FROM budget_steps ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return BudgetStep(datetime.fromisoformat(row[0]), row[1], row[2], row[3], row[4], row[5], row[6]) if row else None
+
+    async def async_last_budget_step(self) -> BudgetStep | None:
+        """Read the last budget step recorded in a worker thread
+        (rule BUD-06)."""
+        if self._connection is None:
+            return None
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._last_budget_step_sync)
 
     async def async_load_budget_steps(self, local_date: date) -> list[BudgetStep]:
         """Read back the day's budget steps in a worker thread

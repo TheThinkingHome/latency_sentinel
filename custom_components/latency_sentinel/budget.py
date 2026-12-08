@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.4 (2026-12-07)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.4 (2026-12-08)
 
 """The budget: the processor time Latency Sentinel may use.
 
@@ -60,6 +60,10 @@ COARSER_LOOKS = (0.15, 0.2)
 # Steps kept for the diagnostics download, the newest last.
 STEPS_LISTED = 100
 
+
+# What a step back to full detail at a restart or a reload is recorded as
+# (rules BUD-06, BUD-07).
+HAPPENED_STARTED = "full detail at start"
 
 @dataclass(frozen=True, slots=True)
 class Rung:
@@ -215,6 +219,18 @@ class Budget:
         reload, so the day's list is whole (rule BUD-07). The level
         itself starts again at full detail (rule BUD-06)."""
         self.steps_today = list(steps) + self.steps_today
+
+    @callback
+    def started_after(self, last: BudgetStep | None) -> None:
+        """Record that a restart or a reload put the detection back at
+        full detail, when the last step recorded had left it below
+        (rules BUD-06, BUD-07). Nothing was measured for it: its cost
+        is kept as none."""
+        if last is None or last.level == 0 or self.level != 0:
+            return
+        self._keep(BudgetStep(
+            dt_util.utcnow(), HAPPENED_STARTED, 0, self.look_seconds, self.automations, 0.0, 0.0,
+        ))
 
     @callback
     def new_day(self) -> None:
