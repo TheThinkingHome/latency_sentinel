@@ -16,9 +16,11 @@
 // A tab left open across an update (rule DASH-05). Home Assistant serves
 // this file at an address carrying a hash of its contents, so an update
 // gives it a new address. The element can be registered only once in a
-// tab, so a newer copy registers nothing and tells the running page; the
-// server also sends the hash it serves with every status. A page that is
-// not the file being served says so and offers a reload.
+// tab, so a newer copy registers nothing and tells the running page. The
+// server names the file it serves with every status, and to a tab that
+// subscribes; Home Assistant's frontend subscribes again when it
+// reconnects after a restart, so the banner appears at the top of an open
+// page without anyone pressing Refresh.
 
 const PANEL_ELEMENT = "latency-sentinel-panel";
 const UPDATED_EVENT = "latency-sentinel-updated";
@@ -39,7 +41,24 @@ const PANEL_FILE = (() => {
 // nothing saved, Home Assistant's own language. Always Home Assistant's
 // own time zone. The words stay English, as the rest of the page is; a
 // 24-hour time keeps its leading zero.
-const CLOCK = { locale: {}, houseLanguage: undefined, serverZone: undefined };
+const CLOCK = { locale: {}, houseLanguage: undefined, serverZone: undefined, cache: new Map() };
+// A formatter is slow to make and quick to use, so each is made once for
+// the choices in force and kept: a list of thousands of rows makes none.
+function clockFormatter(locale, options) {
+  const key = JSON.stringify([locale, options, CLOCK.serverZone, CLOCK.locale, CLOCK.houseLanguage]);
+  let made = CLOCK.cache.get(key);
+  if (!made) {
+    const zoned = CLOCK.serverZone ? { ...options, timeZone: CLOCK.serverZone } : options;
+    try {
+      made = new Intl.DateTimeFormat(locale, zoned);
+    } catch (err) {
+      made = new Intl.DateTimeFormat(locale, options);
+    }
+    if (CLOCK.cache.size > 50) CLOCK.cache.clear();
+    CLOCK.cache.set(key, made);
+  }
+  return made;
+}
 function clockLanguage() {
   return CLOCK.locale.language || CLOCK.houseLanguage || "en";
 }
@@ -47,22 +66,51 @@ function clockHour12() {
   const chosen = CLOCK.locale.time_format;
   if (chosen === "12") return true;
   if (chosen === "24") return false;
-  try {
-    return new Date("January 1, 2023 22:00:00").toLocaleString(clockLanguage()).includes("10");
-  } catch (err) {
-    return true;
+  const key = `hour12|${clockLanguage()}`;
+  if (!CLOCK.cache.has(key)) {
+    let hour12 = true;
+    try {
+      hour12 = new Date("January 1, 2023 22:00:00").toLocaleString(clockLanguage()).includes("10");
+    } catch (err) {
+      hour12 = true;
+    }
+    CLOCK.cache.set(key, hour12);
   }
+  return CLOCK.cache.get(key);
 }
 function fmtTime(date) {
   const hour12 = clockHour12();
-  const options = { hour: hour12 ? "numeric" : "2-digit", minute: "2-digit", second: "2-digit", hour12 };
-  if (CLOCK.serverZone) options.timeZone = CLOCK.serverZone;
-  try {
-    return new Intl.DateTimeFormat("en-US", options).format(date);
-  } catch (err) {
-    delete options.timeZone;
-    return new Intl.DateTimeFormat("en-US", options).format(date);
+  return clockFormatter("en-US", { hour: hour12 ? "numeric" : "2-digit", minute: "2-digit", second: "2-digit", hour12 }).format(date);
+}
+
+// The day as the profile orders day and month: "8 Dec" or "Dec 8", in
+// Home Assistant's own time zone (rule DASH-08).
+function clockDayFirst() {
+  const chosen = CLOCK.locale.date_format;
+  if (chosen === "DMY") return true;
+  if (chosen === "MDY" || chosen === "YMD") return false;
+  const key = `dayFirst|${clockLanguage()}`;
+  if (!CLOCK.cache.has(key)) {
+    let first = false;
+    try {
+      const parts = new Intl.DateTimeFormat(clockLanguage(), { day: "numeric", month: "numeric" }).formatToParts(new Date(2023, 0, 22));
+      first = parts.findIndex((p) => p.type === "day") < parts.findIndex((p) => p.type === "month");
+    } catch (err) {
+      first = false;
+    }
+    CLOCK.cache.set(key, first);
   }
+  return CLOCK.cache.get(key);
+}
+function fmtDay(date) {
+  const parts = clockFormatter("en-US", { day: "numeric", month: "short" }).formatToParts(date);
+  const day = parts.find((p) => p.type === "day").value;
+  const month = parts.find((p) => p.type === "month").value;
+  return clockDayFirst() ? `${day} ${month}` : `${month} ${day}`;
+}
+// A time, with its day when the period runs over more than today.
+function fmtWhen(date, withDay) {
+  return withDay ? `${fmtDay(date)}, ${fmtTime(date)}` : fmtTime(date);
 }
 
 // A length of time in words a reader can use: seconds to one or two
@@ -107,6 +155,39 @@ const KINDS = [
 ];
 const STORE_KEY = "latency_sentinel.today";
 
+// The periods the page can show (rule DASH-09), as the server names them.
+const PERIODS = [
+  { key: "today", label: "Today", title: "Today's Stalls", count: "Stalls today", none: "No stalls today." },
+  { key: "last_24_hours", label: "Last 24 hours", title: "Stalls in the Last 24 Hours", count: "Stalls in the last 24 hours", none: "No stalls in the last 24 hours." },
+  { key: "yesterday", label: "Yesterday", title: "Yesterday's Stalls", count: "Stalls yesterday", none: "No stalls yesterday." },
+  { key: "last_7_days", label: "Last 7 days", title: "Stalls in the Last 7 Days", count: "Stalls in the last 7 days", none: "No stalls in the last 7 days." },
+  { key: "last_14_days", label: "Last 14 days", title: "Stalls in the Last 14 Days", count: "Stalls in the last 14 days", none: "No stalls in the last 14 days." },
+];
+const periodOf = (key) => PERIODS.find((p) => p.key === key) || PERIODS[0];
+// How many stalls the list shows at a time; 0 shows them all at once.
+const PAGE_SIZES = [100, 200, 500, 1000, 0];
+const sizeWords = (size) => (size ? `${size} at a time` : "All at once");
+
+// A period's reply carries each stall as a short row of numbers pointing
+// into lists of names sent once (rule DASH-09); the page writes each out
+// by name once, when it arrives.
+function expand(reply) {
+  const causes = reply.causes || [];
+  const libraries = reply.libraries || [];
+  const automations = reply.automations || [];
+  reply.list = (reply.rows || []).map((row) => ({
+    ended: row[0],
+    seconds: row[1],
+    during_start_up: row[2] === 1,
+    cause: causes[row[3]].name,
+    kind: causes[row[3]].kind,
+    library: row[4] >= 0 ? libraries[row[4]] : null,
+    automations: row[5].map((i) => automations[i]),
+  }));
+  return reply;
+}
+const thousands = (n) => n.toLocaleString("en-US");
+
 function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -137,6 +218,17 @@ const STYLE = `
     box-shadow: var(--ha-card-box-shadow, none); border: 1px solid var(--divider-color); }
   .notice { padding: 12px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .notice.warn { border-left: 4px solid var(--warning-color, #ffa600); }
+  /* The update banner glows three times when it appears, then holds
+     still, so it catches the eye without blinking for as long as it is
+     shown; a viewer who asked for less motion sees it still (rule DASH-05). */
+  .updated { border: 1px solid var(--warning-color, #ffa600); border-left-width: 6px;
+    animation: ls-updated-glow 1.2s ease-in-out 3; }
+  .updated > span { flex: 1 1 260px; }
+  @keyframes ls-updated-glow {
+    0%, 100% { box-shadow: 0 0 0 0 transparent; }
+    50% { box-shadow: 0 0 0 4px var(--warning-color, #ffa600), 0 0 18px 6px var(--warning-color, #ffa600); }
+  }
+  @media (prefers-reduced-motion: reduce) { .updated { animation: none; } }
   .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .figure { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
   .figure .label { font-size: 14px; color: var(--secondary-text-color); }
@@ -171,7 +263,10 @@ const STYLE = `
   .shown { font-size: 13px; color: var(--secondary-text-color); }
   .sort { border: 0; background: transparent; padding: 0; font-size: 14px; font-weight: 500; color: inherit; }
   .sort.on { color: var(--primary-text-color); }
-  tr.event td { color: var(--secondary-text-color); font-size: 13px; background: var(--secondary-background-color, rgba(127, 127, 127, 0.06)); }
+  tr.event td { color: var(--secondary-text-color); font-size: 13px; }
+  tr.event td:last-child { border-left: 3px solid var(--primary-color); }
+  .more { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--divider-color); }
+  .chip-box { display: inline-flex; }
   .note { font-size: 13px; color: var(--secondary-text-color); padding: 0 16px 8px; margin: 0; }
   .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .asof { font-size: 13px; color: var(--secondary-text-color); }
@@ -202,12 +297,14 @@ class LatencySentinelPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._started = false;
-    this._served = null;
+    this._loadedFrom = PANEL_FILE;
+    this._unsubscribe = null;
     this._onUpdated = () => this._showStale();
     this._open = null;
     this._today = null;
     this._recall();
-    this._onOutside = () => { if (this._open) { this._open = null; this._paintList(); } };
+    this._shownCount = this._pageSize || Infinity;
+    this._onOutside = () => { if (this._open) { this._open = null; this._repaint(); } };
     this._onKey = (ev) => { if (ev.key === "Escape") this._onOutside(); };
   }
 
@@ -219,6 +316,7 @@ class LatencySentinelPanel extends HTMLElement {
     if (!this._started) {
       this._started = true;
       this._build();
+      this._subscribe();
       this._refresh();
     }
   }
@@ -235,6 +333,13 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
+    // Opened again, the page subscribes again.
+    this._started = false;
+    this.shadowRoot.replaceChildren();
     window.removeEventListener(UPDATED_EVENT, this._onUpdated);
     window.removeEventListener("click", this._onOutside);
     window.removeEventListener("keydown", this._onKey);
@@ -248,13 +353,16 @@ class LatencySentinelPanel extends HTMLElement {
     this._menu.narrow = this._narrow;
     this._version = el("span", { class: "version" });
     root.append(el("div", { class: "toolbar" }, this._menu, "Latency Sentinel", this._version));
-    this._stale = el("div", { class: "card notice warn", hidden: "" },
-      "Latency Sentinel was updated. Reload this page to see the new version.",
+    this._stale = el("div", { class: "card notice updated", role: "status", hidden: "" },
+      el("span", {}, "Latency Sentinel was updated. Reload this page to use the new version."),
       el("button", { class: "pill", type: "button", onclick: () => window.location.reload() }, "Reload"));
     this._notice = el("div", { class: "card notice warn", hidden: "" });
     this._asOf = el("span", { class: "asof" });
+    // The period chip sits with Refresh, above the figures it changes,
+    // so it is there on a day with nothing to list.
+    this._periodBox = el("span", { class: "chip-box" });
     const actions = el("div", { class: "actions" },
-      el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh"), this._asOf);
+      el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh"), this._periodBox, this._asOf);
     this._figures = el("section", { class: "figures", "aria-label": "Today" });
     this._list = el("section", { class: "card list", "aria-label": "Today's stalls" });
     root.append(el("div", { class: "body" }, this._stale, this._notice, actions, this._figures, this._list));
@@ -268,17 +376,16 @@ class LatencySentinelPanel extends HTMLElement {
     try {
       const [status, today, stored] = await Promise.all([
         this._call({ type: "latency_sentinel/status" }),
-        this._call({ type: "latency_sentinel/today" }),
+        this._call({ type: "latency_sentinel/period", period: this._period }),
         // The viewer's time choices as Home Assistant stores them; none
         // saved, or none readable, leaves Home Assistant's own.
         this._call({ type: "frontend/get_user_data", key: "language" }).catch(() => null),
       ]);
       const chosen = stored && stored.value;
       CLOCK.locale = chosen && typeof chosen === "object" ? chosen : {};
-      this._served = status.panel;
       this._version.textContent = `Version ${status.version}`;
-      if (PANEL_FILE && status.panel && status.panel !== PANEL_FILE) this._showStale();
-      this._paint(today);
+      this._noteServed(status.panel);
+      this._paint(expand(today));
       this._asOf.textContent = `As of ${fmtTime(new Date())}`;
     } catch (err) {
       this._notice.replaceChildren(
@@ -287,6 +394,29 @@ class LatencySentinelPanel extends HTMLElement {
           : "The figures could not be read. Press Refresh to try again.");
       this._notice.hidden = false;
     }
+  }
+
+  async _subscribe() {
+    try {
+      this._unsubscribe = await this._hass.connection.subscribeMessage(
+        (event) => this._noteServed(event && event.panel),
+        { type: "latency_sentinel/subscribe_panel" },
+      );
+    } catch (err) {
+      // No banner from the server; Refresh still compares the file.
+      this._unsubscribe = null;
+    }
+  }
+
+  // The page the server says it serves (rule DASH-05). When the browser
+  // could not name this copy, the first one heard stands for it.
+  _noteServed(file) {
+    if (typeof file !== "string" || !file) return;
+    if (this._loadedFrom === null) {
+      this._loadedFrom = file;
+      return;
+    }
+    if (file !== this._loadedFrom) this._showStale();
   }
 
   _showStale() {
@@ -308,9 +438,10 @@ class LatencySentinelPanel extends HTMLElement {
     } else {
       this._notice.hidden = true;
     }
+    const period = periodOf(today.period);
     const startUp = today.start_up_stalls
       ? `and ${plural(today.start_up_stalls, "while Home Assistant started", "while Home Assistant started")}`
-      : "since midnight";
+      : (period.key === "today" ? "since midnight" : null);
     let cost;
     if (today.own_seconds_per_hour === null) {
       cost = this._figure("Latency Sentinel's own cost", "Measuring",
@@ -325,12 +456,13 @@ class LatencySentinelPanel extends HTMLElement {
         `${Math.round(used)}% of the ${today.budget_seconds_per_hour} s an hour budget`, bar, band);
     }
     this._figures.replaceChildren(
-      this._figure("Stalls today", String(today.stalls), startUp),
+      this._figure(period.count, thousands(today.stalls), startUp),
       this._figure("Time held up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
       this._figure("Longest stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
       cost);
     this._today = today;
-    this._paintList();
+    this._shownCount = this._pageSize || Infinity;
+    this._repaint();
   }
 
   // ---------------------------------------------------- today's list
@@ -354,25 +486,47 @@ class LatencySentinelPanel extends HTMLElement {
     const open = this._open === key;
     const wrap = el("div", { class: "chip-wrap" },
       el("button", {
-        class: options.some((o) => o.chosen && o.value !== "all" && o.value !== 0) ? "chip set" : "chip",
+        class: key !== "period" && key !== "size" && options.some((o) => o.chosen && o.value !== "all" && o.value !== 0) ? "chip set" : "chip",
         type: "button", "aria-haspopup": "listbox", "aria-expanded": String(open),
-        onclick: (ev) => { ev.stopPropagation(); this._open = open ? null : key; this._paintList(); },
+        onclick: (ev) => { ev.stopPropagation(); this._open = open ? null : key; this._repaint(); },
       }, el("span", {}, label), "▾"));
     if (open) {
       wrap.append(el("div", { class: "menu", role: "listbox" }, options.map((o) => el("button", {
         type: "button", role: "option", class: o.chosen ? "chosen" : "",
         disabled: o.count === 0 && !o.chosen ? "" : undefined,
         onclick: (ev) => { ev.stopPropagation(); this._choose(key, o.value); },
-      }, el("span", {}, o.label), el("span", { class: "count" }, `(${o.count})`)))));
+      }, el("span", {}, o.label), o.count === undefined ? null : el("span", { class: "count" }, `(${thousands(o.count)})`)))));
     }
     return wrap;
   }
 
   _choose(key, value) {
-    this._filters[key] = value;
     this._open = null;
+    if (key === "period") {
+      this._period = value;
+      this._remember();
+      this._asOf.textContent = "Reading\u2026";
+      this._paintPeriod();
+      this._refresh();
+      return;
+    }
+    if (key === "size") this._pageSize = value;
+    else this._filters[key] = value;
+    this._shownCount = this._pageSize || Infinity;
     this._remember();
+    this._repaint();
+  }
+
+  _repaint() {
+    this._paintPeriod();
     this._paintList();
+    this._keepMenusOnScreen();
+  }
+
+  _paintPeriod() {
+    if (!this._periodBox) return;
+    this._periodBox.replaceChildren(this._chip("period", periodOf(this._period).label,
+      PERIODS.map((p) => ({ value: p.key, label: p.label, chosen: this._period === p.key }))));
   }
 
   _chips() {
@@ -405,6 +559,7 @@ class LatencySentinelPanel extends HTMLElement {
     return el("th", { class: numeric ? "num" : "", "aria-sort": on ? (this._sort.dir === "desc" ? "descending" : "ascending") : "none" },
       el("button", { class: on ? "sort on" : "sort", type: "button", onclick: () => {
         this._sort = on ? { by: key, dir: this._sort.dir === "desc" ? "asc" : "desc" } : { by: key, dir: "desc" };
+        this._shownCount = this._pageSize || Infinity;
         this._remember();
         this._paintList();
       } }, label + arrow));
@@ -413,45 +568,64 @@ class LatencySentinelPanel extends HTMLElement {
   _paintList() {
     const today = this._today;
     if (!today) return;
+    const period = periodOf(today.period);
+    const withDay = period.key !== "today";
     const total = today.stalls + today.start_up_stalls;
     const title = el("h2", {}, total > today.list.length
-      ? `Today's Stalls: the newest ${today.list.length} of ${total}` : "Today's Stalls");
+      ? `${period.title}: the newest ${thousands(today.list.length)} of ${thousands(total)}` : period.title);
     if (!today.list.length && !today.events.length) {
-      this._list.replaceChildren(title, el("p", { class: "muted" },
-        today.monitoring ? "No stalls today. Home Assistant has not been held up since midnight." : "No stalls recorded today."));
+      const words = period.key === "today" && today.monitoring
+        ? "No stalls today. Home Assistant has not been held up since midnight." : period.none;
+      this._list.replaceChildren(title, el("p", { class: "muted" }, words));
       return;
     }
     const f = this._filters;
     const filtering = f.longer !== 0 || f.kind !== "all" || f.cause !== "all";
     const shown = today.list.filter((stall) => this._matches(stall));
-    const chips = el("div", { class: "chips" }, this._chips());
+    const chips = el("div", { class: "chips" }, this._chips(),
+      this._chip("size", sizeWords(this._pageSize),
+        PAGE_SIZES.map((size) => ({ value: size, label: sizeWords(size), chosen: this._pageSize === size }))));
     if (filtering) {
-      chips.append(el("span", { class: "shown" }, `${shown.length} of ${today.list.length} stalls`),
+      chips.append(el("span", { class: "shown" }, `${thousands(shown.length)} of ${thousands(today.list.length)} stalls`),
         el("button", { class: "chip", type: "button", onclick: () => {
           this._filters = { longer: 0, kind: "all", cause: "all" };
+          this._shownCount = this._pageSize || Infinity;
           this._remember();
-          this._paintList();
+          this._repaint();
         } }, el("span", {}, "Clear")));
     }
     const notes = [];
-    if (f.kind === "automation" && today.automation_timing_paused_today) {
-      notes.push(el("p", { class: "note" },
-        "Automation timing was paused for part of today, so some stalls during an automation are not counted."));
+    if (f.kind === "automation" && today.automation_timing_paused) {
+      notes.push(el("p", { class: "note" }, period.key === "today"
+        ? "Automation timing was paused for part of today, so some stalls during an automation are not counted."
+        : "Automation timing was paused for part of this period, so some stalls during an automation are not counted."));
     }
     // What happened in Home Assistant goes between the stalls by time;
     // sorted by length there is no place for it.
     const byTime = this._sort.by === "ended";
-    const rows = shown.map((stall) => ({ at: Date.parse(stall.ended), stall }));
+    const rows = shown.map((stall) => ({ at: stall.ended, stall }));
     if (byTime) for (const event of today.events) rows.push({ at: Date.parse(event.at), event });
     const dir = this._sort.dir === "desc" ? -1 : 1;
     rows.sort((a, b) => byTime || !a.stall || !b.stall
       ? dir * (a.at - b.at)
       : dir * (a.stall.seconds - b.stall.seconds) || b.at - a.at);
-    const body = rows.map((row) => row.event
+    // The list shows so many stalls at a time (rule DASH-09); what
+    // happened between them shows with them.
+    const limit = this._shownCount;
+    const visible = [];
+    let stallsShown = 0;
+    for (const row of rows) {
+      if (row.stall) {
+        if (stallsShown >= limit) break;
+        stallsShown += 1;
+      }
+      visible.push(row);
+    }
+    const body = visible.map((row) => row.event
       ? el("tr", { class: "event" },
-        el("td", { class: "time" }, fmtTime(new Date(row.at))), el("td", { colspan: "2" }, row.event.words))
+        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { colspan: "2" }, row.event.words))
       : el("tr", {},
-        el("td", { class: "time" }, fmtTime(new Date(row.at)),
+        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay),
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
         el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
         el("td", {}, row.stall.cause, row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
@@ -462,11 +636,29 @@ class LatencySentinelPanel extends HTMLElement {
           this._sortHeading("seconds", "Length", true), el("th", {}, "What Was Running"))),
         el("tbody", {}, body))
       : el("p", { class: "muted" }, "No stalls match. Press Clear to see them all.");
-    this._list.replaceChildren(title, chips, ...notes, table);
-    // A menu that would run off the right of a narrow screen is moved
-    // back onto it.
-    const menu = this._list.querySelector(".menu");
-    if (menu) {
+    const more = [];
+    const left = shown.length - stallsShown;
+    if (left > 0) {
+      const next = Math.min(this._pageSize || left, left);
+      more.push(el("div", { class: "more" },
+        el("span", { class: "shown" }, `Showing ${thousands(stallsShown)} of ${thousands(shown.length)} stalls`),
+        el("button", { class: "pill", type: "button", onclick: () => {
+          this._shownCount = stallsShown + next;
+          this._paintList();
+        } }, next === left ? `Show the last ${thousands(left)}` : `Show ${thousands(next)} more`),
+        next < left ? el("button", { class: "pill", type: "button", onclick: () => {
+          this._shownCount = Infinity;
+          this._paintList();
+        } }, "Show all") : null));
+    }
+    this._list.replaceChildren(title, chips, ...notes, table, ...more);
+    this._keepMenusOnScreen();
+  }
+
+  // A menu that would run off the right of a narrow screen is moved
+  // back onto it.
+  _keepMenusOnScreen() {
+    for (const menu of this.shadowRoot.querySelectorAll(".menu")) {
       const over = menu.getBoundingClientRect().right - (window.innerWidth - 8);
       if (over > 0) menu.style.left = `${-over}px`;
     }
@@ -477,7 +669,9 @@ class LatencySentinelPanel extends HTMLElement {
   // only means they are not remembered.
   _remember() {
     try {
-      window.localStorage.setItem(STORE_KEY, JSON.stringify({ filters: this._filters, sort: this._sort }));
+      window.localStorage.setItem(STORE_KEY, JSON.stringify({
+        filters: this._filters, sort: this._sort, period: this._period, size: this._pageSize,
+      }));
     } catch (err) {
       // Not remembered; the page works the same.
     }
@@ -486,8 +680,12 @@ class LatencySentinelPanel extends HTMLElement {
   _recall() {
     this._filters = { longer: 0, kind: "all", cause: "all" };
     this._sort = { by: "ended", dir: "desc" };
+    this._period = "today";
+    this._pageSize = 200;
     try {
       const kept = JSON.parse(window.localStorage.getItem(STORE_KEY) || "null");
+      if (kept && PERIODS.some((p) => p.key === kept.period)) this._period = kept.period;
+      if (kept && PAGE_SIZES.includes(kept.size)) this._pageSize = kept.size;
       if (kept && kept.filters) {
         if (LONGER.includes(kept.filters.longer)) this._filters.longer = kept.filters.longer;
         if (KINDS.some((k) => k.key === kept.filters.kind)) this._filters.kind = kept.filters.kind;
