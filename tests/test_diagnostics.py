@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_diagnostics.py, Version: 0.0.4 (2026-12-06)
+# File: tests/test_diagnostics.py, Version: 0.0.5 (2026-12-07)
 
 """The diagnostics download: the record, its own cost, and nothing that
 identifies a household (rules STOR-02, LOOP-08)."""
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 from homeassistant.core import HomeAssistant
 
@@ -25,6 +26,9 @@ AFTER_A_LOOK = LOOK_SECONDS + 0.05
 # A stall long enough to be seen at two looks, so the watchdog times it.
 SEEN_TWICE = 2 * LOOK_SECONDS + 0.1
 
+MANIFEST = Path(__file__).parent.parent / "custom_components" / "latency_sentinel" / "manifest.json"
+MANIFEST_VERSION = json.loads(MANIFEST.read_text())["version"]
+
 
 async def _download(hass: HomeAssistant, entry) -> dict:
     return await async_get_config_entry_diagnostics(hass, entry)
@@ -35,7 +39,7 @@ async def test_it_carries_the_record_and_its_own_cost(hass: HomeAssistant, loade
     block_the_loop(SEEN_TWICE)
     await asyncio.sleep(AFTER_A_LOOK)
     data = await _download(hass, loaded_entry)
-    assert data["latency_sentinel_version"] == "0.0.4"
+    assert data["latency_sentinel_version"] == MANIFEST_VERSION
     assert set(data["home_assistant"]) == {"version", "installation_type", "arch", "python_version"}
     assert data["monitoring"]["on"] is True
     assert data["monitoring"]["stall_floor_seconds"] == 0.1

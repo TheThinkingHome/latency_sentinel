@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/conftest.py, Version: 0.0.3 (2026-12-03)
+# File: tests/conftest.py, Version: 0.0.5 (2026-12-07)
 
 """Shared test fixtures: a failure on any deprecation Home Assistant
 reports, and Latency Sentinel loaded with quick checks
@@ -137,4 +137,30 @@ def config_folder_of_its_own(request, tmp_path):
     own, so the database is written there, never into the harness."""
     if "hass" in request.fixturenames:
         request.getfixturevalue("hass").config.config_dir = str(tmp_path)
+    yield
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_frontend: set up Home Assistant's real frontend and panel_custom"
+    )
+
+
+@pytest.fixture(autouse=True)
+def frontend_loaded(request):
+    """Count the frontend and panel_custom as set up, as every Home
+    Assistant has them, unless a test asks for the real ones.
+
+    Latency Sentinel names both as dependencies (rule DASH-01). Setting
+    up the real frontend for each setup in the suite makes it much
+    slower, and the dashboard's registration needs only the panel
+    table, which this leaves as Home Assistant keeps it. A test marked
+    `real_frontend` sets both up for real.
+    """
+    if request.node.get_closest_marker("real_frontend") is not None:
+        yield
+        return
+    hass = request.getfixturevalue("hass") if "hass" in request.fixturenames else None
+    if hass is not None:
+        hass.config.components.update({"frontend", "panel_custom"})
     yield
