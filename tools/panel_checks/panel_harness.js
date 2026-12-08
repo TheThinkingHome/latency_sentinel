@@ -53,17 +53,30 @@ function newWindow() {
 // replies in payloads.json; `change` may alter a copy of a reply;
 // `stored` is the viewer's time choices as Home Assistant stores them
 // (undefined for none saved); `served` the hash the server says it serves.
-async function open(house = "full", { window, errors, change, stored, served, locale, language = "en", fail } = {}) {
+// `pushed` is what the server sends a tab that subscribes, as Home
+// Assistant's frontend subscribes again on each reconnect; `subscriptions`
+// collects each one so a check can push more or see it ended.
+async function open(house = "full", { window, errors, change, stored, served, pushed, locale, language = "en", fail } = {}) {
   if (!window) ({ window, errors } = newWindow());
   const panel = window.document.createElement("latency-sentinel-panel");
   panel.narrow = false;
   window.document.body.append(panel);
   const asked = [];
+  const periods = [];
+  const subscriptions = [];
   panel.hass = {
     config: { time_zone: "America/Guayaquil", language },
     // What the browser says; the page must not follow it (rule DASH-08).
     locale: locale || { language: "en", time_format: "12" },
     connection: {
+      subscribeMessage: async (callback, message) => {
+        asked.push(message.type);
+        if (fail) throw fail;
+        const subscription = { callback, message, ended: false };
+        subscriptions.push(subscription);
+        callback({ panel: pushed === undefined ? DIGEST : pushed });
+        return () => { subscription.ended = true; };
+      },
       sendMessagePromise: async (message) => {
         asked.push(message.type);
         if (fail) throw fail;
@@ -72,14 +85,43 @@ async function open(house = "full", { window, errors, change, stored, served, lo
           return { value: stored === undefined ? null : stored };
         }
         const kind = message.type.replace("latency_sentinel/", "");
-        const reply = JSON.parse(JSON.stringify(payloads[house][kind]));
+        if (kind === "period") periods.push(message.period);
+        const source = kind === "period"
+          ? payloads[house].periods[message.period] || payloads[house].periods.today
+          : payloads[house][kind];
+        const reply = JSON.parse(JSON.stringify(source));
         if (kind === "status") reply.panel = served === undefined ? DIGEST : served;
-        return change && change[kind] ? change[kind](reply) || reply : reply;
+        // A check changes a period's reply by the name the page used for
+        // it before periods: "today".
+        const changing = change && (change[kind] || (kind === "period" && change.today));
+        return changing ? changing(reply) || reply : reply;
       },
     },
   };
   await settle();
-  return { window, panel, root: panel.shadowRoot, errors, asked };
+  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods };
+}
+
+// A period's reply with its rows written out by name, as the page does.
+function periodOf(house, period = "today") {
+  const reply = JSON.parse(JSON.stringify(payloads[house].periods[period]));
+  reply.list = reply.rows.map((row) => ({
+    ended: row[0],
+    seconds: row[1],
+    during_start_up: row[2] === 1,
+    cause: reply.causes[row[3]].name,
+    kind: reply.causes[row[3]].kind,
+    library: row[4] >= 0 ? reply.libraries[row[4]] : null,
+    automations: row[5].map((i) => reply.automations[i]),
+  }));
+  return reply;
+}
+// A change to a reply's rows, written as a change to the list by name.
+function changeList(edit) {
+  return (reply) => {
+    const keep = new Set(edit(reply.rows.map((row, i) => ({ i, seconds: row[1] }))).map((row) => row.i));
+    reply.rows = reply.rows.filter((row, i) => keep.has(i));
+  };
 }
 
 function text(node) {
@@ -98,7 +140,7 @@ function menuItems(root) {
   return [...root.querySelectorAll(".menu button")].map((button) => ({
     button,
     label: text(button.firstChild),
-    count: Number(text(button.lastChild).replace(/[()]/g, "")),
+    count: Number(text(button.lastChild).replace(/[(),]/g, "")),
     chosen: button.classList.contains("chosen"),
     disabled: button.disabled,
   }));
@@ -118,5 +160,5 @@ function finish() {
 }
 
 module.exports = {
-  DIGEST, SOURCE, payloads, check, settle, newWindow, moduleSource, open, text, rows, stallRows, chip, menuItems, choose, finish,
+  DIGEST, SOURCE, payloads, periodOf, changeList, check, settle, newWindow, moduleSource, open, text, rows, stallRows, chip, menuItems, choose, finish,
 };

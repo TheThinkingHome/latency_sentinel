@@ -13,23 +13,31 @@ own or one made up here, so the file carries nothing from a real house
 (rule CODE-13).
 
 The houses:
-- full: stalls of every kind and length, two while starting, a run two
-  stalls fell in, and three things that happened.
+- full: stalls of every kind and length today, two while starting, a
+  run two stalls fell in, and three things that happened; with stalls
+  yesterday, five days ago and ten days ago, so each period differs.
+  Captured for every period.
+- busy: 1,500 stalls over the last three days, for the list shown so
+  many at a time. Captured for the last 7 days.
 - empty: a day with nothing yet, and the own cost still measuring.
 - paused: the full house with automation timing paused by the budget.
 - off: Monitoring switched off.
 """
 
 import json
+import random
 from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from custom_components.latency_sentinel import events
 from custom_components.latency_sentinel.automations import AutomationRun
 from custom_components.latency_sentinel.cause import ANOTHER_THREAD, UNKNOWN, Cause, memory_cleared
 from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
+from custom_components.latency_sentinel.database import Batch, StoredStall
+from custom_components.latency_sentinel.figures import PERIODS
 
 # Run from tests/, so the repository root is one level up.
 OUT = Path(__file__).resolve().parents[1] / "tools" / "panel_checks" / "payloads.json"
@@ -39,16 +47,53 @@ def _cause(domain: str, library: str | None = None) -> Cause:
     return Cause(domain, library, (f"{domain}/__init__.py:10 update",), 3)
 
 
-async def _ask(client, kind: str) -> dict:
-    await client.send_json_auto_id({"type": f"latency_sentinel/{kind}"})
+async def _ask(client, message: dict) -> dict:
+    await client.send_json_auto_id(message)
     reply = await client.receive_json()
     assert reply["success"], reply
     return reply["result"]
 
 
-async def _replies(hass: HomeAssistant, hass_ws_client) -> dict:
+async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",)) -> dict:
     client = await hass_ws_client(hass)
-    return {"status": await _ask(client, "status"), "today": await _ask(client, "today")}
+    return {
+        "status": await _ask(client, {"type": "latency_sentinel/status"}),
+        "periods": {
+            period: await _ask(client, {"type": "latency_sentinel/period", "period": period}) for period in periods
+        },
+    }
+
+
+def _stored(ended, seconds: float, domain: str, library: str | None = None) -> StoredStall:
+    return StoredStall(
+        dt_util.as_local(ended).date().isoformat(), ended.isoformat(), seconds, False, "watchdog", domain, library,
+        [f"{domain}/__init__.py:10 update"], 1, 0.1,
+    )
+
+
+async def _earlier_days(database) -> None:
+    """Stalls yesterday, five days ago and ten days ago."""
+    midnight = dt_util.as_utc(dt_util.start_of_local_day())
+    await database.async_write(Batch([
+        _stored(midnight - timedelta(hours=2), 0.44, "hue", "aiohue"),
+        _stored(midnight - timedelta(hours=3), 1.10, "usgs_earthquakes_feed", "geojson"),
+        _stored(midnight - timedelta(hours=20), 0.31, "mqtt"),
+        _stored(midnight - timedelta(days=5, hours=-9), 0.52, "zha", "zigpy"),
+        _stored(midnight - timedelta(days=5, hours=-10), 0.27, "hue", "aiohue"),
+        _stored(midnight - timedelta(days=10, hours=-12), 0.66, "esphome"),
+    ]))
+
+
+async def _busy_days(database) -> None:
+    """1,500 stalls spread over the last three days, the same each time."""
+    pick = random.Random(7)
+    now = dt_util.utcnow()
+    causes = [("usgs_earthquakes_feed", "geojson"), ("hue", "aiohue"), ("mqtt", None), ("zha", "zigpy")]
+    stalls = [
+        _stored(now - timedelta(seconds=60 + i * 170), round(pick.uniform(0.2, 1.3), 3), *pick.choice(causes))
+        for i in range(1500)
+    ]
+    await database.async_write(Batch(list(reversed(stalls))))
 
 
 def _fill(hass: HomeAssistant, watch) -> None:
@@ -92,11 +137,15 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client):
     watch = loaded_entry.runtime_data
     payloads = {"empty": await _replies(hass, hass_ws_client)}
     _fill(hass, watch)
-    payloads["full"] = await _replies(hass, hass_ws_client)
+    await _earlier_days(watch.database)
+    payloads["full"] = await _replies(hass, hass_ws_client, PERIODS)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)
     payloads["paused"] = await _replies(hass, hass_ws_client)
     await hass.services.async_call(
         "switch", "turn_off", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True
     )
     payloads["off"] = await _replies(hass, hass_ws_client)
-    OUT.write_text(json.dumps(payloads, indent=1) + "\n")
+    await _busy_days(watch.database)
+    payloads["busy"] = await _replies(hass, hass_ws_client, ("last_7_days",))
+    # One row a line keeps the file readable and its changes small.
+    OUT.write_text(json.dumps(payloads, separators=(",", ":")).replace('],[', '],\n[') + "\n")

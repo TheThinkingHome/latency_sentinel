@@ -4,7 +4,7 @@
 // DASH-07), and what the page says on an empty day, with Monitoring off,
 // or when the figures cannot be read.
 // Run with: node check_today.js [path/to/panel.js]
-const { check, open, text, stallRows, finish, payloads } = require("./panel_harness");
+const { check, open, text, stallRows, finish, payloads, periodOf } = require("./panel_harness");
 
 function figure(root, label) {
   return [...root.querySelectorAll(".figure")].find((node) => text(node.querySelector(".label")) === label);
@@ -13,7 +13,7 @@ function figure(root, label) {
 (async () => {
   console.log("The four figures");
   let { root, errors } = await open("full");
-  const full = payloads.full.today;
+  const full = periodOf("full");
   check("Stalls today: 10", text(figure(root, "Stalls today").querySelector(".value")) === String(full.stalls), text(figure(root, "Stalls today")));
   check("Those while starting counted apart", text(figure(root, "Stalls today")).includes("and 2 while Home Assistant started"), text(figure(root, "Stalls today")));
   check("Time held up in seconds", /^\d+\.\d+ s$/.test(text(figure(root, "Time held up").querySelector(".value"))), text(figure(root, "Time held up")));
@@ -57,7 +57,7 @@ function figure(root, label) {
   check("No colour while measuring", !figure(root, "Latency Sentinel's own cost").querySelector(".value").className.match(/ok|near|over/));
   check("Longest stall: None", text(figure(root, "Longest stall").querySelector(".value")) === "None");
   check("No stalls today, said in words", text(root.querySelector(".list")).includes("No stalls today."), text(root.querySelector(".list")));
-  check("No chips on an empty day", root.querySelectorAll("button.chip").length === 0);
+  check("Only the period chip on an empty day", [...root.querySelectorAll("button.chip")].map((b) => text(b)).join() === "Today\u25BE");
   check("No error drawing an empty day", errors.length === 0, errors);
   ({ root } = await open("off"));
   check("Monitoring off is said", text(root.querySelector(".notice.warn:not([hidden])")).includes("Monitoring is off"));

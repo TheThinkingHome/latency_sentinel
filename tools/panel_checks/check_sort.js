@@ -3,9 +3,9 @@
 // happened in Home Assistant shown between the stalls by time, left out
 // by length (rule DASH-06).
 // Run with: node check_sort.js [path/to/panel.js]
-const { check, open, text, rows, stallRows, settle, finish, payloads } = require("./panel_harness");
+const { check, open, text, rows, stallRows, settle, finish, payloads, periodOf } = require("./panel_harness");
 
-const list = payloads.full.today.list;
+const list = periodOf("full").list;
 const seconds = (root) => stallRows(root).map((row) => text(row.children[1]));
 const heading = (root, words) => [...root.querySelectorAll("button.sort")].find((button) => text(button).startsWith(words));
 const kinds = (root) => rows(root).map((row) => (row.classList.contains("event") ? "event" : "stall"));
@@ -15,7 +15,7 @@ const kinds = (root) => rows(root).map((row) => (row.classList.contains("event")
   let { root } = await open("full");
   check("Newest first at the start", heading(root, "Ended").classList.contains("on") && text(heading(root, "Ended")).endsWith("↓"));
   check("Its column marked as sorted", heading(root, "Ended").parentElement.getAttribute("aria-sort") === "descending");
-  check("Events between the stalls", kinds(root).filter((kind) => kind === "event").length === payloads.full.today.events.length, kinds(root));
+  check("Events between the stalls", kinds(root).filter((kind) => kind === "event").length === periodOf("full").events.length, kinds(root));
   const words = rows(root).filter((row) => row.classList.contains("event")).map((row) => text(row.children[1]));
   check("Events in plain words", words.includes("Automation reloaded") && words.includes("Home Assistant updated, 2026.11.3 to 2026.12.0"), words);
   const stamps = rows(root).map((row) => row.children[0].textContent);

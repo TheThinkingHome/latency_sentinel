@@ -5,9 +5,9 @@
 // shows, with Clear; a menu closes on Escape or a press elsewhere; and
 // "During an automation" says when timing was paused.
 // Run with: node check_chips.js [path/to/panel.js]
-const { check, open, text, stallRows, chip, menuItems, choose, settle, finish, payloads } = require("./panel_harness");
+const { check, open, text, stallRows, chip, menuItems, choose, settle, finish, payloads, periodOf } = require("./panel_harness");
 
-const list = payloads.full.today.list;
+const list = periodOf("full").list;
 const count = (test) => list.filter(test).length;
 
 (async () => {
