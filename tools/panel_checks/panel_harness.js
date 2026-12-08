@@ -96,9 +96,15 @@ async function open(house = "full", {
           return { value: stored === undefined ? null : stored };
         }
         const kind = message.type.replace("latency_sentinel/", "");
-        if (kind === "period") periods.push(message.period);
+        // One day is answered from its own capture, and a day not kept is
+        // refused, as the server refuses it (rule DASH-14).
+        const key = message.period === "day" ? `day:${message.day}` : message.period;
+        if (kind === "period") periods.push(key);
+        if (kind === "period" && message.period === "day" && !payloads[house].periods[key]) {
+          throw Object.assign(new Error("That day is no longer kept."), { code: "not_kept" });
+        }
         const source = kind === "period"
-          ? payloads[house].periods[message.period] || payloads[house].periods.today
+          ? payloads[house].periods[key] || payloads[house].periods.today
           : payloads[house][kind];
         const reply = JSON.parse(JSON.stringify(source));
         if (kind === "status") {

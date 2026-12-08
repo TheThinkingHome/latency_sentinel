@@ -57,7 +57,8 @@ function figure(root, label) {
   check("No colour while measuring", !figure(root, "Latency Sentinel's own cost").querySelector(".value").className.match(/ok|near|over/));
   check("Longest stall: None", text(figure(root, "Longest stall").querySelector(".value")) === "None");
   check("No stalls today, said in words", text(root.querySelector(".list")).includes("No stalls today."), text(root.querySelector(".list")));
-  check("Only the period chip on an empty day", [...root.querySelectorAll("button.chip")].map((b) => text(b)).join() === "Today\u25BE");
+  check("Only the period row on an empty day", [...root.querySelectorAll(".list button.chip")].length === 0
+    && root.querySelector(".chips.period button.chip") !== null);
   check("No error drawing an empty day", errors.length === 0, errors);
   ({ root } = await open("off"));
   check("Monitoring off is said", text(root.querySelector(".notice.warn:not([hidden])")).includes("Monitoring is off"));

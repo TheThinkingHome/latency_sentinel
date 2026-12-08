@@ -1,12 +1,12 @@
 // File: tools/panel_checks/check_causes.js, Version: 0.0.5 (2026-12-08)
-// Panel checks: What's Causing It (rule DASH-13). Each cause in the
+// Panel checks: Causes (rule DASH-13). Each cause in the
 // period with its stalls, those while starting, its time held up and its
 // share of it, its longest and typical stall, largest share first. The
 // period chip changes it. A cause's name opens Stalls on that cause.
 // Run with: node check_causes.js [path/to/panel.js]
 const { check, open, text, stallRows, chip, choose, periodOf, settle, finish } = require("./panel_harness");
 
-const AT = { prefix: "/latency-sentinel", path: "/whats-causing-it" };
+const AT = { prefix: "/latency-sentinel", path: "/causes" };
 const causeRows = (root) => [...root.querySelectorAll(".causes tbody tr")];
 const name = (row) => text(row.querySelector("a.cause"));
 const share = (row) => Number(text(row.querySelector(".pct")).replace(/[<%]/g, ""));
@@ -41,10 +41,10 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Nothing raised", opened.errors.length === 0, opened.errors);
 
   console.log("The period");
-  await choose(root, "Today", "Last 14 days");
+  await choose(root, "One day", "Last 14 days");
   const fortnight = periodOf("full", "last_14_days");
   check("The chip changes it", causeRows(root).length === fortnight.by_cause.length && opened.periods.at(-1) === "last_14_days");
-  check("Still on this view", selected(root).join() === "What's Causing It");
+  check("Still on this view", selected(root).join() === "Causes");
 
   console.log("A cause opens Stalls");
   opened = await open("full", { route: AT });
@@ -60,14 +60,14 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
 
   console.log("Nothing yet");
   ({ root } = await open("empty", { route: AT }));
-  check("A day with none: said", text(root.querySelector(".causes h2")) === "What's Causing It" && text(root.querySelector(".causes p")) === "No stalls today." && root.querySelector(".causes table") === null);
+  check("A day with none: said", text(root.querySelector(".causes h2")) === "Causes" && text(root.querySelector(".causes p")) === "No stalls today." && root.querySelector(".causes table") === null);
 
   console.log("Printed");
   opened = await open("full", { route: AT });
   opened.root.querySelector(".toolbar button.print").click();
   await settle();
   const printed = opened.window.document.querySelector("iframe").contentDocument;
-  check("Titled with the view", printed.title === "Latency Sentinel: What's Causing It" && printed.querySelector(".causes table") !== null);
+  check("Titled with the view", printed.title === "Latency Sentinel: Causes" && printed.querySelector(".causes table") !== null);
 
   finish();
 })();

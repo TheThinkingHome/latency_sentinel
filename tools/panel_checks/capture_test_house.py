@@ -37,7 +37,7 @@ from custom_components.latency_sentinel.automations import AutomationRun
 from custom_components.latency_sentinel.cause import ANOTHER_THREAD, UNKNOWN, Cause, memory_cleared
 from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
 from custom_components.latency_sentinel.database import Batch, StoredStall
-from custom_components.latency_sentinel.figures import PERIODS
+from custom_components.latency_sentinel.figures import DAYS_KEPT, PERIODS
 
 # Run from tests/, so the repository root is one level up.
 OUT = Path(__file__).resolve().parents[1] / "tools" / "panel_checks" / "payloads.json"
@@ -54,14 +54,26 @@ async def _ask(client, message: dict) -> dict:
     return reply["result"]
 
 
-async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",)) -> dict:
+async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days=False) -> dict:
     client = await hass_ws_client(hass)
-    return {
+    replies = {
         "status": await _ask(client, {"type": "latency_sentinel/status"}),
         "periods": {
-            period: await _ask(client, {"type": "latency_sentinel/period", "period": period}) for period in periods
+            period: await _ask(client, {"type": "latency_sentinel/period", "period": period})
+            for period in periods
+            if period != "day"
         },
     }
+    if days:
+        # Each earlier day kept, as Back and Forward ask for it, under
+        # "day:" and its date.
+        today = dt_util.now().date()
+        for back in range(1, DAYS_KEPT):
+            day = (today - timedelta(days=back)).isoformat()
+            replies["periods"][f"day:{day}"] = await _ask(
+                client, {"type": "latency_sentinel/period", "period": "day", "day": day}
+            )
+    return replies
 
 
 def _stored(ended, seconds: float, domain: str, library: str | None = None) -> StoredStall:
@@ -138,7 +150,7 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client):
     payloads = {"empty": await _replies(hass, hass_ws_client)}
     _fill(hass, watch)
     await _earlier_days(watch.database)
-    payloads["full"] = await _replies(hass, hass_ws_client, PERIODS)
+    payloads["full"] = await _replies(hass, hass_ws_client, PERIODS, days=True)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)
     payloads["paused"] = await _replies(hass, hass_ws_client)
     await hass.services.async_call(

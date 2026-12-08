@@ -50,7 +50,8 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Monitoring on", text(tile(root, "Monitoring")) === "on");
   check("Automation timing full", text(tile(root, "Automation timing")) === "full");
   check("As of, the time and the date in words", /^As of \d{1,2}:\d{2}:\d{2}\s?[AP]M, [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(text(root.querySelector(".asof"))), text(root.querySelector(".asof")));
-  check("The period chip with the buttons", root.querySelector(".actions .chip-box button.chip") !== null);
+  check("The period chip first in the view", root.querySelector(".pane > .chips.period:first-child .chip-box button.chip") !== null
+    && root.querySelector(".actions .chip-box") === null);
   ({ root } = await open("paused"));
   check("Paused timing said", text(tile(root, "Automation timing")) === "paused");
   ({ root } = await open("off"));
@@ -132,14 +133,15 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("Tabs");
   opened = await open("full");
   ({ root } = opened);
-  check("Two views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|What's Causing It");
+  check("Two views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes");
   check("Stalls at the bare address", selected(root).join() === "Stalls" && root.querySelector(".pane .list") !== null);
   [...root.querySelectorAll(".tab")][1].click();
   await settle();
-  check("A tab goes to its address", opened.navigated.at(-1) === "/latency-sentinel/whats-causing-it", opened.navigated);
-  check("And shows its view", selected(root).join() === "What's Causing It" && root.querySelector(".pane .causes") !== null && root.querySelector(".pane .list") === null);
-  ({ root } = await open("full", { route: { prefix: "/latency-sentinel", path: "/whats-causing-it" } }));
-  check("Opened at a view's address: that view", selected(root).join() === "What's Causing It" && root.querySelectorAll(".pane .causes tbody tr").length > 0);
+  check("A tab goes to its address", opened.navigated.at(-1) === "/latency-sentinel/causes", opened.navigated);
+  check("And shows its view", selected(root).join() === "Causes" && root.querySelector(".pane .causes") !== null && root.querySelector(".pane .list") === null);
+  check("Its period chip in the same place", root.querySelector(".pane > .chips.period:first-child .chip-box button.chip") !== null);
+  ({ root } = await open("full", { route: { prefix: "/latency-sentinel", path: "/causes" } }));
+  check("Opened at a view's address: that view", selected(root).join() === "Causes" && root.querySelectorAll(".pane .causes tbody tr").length > 0);
   ({ root } = await open("full", { route: { prefix: "/latency-sentinel", path: "/no-such-view" } }));
   check("An unknown address: Stalls", selected(root).join() === "Stalls");
 
