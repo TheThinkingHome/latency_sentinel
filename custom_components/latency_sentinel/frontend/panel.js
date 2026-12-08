@@ -124,6 +124,12 @@ function fmtSeconds(seconds) {
   }
   return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
 }
+// A run's time: an automation's steps can take thousandths of a second,
+// which read as "under 0.01 s" rather than "0.00 s".
+function fmtRun(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  return seconds < 0.005 ? "under 0.01 s" : fmtSeconds(seconds);
+}
 // The length of a stall, by colour: up to half a second in the plain
 // text colour, from half a second yellow, from a second red (rule DASH-07).
 function lengthBand(seconds) {
@@ -206,6 +212,7 @@ function expand(reply) {
     library: row[4] >= 0 ? libraries[row[4]] : null,
     automations: row[5].map((i) => automations[i]),
     traces: row[5].map((i) => traces[i] || null),
+    cleared: row[6] || 0,
   }));
   return reply;
 }
@@ -234,12 +241,14 @@ function longMoment(date) {
 // The views, each at its own address under the panel, so Back, a reload
 // and a bookmark return to the view on screen (rule DASH-12). Stalls
 // owns the bare address. A view joins the row when it is built.
-const TABS = ["Stalls", "Causes"];
-const TAB_SLUG = { "Stalls": "", "Causes": "causes" };
+const TABS = ["Stalls", "Causes", "When", "Automations", "Details"];
+const TAB_SLUG = { "Stalls": "", "Causes": "causes", "When": "when", "Automations": "automations", "Details": "details" };
 const TAB_BY_SLUG = Object.fromEntries(Object.entries(TAB_SLUG).map(([name, slug]) => [slug, name]));
 // Where Settings goes: the integration's own page, where Configure is one
 // click away. Home Assistant gives a custom panel no supported way to
 // open the options dialog itself (rule DASH-12).
+// How many held-up and holding runs the Automations view shows at a time.
+const RUNS_AT_A_TIME = 100;
 // How long the bar's note stays (rule DASH-12).
 const NOTE_SECONDS = 30;
 const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
@@ -288,7 +297,7 @@ const STYLE = `
   .dot { width: 10px; height: 10px; border-radius: 5px; background: var(--disabled-text-color, #888); }
   .head > .actions { flex: 0 1 auto; }
   .head .asof { position: absolute; right: 18px; bottom: 4px; font-size: 14px; }
-  .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--divider-color); overflow-x: auto;
+  .tabs { position: relative; display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--divider-color); overflow-x: auto;
     background: var(--secondary-background-color, rgba(127,127,127,0.08));
     border-radius: var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px) 0 0; }
   .tab { min-height: 48px; padding: 0 18px; background: transparent; border: 0; border-bottom: 3px solid transparent;
@@ -337,7 +346,8 @@ const STYLE = `
   .value.near { color: var(--warning-color, #ffa600); }
   .value.over { color: var(--error-color, #db4437); }
   td.num.mid { color: var(--warning-color, #ffa600); font-weight: 500; }
-  td.num.long { color: var(--error-color, #db4437); font-weight: 500; }
+  td.num.long, table.kv td.long { color: var(--error-color, #db4437); font-weight: 500; }
+  table.kv td.mid { color: var(--warning-color, #ffa600); font-weight: 500; }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 10px 8px; }
   .chip-wrap { position: relative; }
   .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--divider-color);
@@ -373,6 +383,39 @@ const STYLE = `
   }
   .summary { margin: 0 0 8px; padding: 0 10px; color: var(--secondary-text-color); }
   .pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 10px; border-top: 1px solid var(--divider-color); }
+  .chart { padding: 4px 10px 0; }
+  .chart .scale { font-size: 12px; color: var(--secondary-text-color); }
+  .chart .cols { display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; height: 180px; align-items: end;
+    border-bottom: 1px solid var(--divider-color); }
+  .chart .col { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+  .chart .col:hover { background: rgba(127,127,127,0.08); }
+  .chart .held { background: var(--primary-color); border-radius: 2px 2px 0 0; }
+  .chart .starting { background: var(--primary-color); opacity: 0.35; }
+  .chart .ticks { display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; font-size: 12px; color: var(--secondary-text-color); }
+  .chart .tick { white-space: nowrap; overflow: visible; }
+  .when .note { margin-top: 10px; }
+  table.grid { width: auto; }
+  table.grid td.cell { width: 22px; min-width: 22px; height: 22px; padding: 0; border: 2px solid var(--card-background-color); }
+  table.grid td.cell.on { background: color-mix(in srgb, var(--primary-color) var(--share), transparent); }
+  table.grid td.cell.on.starting { opacity: 0.5; }
+  table.grid th.hourhead { padding: 4px 0; font-size: 11px; letter-spacing: 0; text-transform: none; }
+  table.grid td.dayname { white-space: nowrap; }
+  .opener { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; white-space: nowrap; }
+  tr.runparts td { background: var(--secondary-background-color, rgba(127,127,127,0.06)); }
+  .parts { display: flex; flex-wrap: wrap; gap: 16px 40px; padding: 4px 0; }
+  .stages { display: grid; grid-template-columns: auto auto; gap: 4px 16px; align-content: start; }
+  .stage { display: contents; }
+  .label { color: var(--secondary-text-color); font-size: 14px; }
+  .steps { display: flex; flex-direction: column; gap: 4px; }
+  .step { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .steptime { min-width: 6.5em; text-align: right; font-variant-numeric: tabular-nums; }
+  table.kv { width: auto; }
+  table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; vertical-align: top; }
+  ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
+  ol.where li { padding: 2px 0; }
+  .autos h2 + p, .details h2 + p { margin-top: 0; }
+  .autos .wide + h2, .details ol + h2, .details p + h2, .autos .wide + .pager + h2 { margin-top: 18px; }
+  h3.section { margin: 8px 0 0; padding: 0 10px; font-size: 16px; font-weight: 500; }
   .refused { font-size: 13px; color: var(--error-color, #db4437); }
   .tag a.cause { color: var(--primary-color); }
   .chip-box { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -439,6 +482,13 @@ class LatencySentinelPanel extends HTMLElement {
     this._open = null;
     this._today = null;
     this._tab = "Stalls";
+    this._stallAsked = null;
+    this._autos = null;
+    this._autosFor = null;
+    this._autosOpen = new Set();
+    this._autosShown = RUNS_AT_A_TIME;
+    this._stallShown = null;
+    this._stallFor = null;
     this._stale = null;
     this._updated = false;
     this._latestMarker = null;
@@ -478,10 +528,13 @@ class LatencySentinelPanel extends HTMLElement {
   set route(route) {
     this._route = route;
     if (route && route.prefix) this._base = route.prefix;
-    const slug = ((route && route.path) || "").replace(/^\//, "").split("/")[0];
+    const slug = ((route && route.path) || "").replace(/^\//, "").split("/")[0].split("?")[0];
     const tab = TAB_BY_SLUG[slug] || "Stalls";
-    if (tab === this._tab) return;
+    // A stall asked for by when it ended, from the Stalls list (rule DASH-18).
+    const asked = Number(new URLSearchParams(window.location.search).get("stall")) || null;
+    if (tab === this._tab && asked === this._stallAsked) return;
     this._tab = tab;
+    this._stallAsked = asked;
     if (this._tabRow) {
       this._paintTabs();
       this._paintPane();
@@ -568,6 +621,9 @@ class LatencySentinelPanel extends HTMLElement {
     this._figures = el("section", { class: "figures", "aria-label": "Figures" });
     this._list = el("section", { class: "list", "aria-label": "Stalls" });
     this._causes = el("section", { class: "causes", "aria-label": "Causes" });
+    this._when = el("section", { class: "when", "aria-label": "When" });
+    this._autosBox = el("section", { class: "autos", "aria-label": "Automations" });
+    this._details = el("section", { class: "details", "aria-label": "Details" });
     this._pane = el("div", { class: "pane", role: "tabpanel" });
     // The release running, linked to its notes, at the foot of every view
     // (rule DASH-12).
@@ -619,6 +675,16 @@ class LatencySentinelPanel extends HTMLElement {
     if (this._tab === "Causes") {
       this._pane.replaceChildren(this._periodRow, this._causes);
       this._paintCauses();
+    } else if (this._tab === "When") {
+      this._pane.replaceChildren(this._periodRow, this._when);
+      this._paintWhen();
+    } else if (this._tab === "Automations") {
+      this._pane.replaceChildren(this._periodRow, this._autosBox);
+      this._paintAutos();
+      this._loadAutos();
+    } else if (this._tab === "Details") {
+      this._pane.replaceChildren(this._periodRow, this._details);
+      this._paintDetails();
     } else {
       this._pane.replaceChildren(this._periodRow, this._figures, this._list);
       this._paintList();
@@ -670,6 +736,358 @@ class LatencySentinelPanel extends HTMLElement {
         el("th", {}, "What Was Running"), el("th", { class: "num" }, "Stalls"), el("th", { class: "num" }, "Time Held Up"),
         el("th", {}, "Share"), el("th", { class: "num" }, "Longest"), el("th", { class: "num" }, "Typical"))),
       el("tbody", {}, body))));
+  }
+
+  _stallPath(at) {
+    return `${this._tabPath("Details")}?stall=${Math.round(at)}`;
+  }
+
+  // The period's key, so a view's own read is made once for what is shown.
+  _periodKey() {
+    return `${this._period}|${this._day || ""}|${this._readAt ? this._readAt.getTime() : ""}`;
+  }
+
+  _periodAsked() {
+    return this._period === "today" && this._day ? { period: "day", day: this._day } : { period: this._period };
+  }
+
+  // When (rule DASH-16): the time Home Assistant was held up, hour by
+  // hour. One day, or the last 24 hours, is a bar for each hour; a span
+  // of days is a row for each day, an hour to a square.
+  _paintWhen() {
+    const today = this._today;
+    if (!today) {
+      this._when.replaceChildren();
+      return;
+    }
+    const period = periodFor(today);
+    const title = el("h2", {}, "When");
+    if (!today.list.length) {
+      this._when.replaceChildren(title, el("p", { class: "muted" }, period.none));
+      return;
+    }
+    const parts = clockFormatter("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
+    const hours = new Map();
+    for (const stall of today.list) {
+      const bits = Object.fromEntries(parts.formatToParts(new Date(stall.ended)).map((p) => [p.type, p.value]));
+      const key = `${bits.year}-${bits.month}-${bits.day}|${Number(bits.hour)}`;
+      const hour = hours.get(key) || { held: 0, starting: 0, stalls: 0, longest: 0 };
+      if (stall.during_start_up) hour.starting += stall.seconds;
+      else {
+        hour.held += stall.seconds;
+        hour.longest = Math.max(hour.longest, stall.seconds);
+      }
+      hour.stalls += 1;
+      hours.set(key, hour);
+    }
+    const hourName = (h) => (clockHour12() ? `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}` : `${String(h).padStart(2, "0")}:00`);
+    const words = (h, hour) => `${hourName(h)}: ${plural(hour.stalls, "stall", "stalls")}, ${fmtSeconds(hour.held)} held up`
+      + (hour.starting ? `, and ${fmtSeconds(hour.starting)} while Home Assistant started` : "");
+    // The hours in order: one day's 24, the last 24 hours from the first,
+    // or each day's for a span.
+    const sinceBits = Object.fromEntries(parts.formatToParts(new Date(today.since)).map((p) => [p.type, p.value]));
+    const firstDay = `${sinceBits.year}-${sinceBits.month}-${sinceBits.day}`;
+    const empty = { held: 0, starting: 0, stalls: 0, longest: 0 };
+    let chart;
+    if (["today", "yesterday", "day", "last_24_hours"].includes(today.period)) {
+      const slots = [];
+      const start = new Date(today.since).getTime();
+      for (let i = 0; i < 24; i += 1) {
+        const at = today.period === "last_24_hours" ? new Date(start + i * 3600000) : null;
+        const bits = at ? Object.fromEntries(parts.formatToParts(at).map((p) => [p.type, p.value])) : null;
+        const day = bits ? `${bits.year}-${bits.month}-${bits.day}` : firstDay;
+        const h = bits ? Number(bits.hour) : i;
+        slots.push({ h, hour: hours.get(`${day}|${h}`) || empty });
+      }
+      chart = this._bars(slots, hourName, words);
+    } else {
+      chart = this._grid(hours, firstDay, hourName, words);
+    }
+    const busiest = [...hours.entries()].sort((a, b) => b[1].held - a[1].held)[0];
+    const [busyKey, busy] = busiest;
+    const busyHour = Number(busyKey.split("|")[1]);
+    const busyDay = ["today", "yesterday", "day"].includes(today.period) ? "" : `${fmtDay(new Date(`${busyKey.split("|")[0]}T12:00:00Z`))}, `;
+    const summary = el("p", { class: "summary" },
+      `Busiest hour: ${busyDay}${hourName(busyHour)}, ${fmtSeconds(busy.held)} held up in ${plural(busy.stalls, "stall", "stalls")}.`);
+    const key = chart.classList.contains("chart")
+      ? "Each column is one hour, as high as the time Home Assistant was held up. The lighter part is stalls while Home Assistant started."
+      : "Each square is one hour; the darker, the longer Home Assistant was held up. Press a day to see it alone.";
+    this._when.replaceChildren(title, summary, chart, el("p", { class: "note" }, key));
+  }
+
+  // One column for each hour, as high as the time held up; the part
+  // while Home Assistant started is lighter. Drawn with the page's own
+  // boxes, so the text is the page's size at any width.
+  _bars(slots, hourName, words) {
+    const most = Math.max(0.001, ...slots.map((s) => s.hour.held + s.hour.starting));
+    const columns = slots.map((slot) => {
+      const column = el("div", { class: "col", title: words(slot.h, slot.hour) });
+      const held = el("div", { class: "held" });
+      held.style.height = `${(slot.hour.held / most) * 100}%`;
+      const starting = el("div", { class: "starting" });
+      starting.style.height = `${(slot.hour.starting / most) * 100}%`;
+      column.append(starting, held);
+      return column;
+    });
+    const labels = slots.map((slot) => el("div", { class: "tick" }, slot.h % 3 === 0 ? hourName(slot.h) : ""));
+    return el("div", { class: "chart", role: "img", "aria-label": "Time held up, hour by hour" },
+      el("div", { class: "scale" }, fmtSeconds(most)),
+      el("div", { class: "cols" }, ...columns),
+      el("div", { class: "ticks" }, ...labels));
+  }
+
+  _grid(hours, firstDay, hourName, words) {
+    const days = [];
+    const most = Math.max(0.001, ...[...hours.values()].map((h) => h.held + h.starting));
+    const start = new Date(`${firstDay}T12:00:00Z`);
+    const count = this._today.period === "last_14_days" ? 14 : 7;
+    for (let i = 0; i < count; i += 1) {
+      const d = new Date(start.getTime() + i * 86400000);
+      days.push(d.toISOString().slice(0, 10));
+    }
+    const head = el("tr", {}, el("th", {}, "Day"), ...Array.from({ length: 24 }, (_, h) =>
+      el("th", { class: "hourhead" }, h % 3 === 0 ? hourName(h) : "")), el("th", { class: "num" }, "Held Up"));
+    const body = days.map((day) => {
+      let total = 0;
+      const cells = Array.from({ length: 24 }, (_, h) => {
+        const hour = hours.get(`${day}|${h}`);
+        if (!hour) return el("td", { class: "cell" });
+        total += hour.held;
+        const share = Math.round(((hour.held + hour.starting) / most) * 100);
+        const cell = el("td", { class: hour.held ? "cell on" : "cell on starting", title: words(h, hour) });
+        cell.style.setProperty("--share", `${Math.max(share, 8)}%`);
+        return cell;
+      });
+      const name = `${clockFormatter("en-US", { weekday: "short", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`))}, ${fmtDay(new Date(`${day}T12:00:00Z`))}`;
+      const open = el("a", { class: "cause", href: this._tabPath("When"), onclick: (ev) => {
+        ev.preventDefault();
+        this._goDay(day);
+      } }, name);
+      return el("tr", {}, el("td", { class: "dayname" }, open), ...cells, el("td", { class: "num" }, total ? fmtSeconds(total) : "None"));
+    });
+    return el("div", { class: "wide" }, el("table", { class: "grid" }, el("thead", {}, head), el("tbody", {}, body)));
+  }
+
+  // Automations (rule DASH-17): read when the view is opened, for the
+  // period shown.
+  async _loadAutos() {
+    const key = this._periodKey();
+    if (this._autosFor === key || !this._today) return;
+    this._autosFor = key;
+    this._autos = null;
+    this._paintAutos();
+    try {
+      const reply = await this._call({ type: "latency_sentinel/automations", ...this._periodAsked() });
+      if (this._autosFor !== key) return;
+      this._autos = reply;
+    } catch (err) {
+      if (this._autosFor !== key) return;
+      this._autos = { error: "The automations could not be read. Press Refresh to try again." };
+    }
+    this._autosShown = RUNS_AT_A_TIME;
+    if (this._tab === "Automations") this._paintAutos();
+  }
+
+  _paintAutos() {
+    const title = el("h2", {}, "Automations");
+    const reply = this._autos;
+    if (!reply) {
+      this._autosBox.replaceChildren(title, el("p", { class: "muted" }, "Reading\u2026"));
+      return;
+    }
+    if (reply.error) {
+      this._autosBox.replaceChildren(title, el("p", { class: "muted" }, reply.error));
+      return;
+    }
+    const period = periodFor(reply);
+    if (!reply.automations.length) {
+      this._autosBox.replaceChildren(title, el("p", { class: "muted" }, reply.automation_timing === "off"
+        ? "Automation timing is off while monitoring is off." : `No automation or script ran ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`));
+      return;
+    }
+    const summary = el("p", { class: "summary" },
+      `${thousands(reply.runs_total)} runs, ${thousands(reply.stalled_runs)} held up by a stall or holding others up.`);
+    const notes = [];
+    if (reply.automation_timing === "paused" || reply.automation_timing === "stalled runs only") {
+      notes.push(el("p", { class: "note" }, reply.automation_timing === "paused"
+        ? "Automation timing is paused by the budget, so runs since are not timed."
+        : "Only runs a stall touched are kept while the budget asks for less, so the counts are low."));
+    }
+    const name = (a) => (a.link ? this._link(a.name, a.link) : a.name);
+    // Two automations of one name are told apart by their entity.
+    const seen = new Set();
+    const twice = new Set();
+    for (const a of reply.automations) (seen.has(a.name) ? twice : seen).add(a.name);
+    const table = el("div", { class: "wide" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Automation"), el("th", { class: "num" }, "Runs"),
+        el("th", { class: "num" }, "Held Up"), el("th", { class: "num" }, "Holding Others Up"),
+        el("th", { class: "num" }, "Usual"), el("th", { class: "num" }, "Slowest"))),
+      el("tbody", {}, reply.automations.map((a) => el("tr", {},
+        el("td", {}, name(a), a.kind === "script" ? el("span", { class: "tag" }, "script") : null,
+          twice.has(a.name) ? el("span", { class: "tag" }, a.entity_id) : null),
+        el("td", { class: "num" }, thousands(a.runs)),
+        el("td", { class: "num" }, a.delayed ? thousands(a.delayed) : "None"),
+        el("td", { class: "num" }, a.delaying ? thousands(a.delaying) : "None"),
+        el("td", { class: "num" }, fmtRun(a.usual_seconds)),
+        el("td", { class: "num" }, fmtRun(a.slowest_seconds)))))));
+    const runsTitle = el("h2", {}, "Held-Up and Holding Runs");
+    if (!reply.runs.length) {
+      this._autosBox.replaceChildren(title, summary, ...notes, table, runsTitle,
+        el("p", { class: "muted" }, "No run was held up by a stall or held others up."));
+      return;
+    }
+    const shown = reply.runs.slice(0, this._autosShown);
+    const withDay = !["today", "yesterday", "day"].includes(reply.period);
+    const rows = [];
+    for (const run of shown) {
+      const open = this._autosOpen.has(run.started + run.name);
+      const what = [
+        run.delayed_by.length ? `held up by ${run.delayed_by.join(", ")}` : "",
+        run.delaying.length ? `holding up ${run.delaying.join(", ")}` : "",
+      ].filter(Boolean).join("; ");
+      rows.push(el("tr", { class: open ? "run open" : "run" },
+        el("td", { class: "time" }, el("button", { class: "opener", type: "button", "aria-expanded": String(open), onclick: () => {
+          const key = run.started + run.name;
+          if (this._autosOpen.has(key)) this._autosOpen.delete(key);
+          else this._autosOpen.add(key);
+          this._paintAutos();
+        } }, `${open ? "\u25BE" : "\u25B8"} ${fmtWhen(new Date(run.started), withDay)}`)),
+        el("td", {}, run.link ? this._link(run.name, run.link) : run.name),
+        // Twice its usual time and half a second more is yellow.
+        el("td", { class: `num ${run.normal_seconds !== null && run.own_seconds >= run.normal_seconds * 2
+          && run.own_seconds - run.normal_seconds >= 0.5 ? "mid" : ""}` }, fmtRun(run.own_seconds)),
+        el("td", { class: "num" }, run.normal_seconds === null ? "Learning" : fmtRun(run.normal_seconds)),
+        el("td", {}, what)));
+      if (open) rows.push(el("tr", { class: "runparts" }, el("td", { colspan: "5" }, this._runParts(run))));
+    }
+    const more = [];
+    if (reply.runs.length > shown.length) {
+      more.push(el("div", { class: "pager" },
+        el("span", { class: "shown" }, `Showing ${thousands(shown.length)} of ${thousands(reply.runs.length)} runs`),
+        el("button", { class: "chip", type: "button", onclick: () => { this._autosShown += RUNS_AT_A_TIME; this._paintAutos(); } },
+          `Show ${RUNS_AT_A_TIME} more`),
+        el("button", { class: "chip", type: "button", onclick: () => { this._autosShown = Infinity; this._paintAutos(); } }, "Show all")));
+    }
+    this._autosBox.replaceChildren(title, summary, ...notes, table, runsTitle,
+      el("p", { class: "summary" }, "Newest first. Press a run to see its stages and its three slowest steps."),
+      el("div", { class: "wide" }, el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Started"), el("th", {}, "Automation"), el("th", { class: "num" }, "Took"),
+          el("th", { class: "num" }, "Usual"), el("th", {}, "What Happened"))),
+        el("tbody", {}, rows))), ...more);
+  }
+
+  // A run's stages and its slowest steps, the step inside a script
+  // under the script that waited for it (rule DASH-17).
+  _runParts(run) {
+    const stage = (label, seconds) => (seconds === null || seconds === undefined ? null
+      : el("div", { class: "stage" }, el("span", { class: "label" }, label), el("span", {}, fmtRun(seconds))));
+    const steps = (list, depth) => list.map((step) => el("div", { class: "step", style: `margin-left:${depth * 18}px` },
+      el("span", { class: "steptime" }, `${step.at_most ? "at most " : ""}${fmtRun(step.seconds)}`),
+      el("span", {}, step.kind === "step" ? "A step" : step.kind), el("span", { class: "tag" }, step.path),
+      ...(step.inside ? steps([step.inside], depth + 1) : [])));
+    return el("div", { class: "parts" },
+      el("div", { class: "stages" },
+        stage("Trigger to start", run.stages.trigger_to_start), stage("Conditions", run.stages.conditions),
+        stage("Actions", run.stages.actions), stage("Waiting on purpose", run.stages.waiting_on_purpose)),
+      run.slowest_steps.length ? el("div", { class: "steps" }, el("div", { class: "label" }, "Slowest Steps"), ...steps(run.slowest_steps, 0)) : null);
+  }
+
+  // Details (rule DASH-18): one stall in full, the one asked for from the
+  // Stalls list or the period's longest, and the budget's steps.
+  async _loadStall(ended) {
+    const key = `${ended}|${this._readAt ? this._readAt.getTime() : ""}`;
+    if (this._stallFor === key) return;
+    this._stallFor = key;
+    this._stallShown = null;
+    try {
+      const reply = await this._call({ type: "latency_sentinel/stall", ended });
+      if (this._stallFor !== key) return;
+      this._stallShown = reply;
+    } catch (err) {
+      if (this._stallFor !== key) return;
+      this._stallShown = { error: err && err.code === "not_found" ? "That stall is no longer kept." : "The stall could not be read. Press Refresh to try again." };
+    }
+    if (this._tab === "Details") this._paintDetails();
+  }
+
+  _paintDetails() {
+    const today = this._today;
+    if (!today) {
+      this._details.replaceChildren();
+      return;
+    }
+    const period = periodFor(today);
+    let ended = this._stallAsked;
+    let why = "Asked for from the Stalls list.";
+    if (!ended) {
+      const running = today.list.filter((s) => !s.during_start_up);
+      const longest = (running.length ? running : today.list).reduce((a, b) => (b.seconds > a.seconds ? b : a), today.list[0] || null);
+      ended = longest ? longest.ended : null;
+      why = "The longest stall of the period. Press a stall's time on Stalls to see it here.";
+    }
+    const parts = [];
+    if (!ended) {
+      parts.push(el("h2", {}, "Stall"), el("p", { class: "muted" }, period.none));
+    } else {
+      this._loadStall(ended);
+      const stall = this._stallShown;
+      if (!stall) parts.push(el("h2", {}, "Stall"), el("p", { class: "muted" }, "Reading\u2026"));
+      else if (stall.error) parts.push(el("h2", {}, "Stall"), el("p", { class: "muted" }, stall.error));
+      else parts.push(...this._stallParts(stall, why));
+    }
+    parts.push(...this._stepParts(today.budget_steps || [], period));
+    this._details.replaceChildren(...parts);
+  }
+
+  _stallParts(stall, why) {
+    const at = new Date(stall.ended);
+    const seen = {
+      watchdog: "The watchdog found the loop busy with one piece of work at two looks or more.",
+      held: "All of Python was held: the watchdog itself woke late.",
+      check: "The check once a second ran late, between two of the watchdog's looks.",
+    }[stall.seen_by] || stall.seen_by;
+    const row = (label, ...value) => el("tr", {}, el("th", {}, label), el("td", {}, ...value));
+    const length = el("tr", {}, el("th", {}, "Length"), el("td", { class: lengthBand(stall.seconds) }, fmtSeconds(stall.seconds)));
+    const rows = [
+      length,
+      row("What Was Running", stall.link ? this._link(stall.cause, stall.link) : stall.cause),
+      stall.library ? row("Library", stall.library) : null,
+      stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
+      stall.cleared_seconds ? row("Memory Cleared Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python cleared out memory while this code ran`) : null,
+      row("Seen By", seen),
+      stall.look_seconds ? row("Watchdog's Look", `every ${stall.look_seconds} s`) : null,
+      stall.snapshots ? row("Snapshots", String(stall.snapshots)) : null,
+    ].filter(Boolean);
+    const where = stall.where.length
+      ? el("ol", { class: "where" }, ...stall.where.map((line) => el("li", {}, line)))
+      : el("p", { class: "muted" }, "No code was caught: nothing to show.");
+    return [
+      el("h2", {}, `Stall at ${fmtWhen(at, true)}`),
+      el("p", { class: "summary" }, why),
+      el("table", { class: "kv" }, el("tbody", {}, rows)),
+      el("h3", { class: "section" }, "Where Home Assistant Was Held"),
+      el("p", { class: "note" }, "Innermost first: the line Home Assistant was running, then what called it."),
+      where,
+    ];
+  }
+
+  _stepParts(steps, period) {
+    const title = el("h2", {}, "Budget Steps");
+    if (!steps.length) return [title, el("p", { class: "muted" }, `No budget steps: Latency Sentinel stayed within its budget ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`)];
+    const words = { down: "Stepped down", up: "Stepped back up", over: "Over the budget, nowhere left to step" };
+    const withDay = !["today", "yesterday", "day"].includes(period.key);
+    return [title, el("div", { class: "wide" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "What Happened"), el("th", { class: "num" }, "Level"),
+        el("th", { class: "num" }, "Look"), el("th", {}, "Automation Timing"), el("th", { class: "num" }, "Own Cost"),
+        el("th", { class: "num" }, "Of the Budget"))),
+      el("tbody", {}, steps.map((step) => el("tr", {},
+        el("td", { class: "time" }, fmtWhen(new Date(step.at_utc), withDay)),
+        el("td", {}, words[step.happened] || step.happened),
+        el("td", { class: "num" }, String(step.level)),
+        el("td", { class: "num" }, `${step.look_seconds} s`),
+        el("td", {}, step.automation_timing),
+        el("td", { class: "num" }, `${step.seconds_per_hour.toFixed(2)} s/h`),
+        el("td", { class: "num" }, `${Math.round(step.budget_used_percent)}%`))))))];
   }
 
   _toggleMore(open) {
@@ -808,6 +1226,8 @@ class LatencySentinelPanel extends HTMLElement {
       this._shownMarker = status.marker;
       if (this._latestMarker === null || this._latestMarker < status.marker) this._latestMarker = status.marker;
       this._paintHead();
+      this._autosFor = null;
+      this._stallFor = null;
       this._paint(expand(today));
     } catch (err) {
       // What was on screen stays; the line says why it is not new.
@@ -1078,7 +1498,9 @@ class LatencySentinelPanel extends HTMLElement {
     // sorted by length there is no place for it.
     const byTime = this._sort.by === "ended";
     const rows = shown.map((stall) => ({ at: stall.ended, stall }));
-    if (byTime) for (const event of today.events) rows.push({ at: Date.parse(event.at), event });
+    // While a chip is set the list shows only the stalls asked for
+    // (rule DASH-06).
+    if (byTime && !filtering) for (const event of today.events) rows.push({ at: Date.parse(event.at), event });
     const dir = this._sort.dir === "desc" ? -1 : 1;
     rows.sort((a, b) => byTime || !a.stall || !b.stall
       ? dir * (a.at - b.at)
@@ -1100,11 +1522,12 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
         el("td", { class: "what" }, row.event.words))
       : el("tr", {},
-        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay),
+        el("td", { class: "time" }, this._link(fmtWhen(new Date(row.at), withDay), this._stallPath(row.at)),
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
         el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
+          row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
             ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
               row.stall.traces[i] ? this._link(name, row.stall.traces[i]) : name])) : null)));
