@@ -72,6 +72,37 @@ function fmtSeconds(seconds) {
   }
   return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
 }
+// The length of a stall, by colour: up to half a second in the plain
+// text colour, from half a second yellow, from a second red (rule DASH-07).
+function lengthBand(seconds) {
+  // Judged as shown, to two decimals, so "1.00 s" is never yellow.
+  const shown = Math.round(seconds * 100) / 100;
+  if (shown >= 1) return "long";
+  if (shown >= 0.5) return "mid";
+  return "";
+}
+
+// Latency Sentinel's own cost against the budget: green under 70%, where
+// the budget starts giving back detail, yellow up to the budget, red
+// over it (rule DASH-07).
+function costBand(usedPercent) {
+  if (usedPercent > 100) return "over";
+  if (usedPercent >= 70) return "near";
+  return "ok";
+}
+
+const LONGER = [0, 0.3, 0.5, 1];
+const KINDS = [
+  { key: "integration", label: "Integration", test: (s) => s.kind === "integration" },
+  { key: "python", label: "Python, clearing out memory", test: (s) => s.kind === "python" },
+  { key: "homeassistant", label: "Home Assistant", test: (s) => s.kind === "homeassistant" },
+  { key: "another_thread", label: "Code outside the event loop", test: (s) => s.kind === "another_thread" },
+  { key: "unknown", label: "Not known", test: (s) => s.kind === "unknown" },
+  { key: "start_up", label: "While starting", test: (s) => s.during_start_up },
+  { key: "automation", label: "During an automation", test: (s) => s.automations.length > 0 },
+];
+const STORE_KEY = "latency_sentinel.today";
+
 function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -108,8 +139,36 @@ const STYLE = `
   .figure .value { font-size: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .figure .sub { font-size: 13px; color: var(--secondary-text-color); }
   .meter { height: 6px; border-radius: 3px; background: var(--divider-color); overflow: hidden; margin-top: 4px; }
-  .meter > div { height: 100%; background: var(--primary-color); }
-  .meter > div.over { background: var(--warning-color, #ffa600); }
+  .meter > div { height: 100%; background: var(--success-color, #43a047); }
+  .meter > div.near { background: var(--warning-color, #ffa600); }
+  .meter > div.over { background: var(--error-color, #db4437); }
+  .value.ok { color: var(--success-color, #43a047); }
+  .value.near { color: var(--warning-color, #ffa600); }
+  .value.over { color: var(--error-color, #db4437); }
+  td.num.mid { color: var(--warning-color, #ffa600); font-weight: 500; }
+  td.num.long { color: var(--error-color, #db4437); font-weight: 500; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 16px 8px; }
+  .chip-wrap { position: relative; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--divider-color);
+    border-radius: 16px; padding: 4px 12px; font-size: 14px; font-weight: 400; max-width: 280px;
+    background: transparent; color: var(--primary-text-color); }
+  .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip.set { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.12); }
+  .menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 240px; max-width: min(420px, 90vw);
+    max-height: 320px; overflow-y: auto; padding: 4px 0; background: var(--card-background-color, #fff);
+    border: 1px solid var(--divider-color); border-radius: 8px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2); }
+  .menu button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 14px;
+    border: 0; background: transparent; color: var(--primary-text-color); font-size: 14px; font-weight: 400; text-align: left; }
+  .menu button:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.1)); }
+  .menu button.chosen { font-weight: 500; color: var(--primary-color); }
+  .menu button:disabled { color: var(--disabled-text-color, #bdbdbd); cursor: default; }
+  .menu .count { color: var(--secondary-text-color); font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
+  @media (min-width: 601px) { .menu button > span:first-child { white-space: nowrap; } }
+  .shown { font-size: 13px; color: var(--secondary-text-color); }
+  .sort { border: 0; background: transparent; padding: 0; font-size: 14px; font-weight: 500; color: inherit; }
+  .sort.on { color: var(--primary-text-color); }
+  tr.event td { color: var(--secondary-text-color); font-size: 13px; background: var(--secondary-background-color, rgba(127, 127, 127, 0.06)); }
+  .note { font-size: 13px; color: var(--secondary-text-color); padding: 0 16px 8px; margin: 0; }
   .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .asof { font-size: 13px; color: var(--secondary-text-color); }
   button { font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
@@ -141,6 +200,11 @@ class LatencySentinelPanel extends HTMLElement {
     this._started = false;
     this._served = null;
     this._onUpdated = () => this._showStale();
+    this._open = null;
+    this._today = null;
+    this._recall();
+    this._onOutside = () => { if (this._open) { this._open = null; this._paintList(); } };
+    this._onKey = (ev) => { if (ev.key === "Escape") this._onOutside(); };
   }
 
   set hass(hass) {
@@ -163,10 +227,14 @@ class LatencySentinelPanel extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener(UPDATED_EVENT, this._onUpdated);
+    window.addEventListener("click", this._onOutside);
+    window.addEventListener("keydown", this._onKey);
   }
 
   disconnectedCallback() {
     window.removeEventListener(UPDATED_EVENT, this._onUpdated);
+    window.removeEventListener("click", this._onOutside);
+    window.removeEventListener("keydown", this._onKey);
   }
 
   _build() {
@@ -217,10 +285,10 @@ class LatencySentinelPanel extends HTMLElement {
     this._stale.hidden = false;
   }
 
-  _figure(label, value, sub, extra) {
+  _figure(label, value, sub, extra, band) {
     return el("div", { class: "card figure" },
       el("span", { class: "label" }, label),
-      el("span", { class: "value" }, value),
+      el("span", { class: band ? `value ${band}` : "value" }, value),
       sub ? el("span", { class: "sub" }, sub) : null,
       extra || null);
   }
@@ -241,38 +309,190 @@ class LatencySentinelPanel extends HTMLElement {
         `The first figure comes 15 minutes after monitoring starts. Budget ${today.budget_seconds_per_hour} s an hour.`);
     } else {
       const used = today.budget_used_percent || 0;
+      const band = costBand(used);
       const bar = el("div", { class: "meter", role: "img", "aria-label": `${used}% of the budget` },
-        el("div", { class: used > 100 ? "over" : "", style: "" }));
+        el("div", { class: band }));
       bar.firstChild.style.width = `${Math.min(used, 100)}%`;
       cost = this._figure("Latency Sentinel's own cost", `${today.own_seconds_per_hour.toFixed(2)} s/h`,
-        `${Math.round(used)}% of the ${today.budget_seconds_per_hour} s an hour budget`, bar);
+        `${Math.round(used)}% of the ${today.budget_seconds_per_hour} s an hour budget`, bar, band);
     }
     this._figures.replaceChildren(
       this._figure("Stalls today", String(today.stalls), startUp),
       this._figure("Time held up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
       this._figure("Longest stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
       cost);
-    this._paintList(today);
+    this._today = today;
+    this._paintList();
   }
 
-  _paintList(today) {
+  // ---------------------------------------------------- today's list
+  //
+  // Filtering and sorting happen here, on the figures already read: a
+  // chip or a heading costs Home Assistant nothing (rule DASH-06).
+
+  _matches(stall, skip) {
+    const f = this._filters;
+    if (skip !== "longer" && stall.seconds < f.longer) return false;
+    if (skip !== "kind" && f.kind !== "all" && !KINDS.find((k) => k.key === f.kind).test(stall)) return false;
+    if (skip !== "cause" && f.cause !== "all" && stall.cause !== f.cause) return false;
+    return true;
+  }
+
+  _count(skip, test) {
+    return this._today.list.filter((stall) => this._matches(stall, skip) && test(stall)).length;
+  }
+
+  _chip(key, label, options) {
+    const open = this._open === key;
+    const wrap = el("div", { class: "chip-wrap" },
+      el("button", {
+        class: options.some((o) => o.chosen && o.value !== "all" && o.value !== 0) ? "chip set" : "chip",
+        type: "button", "aria-haspopup": "listbox", "aria-expanded": String(open),
+        onclick: (ev) => { ev.stopPropagation(); this._open = open ? null : key; this._paintList(); },
+      }, el("span", {}, label), "▾"));
+    if (open) {
+      wrap.append(el("div", { class: "menu", role: "listbox" }, options.map((o) => el("button", {
+        type: "button", role: "option", class: o.chosen ? "chosen" : "",
+        disabled: o.count === 0 && !o.chosen ? "" : undefined,
+        onclick: (ev) => { ev.stopPropagation(); this._choose(key, o.value); },
+      }, el("span", {}, o.label), el("span", { class: "count" }, `(${o.count})`)))));
+    }
+    return wrap;
+  }
+
+  _choose(key, value) {
+    this._filters[key] = value;
+    this._open = null;
+    this._remember();
+    this._paintList();
+  }
+
+  _chips() {
+    const f = this._filters;
+    const longer = LONGER.map((t) => ({
+      value: t, label: t ? `Longer than ${t} s` : "All", chosen: f.longer === t,
+      count: this._count("longer", (stall) => stall.seconds >= t),
+    }));
+    const kinds = [{ value: "all", label: "All", chosen: f.kind === "all", count: this._count("kind", () => true) },
+      ...KINDS.map((k) => ({ value: k.key, label: k.label, chosen: f.kind === k.key, count: this._count("kind", k.test) }))];
+    const counts = new Map();
+    for (const stall of this._today.list) {
+      if (this._matches(stall, "cause")) counts.set(stall.cause, (counts.get(stall.cause) || 0) + 1);
+    }
+    if (f.cause !== "all" && !counts.has(f.cause)) counts.set(f.cause, 0);
+    const causes = [{ value: "all", label: "All", chosen: f.cause === "all", count: this._count("cause", () => true) },
+      ...[...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([cause, count]) => ({ value: cause, label: cause, chosen: f.cause === cause, count }))];
+    const kindLabel = f.kind === "all" ? "Kind" : KINDS.find((k) => k.key === f.kind).label;
+    return [
+      this._chip("longer", f.longer ? `Longer than ${f.longer} s` : "Any length", longer),
+      this._chip("kind", kindLabel, kinds),
+      this._chip("cause", f.cause === "all" ? "What was running" : f.cause, causes),
+    ];
+  }
+
+  _sortHeading(key, label, numeric) {
+    const on = this._sort.by === key;
+    const arrow = on ? (this._sort.dir === "desc" ? " ↓" : " ↑") : "";
+    return el("th", { class: numeric ? "num" : "", "aria-sort": on ? (this._sort.dir === "desc" ? "descending" : "ascending") : "none" },
+      el("button", { class: on ? "sort on" : "sort", type: "button", onclick: () => {
+        this._sort = on ? { by: key, dir: this._sort.dir === "desc" ? "asc" : "desc" } : { by: key, dir: "desc" };
+        this._remember();
+        this._paintList();
+      } }, label + arrow));
+  }
+
+  _paintList() {
+    const today = this._today;
+    if (!today) return;
     const total = today.stalls + today.start_up_stalls;
     const title = el("h2", {}, total > today.list.length
       ? `Today's Stalls: the newest ${today.list.length} of ${total}` : "Today's Stalls");
-    if (!today.list.length) {
+    if (!today.list.length && !today.events.length) {
       this._list.replaceChildren(title, el("p", { class: "muted" },
         today.monitoring ? "No stalls today. Home Assistant has not been held up since midnight." : "No stalls recorded today."));
       return;
     }
-    const rows = today.list.map((stall) => el("tr", {},
-      el("td", { class: "time" }, fmtTime(new Date(stall.ended)),
-        stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
-      el("td", { class: "num" }, fmtSeconds(stall.seconds)),
-      el("td", {}, stall.cause, stall.library ? el("span", { class: "tag" }, stall.library) : null)));
-    this._list.replaceChildren(title, el("table", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Ended"), el("th", { class: "num" }, "Length"), el("th", {}, "What Was Running"))),
-      el("tbody", {}, rows)));
+    const f = this._filters;
+    const filtering = f.longer !== 0 || f.kind !== "all" || f.cause !== "all";
+    const shown = today.list.filter((stall) => this._matches(stall));
+    const chips = el("div", { class: "chips" }, this._chips());
+    if (filtering) {
+      chips.append(el("span", { class: "shown" }, `${shown.length} of ${today.list.length} stalls`),
+        el("button", { class: "chip", type: "button", onclick: () => {
+          this._filters = { longer: 0, kind: "all", cause: "all" };
+          this._remember();
+          this._paintList();
+        } }, el("span", {}, "Clear")));
+    }
+    const notes = [];
+    if (f.kind === "automation" && today.automation_timing_paused_today) {
+      notes.push(el("p", { class: "note" },
+        "Automation timing was paused for part of today, so some stalls during an automation are not counted."));
+    }
+    // What happened in Home Assistant goes between the stalls by time;
+    // sorted by length there is no place for it.
+    const byTime = this._sort.by === "ended";
+    const rows = shown.map((stall) => ({ at: Date.parse(stall.ended), stall }));
+    if (byTime) for (const event of today.events) rows.push({ at: Date.parse(event.at), event });
+    const dir = this._sort.dir === "desc" ? -1 : 1;
+    rows.sort((a, b) => byTime || !a.stall || !b.stall
+      ? dir * (a.at - b.at)
+      : dir * (a.stall.seconds - b.stall.seconds) || b.at - a.at);
+    const body = rows.map((row) => row.event
+      ? el("tr", { class: "event" },
+        el("td", { class: "time" }, fmtTime(new Date(row.at))), el("td", { colspan: "2" }, row.event.words))
+      : el("tr", {},
+        el("td", { class: "time" }, fmtTime(new Date(row.at)),
+          row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
+        el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
+        el("td", {}, row.stall.cause, row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
+          row.stall.automations.length ? el("span", { class: "tag" }, `during ${row.stall.automations.join(", ")}`) : null)));
+    const table = shown.length || !filtering
+      ? el("table", {},
+        el("thead", {}, el("tr", {}, this._sortHeading("ended", "Ended", false),
+          this._sortHeading("seconds", "Length", true), el("th", {}, "What Was Running"))),
+        el("tbody", {}, body))
+      : el("p", { class: "muted" }, "No stalls match. Press Clear to see them all.");
+    this._list.replaceChildren(title, chips, ...notes, table);
+    // A menu that would run off the right of a narrow screen is moved
+    // back onto it.
+    const menu = this._list.querySelector(".menu");
+    if (menu) {
+      const over = menu.getBoundingClientRect().right - (window.innerWidth - 8);
+      if (over > 0) menu.style.left = `${-over}px`;
+    }
   }
+
+  // The chips and the sort are remembered in this browser only, so the
+  // page opens the way it was left. Storage that is full or refused
+  // only means they are not remembered.
+  _remember() {
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify({ filters: this._filters, sort: this._sort }));
+    } catch (err) {
+      // Not remembered; the page works the same.
+    }
+  }
+
+  _recall() {
+    this._filters = { longer: 0, kind: "all", cause: "all" };
+    this._sort = { by: "ended", dir: "desc" };
+    try {
+      const kept = JSON.parse(window.localStorage.getItem(STORE_KEY) || "null");
+      if (kept && kept.filters) {
+        if (LONGER.includes(kept.filters.longer)) this._filters.longer = kept.filters.longer;
+        if (KINDS.some((k) => k.key === kept.filters.kind)) this._filters.kind = kept.filters.kind;
+        if (typeof kept.filters.cause === "string") this._filters.cause = kept.filters.cause;
+      }
+      if (kept && kept.sort && ["ended", "seconds"].includes(kept.sort.by) && ["asc", "desc"].includes(kept.sort.dir)) {
+        this._sort = kept.sort;
+      }
+    } catch (err) {
+      // Nothing remembered; the page opens on all of today's stalls.
+    }
+  }
+
 }
 
 // Registered once per tab (rule DASH-05). A second copy, loaded into a
