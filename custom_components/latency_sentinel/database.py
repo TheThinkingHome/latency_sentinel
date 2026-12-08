@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.4 (2026-12-07)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.5 (2026-12-07)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 and each automation run.
@@ -289,7 +289,12 @@ class StallDatabase:
         if row is not None or totals[0] or totals[1]:
             checks, lateness, processor = row if row is not None else (0, "[]", 0.0)
             day = DayRecord(local_date, checks, json.loads(lateness), processor, totals[0], totals[1], totals[2])
-        stalls = [
+        return day, self._load_stalls_sync(local_date)
+
+    def _load_stalls_sync(self, local_date: str) -> list[StoredStall]:
+        """Read one day's stalls back, oldest first (rule STOR-08)."""
+        connection = self._open_connection()
+        return [
             StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
@@ -297,7 +302,6 @@ class StallDatabase:
                 (local_date,),
             )
         ]
-        return day, stalls
 
     def _load_budget_steps_sync(self, local_date: str) -> list[BudgetStep]:
         """Read one day's budget steps back, oldest first (rule BUD-07)."""
@@ -452,6 +456,12 @@ class StallDatabase:
         """Read one day back in a worker thread."""
         async with self._lock:
             return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
+
+    async def async_load_stalls(self, local_date: date) -> list[StoredStall]:
+        """Read one day's stalls in a worker thread, for the dashboard
+        (rule DASH-02)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_stalls_sync, local_date.isoformat())
 
     async def async_load_budget_steps(self, local_date: date) -> list[BudgetStep]:
         """Read back the day's budget steps in a worker thread

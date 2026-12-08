@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.4 (2026-12-07)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.5 (2026-12-07)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -11,11 +11,17 @@ its entities (rule STOR-08). The Monitoring switch, not setup, starts
 the watch, so a switch left off stays off across a restart
 (rule CFG-02). Home Assistant stopping stops the watch, and its final
 write writes what is held (rules LOOP-06, STOR-05). Removing Latency
-Sentinel deletes its file (rule STOR-11).
+Sentinel deletes its file (rule STOR-11). The dashboard is put in the
+sidebar for admins and taken out with the integration (rule DASH-01).
 """
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
+from homeassistant.components import frontend, panel_custom
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -26,10 +32,17 @@ from .const import (
     CONF_BUDGET_SECONDS,
     CONF_FULL_DETAIL,
     CONF_STORAGE_WRITE_MINUTES,
+    DATA_PANEL_FILE,
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
     DEFAULT_STORAGE_WRITE_MINUTES,
+    DOMAIN,
+    LOGGER,
+    PANEL_ELEMENT,
+    PANEL_STATIC_ROOT,
+    PANEL_URL_PATH,
 )
+from .dashboard_api import async_register_dashboard_api
 from .database import StallDatabase, remove_files
 from .loop_watch import LoopWatch
 from .retired import async_remove_retired
@@ -71,7 +84,51 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     entry.async_on_unload(entry.add_update_listener(_settings_changed))
     entry.async_on_unload(async_remove_retired(hass, entry.entry_id))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_register_dashboard_api(hass)
+    await _async_register_panel(hass)
     return True
+
+
+_PANEL_SERVED = f"{DOMAIN}_panel_served"
+
+
+async def _async_register_panel(hass: HomeAssistant) -> None:
+    """Put the dashboard in the sidebar, for admins only (rule DASH-01).
+
+    The file's address carries a hash of its contents: the frontend
+    serves a stale copy of an address it has seen before, so a changed
+    file needs a new name (rule DASH-05). A static path cannot be
+    removed once registered, so each address is registered once a run
+    and a reload reuses it.
+    """
+    module = Path(__file__).parent / "frontend" / "panel.js"
+    digest = await hass.async_add_executor_job(lambda: hashlib.sha256(module.read_bytes()).hexdigest()[:12])
+    url = f"{PANEL_STATIC_ROOT}/panel.{digest}.js"
+    served: set[str] = hass.data.setdefault(_PANEL_SERVED, set())
+    try:
+        if url not in served:
+            await hass.http.async_register_static_paths([StaticPathConfig(url, str(module), True)])
+            served.add(url)
+    except Exception as err:  # noqa: BLE001 - the dashboard never stops setup
+        # A page that cannot be served is a missing page: the watch and
+        # the sensors carry on.
+        LOGGER.warning("Latency Sentinel could not serve its dashboard: %s", err)
+        return
+    hass.data[DATA_PANEL_FILE] = digest
+    # panel_custom refuses a path already registered, so a panel left
+    # from an earlier setup is taken down first.
+    frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL_PATH,
+        webcomponent_name=PANEL_ELEMENT,
+        sidebar_title="Latency Sentinel",
+        sidebar_icon="mdi:timer-sand",
+        module_url=url,
+        embed_iframe=False,
+        trust_external=False,
+        require_admin=True,
+    )
 
 
 async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> None:
@@ -83,6 +140,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: LatencySentinelConfigEn
     """Stop watching, write what is held, close the file."""
     watch = entry.runtime_data
     watch.stop()
+    frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     await watch.async_write()
     if watch.database is not None:

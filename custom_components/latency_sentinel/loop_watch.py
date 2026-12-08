@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.4 (2026-12-07)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.5 (2026-12-07)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -484,6 +484,21 @@ class LoopWatch:
     def _write_soon(self) -> None:
         if self.database is not None:
             self.hass.async_create_task(self.async_write(), eager_start=False)
+
+    async def async_stalls_today(self) -> list[StoredStall]:
+        """Every stall today, oldest first: those written, read in a worker
+        thread, then those not yet written (rule DASH-02). The list held
+        in memory stops at the day's limit (rule LOOP-07); the file does
+        not. Read while no write is under way, so none is missed or
+        counted twice."""
+        if self.database is None or self.today_date is None:
+            return [stall.stored() for stall in self.today_stalls]
+        async with self._write_lock:
+            day = self.today_date
+            written = await self.database.async_load_stalls(day)
+            # Yesterday's last stalls wait for the first write after midnight.
+            waiting = [stall.stored() for stall in self._unwritten_stalls]
+            return [*written, *(stall for stall in waiting if stall.local_date == day.isoformat())]
 
     async def async_write(self) -> None:
         """Write the stalls not yet written and today's record, in one
