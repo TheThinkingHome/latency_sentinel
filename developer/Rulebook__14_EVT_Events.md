@@ -1,0 +1,49 @@
+# Latency Sentinel Rulebook: Events (EVT)
+
+*Version: rulebook, 7 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+
+This section covers what Latency Sentinel keeps of what happened in Home Assistant, so a stall can be lined up with a restart, a reload or an update (James, 8 December 2026: "I feel all of these should be inside the database because they will be needed later to corolate stalls").
+
+### EVT-01 Heard, Never Looked For
+
+**Latency Sentinel keeps only what Home Assistant announces, from setup until unload, whether or not Monitoring is on. Nothing is checked on a timer.** Unloading removes every listener.
+
+*Proof:* [`test_events.py`](../tests/test_events.py).
+
+### EVT-02 What Is Kept
+
+**Kept, each with its time:**
+- Home Assistant started, and stopping; a restart or stop asked for.
+- An integration loaded, unloaded, failing to load (with whether it is retrying) or failing to unload.
+- A reload of any kind: automations, scripts, scenes, a YAML integration, the core configuration, or all of it.
+- An update to Home Assistant or to a custom integration, an install and a removal, found at each start by comparing the versions with those seen at the last start. The first start keeps none.
+- Monitoring switched on or off.
+- A backup starting and finishing.
+
+Each is kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)), is read back after a restart, appears in the diagnostics download, and is shown on the dashboard in plain words. Each automation and script run is kept already (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)), so a run starting or stopping is not kept again.
+
+*Proof:* [`test_events.py`](../tests/test_events.py), [`test_dashboard.py`](../tests/test_dashboard.py).
+
+### EVT-03 Start-Up
+
+**While Home Assistant starts or stops, every integration loads or unloads at once, so only failures are kept then. When it has started, each integration that took a second or more to set up is kept, slowest first, with its time.** Latency Sentinel's own loading is never kept.
+
+*Proof:* [`test_events.py`](../tests/test_events.py).
+
+### EVT-04 One Change, One Event
+
+**An integration is kept when its state changes, not each time Home Assistant announces it.** A change of title or options leaves the state alone and keeps nothing.
+
+*Proof:* [`test_events.py`](../tests/test_events.py).
+
+### EVT-05 The Cost of Listening
+
+**The only listener that hears often is the one on service calls. Its filter looks at the service's domain and name, and lets everything but a reload or a restart go before any work is done.** Reloading one integration's entry is left out, since its unload and load are kept.
+
+*Proof:* [`test_events.py`](../tests/test_events.py).
+
+### EVT-06 Domains, Never Titles
+
+**An integration is kept by its domain, never by its entry's title.** A title is a person's own words and can hold a name or an address, so it never reaches the file or the diagnostics download.
+
+*Proof:* [`test_events.py`](../tests/test_events.py).

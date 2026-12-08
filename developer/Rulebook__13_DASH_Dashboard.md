@@ -41,3 +41,22 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 **The page's file is served at an address carrying a hash of its contents, so an update is never served from a stale copy. A tab running the old file says "Latency Sentinel was updated" and offers a reload.** The server sends the hash it serves with every status, and a newer copy loaded into the same tab tells the running page.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+
+### DASH-06 Choosing Which Stalls to See
+
+**Above today's list, three chips narrow it: "Longer than" (any length, 0.3, 0.5 or 1 second; the shortest stall Latency Sentinel can catch lasts about 0.2 seconds), "Kind" and "What was running". Each choice shows how many stalls it would list, counted with the other two chips as they are set. Clicking "Ended" or "Length" sorts the list by that column, and clicking again turns the order round.**
+- **The kinds:** Integration, Python clearing out memory, Home Assistant, Code outside the event loop, Not known, While starting, and During an automation.
+- **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so on a day the budget paused it the page says some may be missing.
+- **What was running** lists today's causes, largest first.
+- **While any chip is set,** the list says how many of the day's stalls it shows, with "Clear" beside it.
+- **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, it is left out.
+- **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
+- **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
+
+### DASH-07 Colours
+
+**A stall's length is red from 1 second, yellow from half a second, and in the plain text colour below that. Latency Sentinel's own cost is green under 70% of the budget, yellow from 70% to the budget, and red over it.** 70% is where the budget starts giving back detail (rule [BUD-06](Rulebook__12_BUD_Budget.md#bud-06-stepping-down-and-back)). The colours are the theme's own success, warning and error colours.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py).
