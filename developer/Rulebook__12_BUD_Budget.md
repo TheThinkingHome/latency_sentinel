@@ -49,7 +49,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 **Over the budget, the detection steps one step down the ladder, then holds for 15 minutes, so the measure sees the effect before the next step. Under 70 percent of the budget for a full hour, it steps one step back, then holds for an hour.**
 - **Between 70 and 100 percent** it stays where it is.
-- **After a restart or a reload,** it starts at full detail and measures again.
+- **After a restart or a reload,** it starts at full detail and measures again. When the last step recorded had left it below full detail, the step back is recorded, at the start, with no cost, since nothing was measured for it (James's house, 7 December 2026: three steps down and none back).
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py).
 

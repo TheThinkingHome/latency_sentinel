@@ -59,12 +59,13 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **In the watchdog's thread:** the processor time the thread has used.
 - **Writing the database:** the processor time each write takes in Home Assistant's worker thread.
 - **Reading automation runs:** the time spent on the event loop hearing each run start and reading its trace (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-heard-as-it-starts-read-once-finished)).
+- **Setting up:** how long setting up took, each part's time (opening the database, reading today back, reading versions, setting up its entities, adding the dashboard), and Latency Sentinel's own work on the event loop in it. The rest of a part's time was spent waiting, on a worker thread or for the event loop while Home Assistant started other integrations (James's house, 8 December 2026: Home Assistant timed set-up at 2.4 s during a start).
 - **The span:** each figure counts from when Latency Sentinel was loaded, and says so, apart from the "since monitoring started" counts, which start again each time monitoring is switched on.
 - **Per hour, on the quarter hour:** on each quarter hour (:00, :15, :30, :45), the processor time used over the last 15 minutes, by the checks, the watchdog's thread, reading runs and the database's writes together, is given as seconds per hour: the budget's own figure (rule [BUD-02](Rulebook__12_BUD_Budget.md#bud-02-how-the-cost-is-measured)), so a step and the sensor's line can be read side by side (James, 7 December 2026). No figure is given until 15 minutes have been measured, so the busy minutes of a start never stand for a quarter hour. Home Assistant's statistics keep each hour's mean, lowest and highest. 96 values a day.
 - **The last hour:** on the hour, the processor time actually used over the clock hour just ended, measured and not scaled, with the hour it covers. The first after monitoring starts covers the part of the hour it was on.
 - **What it leaves out:** the time the operating system spends waking the thread outside it. On the build machine the whole process's processor time was about a tenth more than the two figures together.
 
-*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
+*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_watchdog.py`](../tests/test_watchdog.py), [`test_diagnostics.py`](../tests/test_diagnostics.py), [`test_own_cost.py`](../tests/test_own_cost.py).
 
 ### LOOP-09 The Watchdog Times Each Stall
 
