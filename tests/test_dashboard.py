@@ -395,11 +395,13 @@ async def test_the_stalls_are_read_back_after_a_restart(hass: HomeAssistant, loa
     assert today["list"][0]["cause"] == "Philips Hue"
 
 
-@pytest.mark.parametrize("kind", ["status", "period", "subscribe_changes"])
+@pytest.mark.parametrize("kind", ["status", "period", "subscribe_changes", "automations", "stall"])
 async def test_only_admins_may_ask(
     hass: HomeAssistant, loaded_entry, hass_ws_client, hass_read_only_access_token, kind: str
 ) -> None:
-    reply = await _ask(await hass_ws_client(hass, hass_read_only_access_token), kind)
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json_auto_id({"type": f"latency_sentinel/{kind}", **({"ended": 1} if kind == "stall" else {})})
+    reply = await client.receive_json()
     assert not reply["success"]
     assert reply["error"]["code"] == "unauthorized"
 
@@ -633,3 +635,96 @@ async def test_names_open_their_pages(hass: HomeAssistant, loaded_entry, hass_ws
     assert None in links.values()
     by_name = dict(zip(result["automations"], result["automation_links"], strict=True))
     assert by_name == {"Porch": "/config/automation/trace/porch_1", "Hall": None}
+
+
+# ------------------------------------------------------------- automations
+
+async def _automations(client, period: str = "today", day: str | None = None) -> dict:
+    await client.send_json_auto_id(
+        {"type": "latency_sentinel/automations", "period": period, **({"day": day} if day else {})}
+    )
+    return await client.receive_json()
+
+
+async def test_each_automation_with_its_runs(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each automation in the period, with its runs, those a stall held up
+    or that held others up, its usual time and its slowest, held-up ones
+    first; then the held-up and holding runs, newest first, in stages
+    with their slowest steps, written or not yet (rule DASH-17)."""
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.util import dt as dt_util
+
+    er.async_get(hass).async_get_or_create("automation", "automation", "porch_1", suggested_object_id="porch")
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+    calm = [_run("Hall", now - timedelta(minutes=m), s, []) for m, s in ((30, 0.2), (20, 0.4), (10, 0.3))]
+    held = _run("Porch", now - timedelta(minutes=5), 3.0, ["hue"])
+    watch.automations.unwritten.extend([*calm, held])
+    await watch.async_write()
+    late = _run("Porch", now - timedelta(minutes=1), 1.0, [])
+    late.delaying = ["zha"]
+    watch.automations.unwritten.append(late)
+    result = (await _automations(await hass_ws_client(hass)))["result"]
+    assert [(a["name"], a["runs"], a["delayed"], a["delaying"]) for a in result["automations"]] == [
+        ("Porch", 2, 1, 1), ("Hall", 3, 0, 0),
+    ]
+    hall = result["automations"][1]
+    assert (hall["usual_seconds"], hall["slowest_seconds"], hall["link"]) == (0.3, 0.4, None)
+    assert result["automations"][0]["link"] == "/config/automation/trace/porch_1"
+    assert [(r["name"], r["delayed_by"], r["delaying"]) for r in result["runs"]] == [
+        ("Porch", [], ["Zigbee Home Automation"]), ("Porch", ["Philips Hue"], []),
+    ]
+    assert set(result["runs"][0]["stages"]) == {"trigger_to_start", "conditions", "actions", "waiting_on_purpose"}
+    assert (result["runs_total"], result["stalled_runs"]) == (5, 2)
+    assert result["day"] == dt_util.now().date().isoformat()
+
+
+async def test_automations_of_a_day_not_kept_are_refused(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    reply = await _automations(await hass_ws_client(hass), "day", "Tuesday")
+    assert reply["error"]["code"] == "not_kept"
+
+
+# ----------------------------------------------------------------- details
+
+async def test_one_stall_in_full(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A stall asked for by when it ended, written or not yet, with where
+    Home Assistant was held and memory cleared inside it; one not kept is
+    said (rules CAUSE-08, DASH-18)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.9, HUE, cleared_seconds=0.58)
+    first = watch.today_stalls[-1]
+    await watch.async_write()
+    watch.record_stall(0.3, UNKNOWN)
+    second = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    for stall, cleared in ((first, 0.58), (second, None)):
+        await client.send_json_auto_id(
+            {"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)}
+        )
+        result = (await client.receive_json())["result"]
+        assert (result["seconds"], result["cleared_seconds"]) == (stall.seconds, cleared)
+    assert result["cause"] == "Not known" and result["where"] == []
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(first.ended.timestamp() * 1000)})
+    found = (await client.receive_json())["result"]
+    assert (found["cause"], found["library"], found["where"], found["snapshots"]) == (
+        "Philips Hue", "aiohue", ["hue/light.py:10 update"], 3,
+    )
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": 1})
+    assert (await client.receive_json())["error"]["code"] == "not_found"
+
+
+async def test_a_period_carries_its_budget_steps_and_clearings(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each row says how long memory was cleared inside it, and the period
+    carries the budget's steps, written or not (rules CAUSE-08, DASH-18)."""
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.budget import BudgetStep
+
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.9, HUE, cleared_seconds=0.583)
+    watch.record_stall(0.3, HUE)
+    step = BudgetStep(dt_util.utcnow(), "over", 1, 0.1, "stalled runs only", 22.0, 110.0)
+    watch.budget.unwritten.append(step)
+    result = (await _period(await hass_ws_client(hass)))["result"]
+    assert sorted(row[6] for row in result["rows"]) == [0, 0.58]
+    assert [s["happened"] for s in result["budget_steps"]] == ["over"]

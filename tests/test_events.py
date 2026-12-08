@@ -278,7 +278,7 @@ def _told(happenings: list) -> list[str]:
 
 def test_one_integration_doing_the_same_at_once_is_one_line() -> None:
     """Four entries of one integration failing in the same moment are
-    told once, with how many (rule EVT-04); the same later is told again."""
+    told once, with how many (rule EVT-04)."""
     from datetime import datetime, timedelta, timezone
 
     from custom_components.latency_sentinel.events import FAILED, Happening
@@ -287,11 +287,11 @@ def test_one_integration_doing_the_same_at_once_is_one_line() -> None:
     happenings = [Happening(at + timedelta(milliseconds=i), FAILED, "wyoming", "setup_retry") for i in range(4)]
     happenings.append(Happening(at + timedelta(minutes=5), FAILED, "wyoming", "setup_retry"))
     happenings.append(Happening(at + timedelta(milliseconds=2), FAILED, "zha", "setup_retry"))
-    told = _told(happenings)
-    assert told[0] == "Wyoming Protocol failed to load, retrying"
-    assert "Wyoming Protocol failed to load, retrying (4)" in told
-    assert told.count("Zigbee Home Automation failed to load, retrying") == 1
-    assert len(told) == 3
+    # The same failure five minutes later is a repeat, told once already.
+    assert _told(happenings) == [
+        "Wyoming Protocol failed to load, retrying (4)",
+        "Zigbee Home Automation failed to load, retrying",
+    ]
 
 
 def test_a_start_never_names_latency_sentinel() -> None:
@@ -304,3 +304,34 @@ def test_a_start_never_names_latency_sentinel() -> None:
     at = datetime(2026, 12, 8, 17, 12, 49, tzinfo=timezone.utc)
     told = _told([Happening(at, STARTED), Happening(at, SLOW_SET_UP, DOMAIN, "2.5"), Happening(at, SLOW_SET_UP, "zha", "7.3")])
     assert told == ["Home Assistant started. Slowest to set up: Zigbee Home Automation 7.3 s"]
+
+
+def test_a_failure_repeated_is_told_once_until_it_loads() -> None:
+    """An integration that keeps failing the same way is told once, until
+    it loads or Home Assistant starts again; several entries failing in
+    one moment stay one line with a count (rule EVT-04)."""
+    from datetime import datetime, timedelta, timezone
+
+    from custom_components.latency_sentinel.events import FAILED, LOADED, STARTED, Happening
+
+    at = datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)
+    happenings = [
+        Happening(at, FAILED, "zha", "setup_retry"),
+        Happening(at + timedelta(minutes=10), FAILED, "zha", "setup_retry"),
+        Happening(at + timedelta(minutes=20), FAILED, "zha", "setup_retry"),
+        Happening(at + timedelta(minutes=30), LOADED, "zha"),
+        Happening(at + timedelta(minutes=40), FAILED, "zha", "setup_retry"),
+        Happening(at + timedelta(minutes=50), STARTED),
+        Happening(at + timedelta(minutes=51), FAILED, "zha", "setup_retry"),
+        *(Happening(at + timedelta(minutes=55, milliseconds=i), FAILED, "wyoming", "setup_retry") for i in range(4)),
+        *(Happening(at + timedelta(minutes=65, milliseconds=i), FAILED, "wyoming", "setup_retry") for i in range(4)),
+    ]
+    told = list(reversed(_told(happenings)))
+    assert told == [
+        "Zigbee Home Automation failed to load, retrying",
+        "Zigbee Home Automation loaded",
+        "Zigbee Home Automation failed to load, retrying",
+        "Home Assistant started",
+        "Zigbee Home Automation failed to load, retrying",
+        "Wyoming Protocol failed to load, retrying (4)",
+    ]

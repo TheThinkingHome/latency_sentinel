@@ -430,3 +430,29 @@ async def test_a_hold_at_the_end_of_a_longer_stall_is_recorded_once(hass: HomeAs
     assert stall.seen_by == "watchdog"
     print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
     assert abs(stall.seconds - planted) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+
+async def test_memory_cleared_inside_a_stall_is_kept_with_it(hass: HomeAssistant, loaded_entry) -> None:
+    """A stall with Python clearing memory inside it keeps how long the
+    clearing took, written and read back; its cause stays the code that
+    was running (rule CAUSE-08)."""
+    watch = loaded_entry.runtime_data
+    watch._stall_ended(0.9, [[("custom_components/x/feed.py", 1, "decode")]], 0.58)
+    watch._stall_ended(0.4, [], None)
+    stalls = watch.today_stalls[-2:]
+    assert [s.cleared_seconds for s in stalls] == [0.58, None]
+    await watch.async_write()
+    _, stored = await watch.database.async_load_day(stalls[0].ended.date())
+    assert [s.cleared_seconds for s in stored[-2:]] == [0.58, None]
+
+
+def test_the_watchdog_hands_a_clearing_inside_a_stall_to_the_loop() -> None:
+    """The longest clearing between the look before the stall and the
+    look after it goes with the stall (rule CAUSE-08)."""
+    from custom_components.latency_sentinel.watchdog import CleanupClock
+
+    clock = CleanupClock()
+    clock.long.append((10.5, 0.6, 2))
+    clock.long.append((20.0, 0.1, 0))
+    assert clock.during(9.8, 10.9) == (0.6, 2)
+    assert clock.during(11.0, 19.0) is None
