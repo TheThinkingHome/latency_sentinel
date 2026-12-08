@@ -40,7 +40,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-05 A Tab Left Open Across an Update
 
 **The page's file is served at an address carrying a hash of its contents, so an update is never served from a stale copy. A tab running the old file shows, at the top of the page, "Latency Sentinel was updated. Reload this page to use the new version." with a Reload button.**
-- **Without pressing Refresh:** the server names the file it serves with every status, and once to a tab that subscribes. Home Assistant's frontend subscribes again when it reconnects after a restart, so the banner appears on its own after the restart that follows an update. The subscription holds no listener and ends with the page. A newer copy loaded into the same tab tells the running page too.
+- **Without pressing Refresh:** the server names the file it serves with every status, and with each message to a tab that subscribes (rule DASH-10). Home Assistant's frontend subscribes again when it reconnects after a restart, so the banner appears on its own after the restart that follows an update. The subscription ends when the page is left, and its listener goes with it. A newer copy loaded into the same tab tells the running page too.
 - **Motion:** the banner glows three times when it appears, then holds steady; a viewer whose device asks for less motion sees it still.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_stale_tab.js`](../tools/panel_checks/check_stale_tab.js).
@@ -80,3 +80,36 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The cost, measured on James's house** (build machine, monitoring stopped so only the Refresh counts): the event loop's share of one Refresh is 0.5 ms for today and 2.4 ms for 14 days of 4,211 stalls; the rest, reading and building the rows, takes up to 47 ms in a worker thread. Drawing every row is the browser's work alone: 4,247 rows take about 0.7 s on a desktop and 2.4 s on a phone-speed processor.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js), [`check_paging.js`](../tools/panel_checks/check_paging.js).
+
+### DASH-10 Refresh Says When There Is New Data
+
+**The page changes only when Refresh is pressed. When the server has kept something the page has not read, a stall or something that happened, Refresh reads "Refresh: new data" in the primary colour, as Device Sentinel's does. Pressed, it greys while it reads and goes back to "Refresh" once the page has caught up.**
+- **The marker:** the server counts each stall and each happening it keeps. The status carries the count; a tab that subscribes hears it at once, then at most once a second, and only in a second when the count moved.
+- **Cost, measured with the loop's debug mode off:** 0.11 µs on the event loop for each stall or happening counted, and 3.7 µs for each message to an open dashboard. With no dashboard open, nothing is sent.
+- **Left and opened again:** the page keeps what it showed, stops listening when it is left and listens again when it is opened. It reads again when the viewer changes their time choices.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_frame.js`](../tools/panel_checks/check_frame.js).
+
+### DASH-11 Monitoring From the Dashboard
+
+**"Turn Off Monitoring" asks first: "Turn off monitoring? No stalls are recorded while it is off." with Turn Off and Cancel. "Turn On Monitoring" turns it on at once.** The page turns the integration's own Monitoring switch, found by its unique ID so a renamed switch is still found, so the change is kept as an event, the switch reads the same everywhere, and a person who is not an administrator is refused. A refusal is said in the bar. With no switch to turn, there is no button.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_frame.js`](../tools/panel_checks/check_frame.js).
+
+### DASH-12 The Frame Device Sentinel's Users Know
+
+**The page is laid out as Device Sentinel's, so a person who uses one knows the other.**
+- **The bar:** the title, then print and the ⋮ menu at the right. Its Settings opens the integration's page, where Configure is one click away; the menu closes on Escape or a press elsewhere.
+- **The head:** a tile for Monitoring and one for Automation timing, each with its dot; Refresh, the Monitoring button and the period chip, all 44 px high; "As of" with the time and the date in words.
+- **Tabs:** each view at its own address under the panel, so Back, a reload and a bookmark return to it. Stalls has the bare address; an address that names no view opens Stalls. A view joins the row when it is built.
+- **The foot:** "Latency Sentinel" and the version, linked to that release's notes on GitHub. A version that is not a release tag is shown without a link, and a link anywhere else is not drawn.
+- **Print:** the view on screen alone, light on white whatever the theme, headed "Latency Sentinel:" and the view's title, with when its data was read and when it was printed.
+- **Events in the list** sit under What Was Running, in line with the stalls.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_frame.js`](../tools/panel_checks/check_frame.js).
+
+### DASH-13 What's Causing It
+
+**For the period chosen, each cause with its stalls, its time held up and its share of the period's, its longest stall and its typical one, largest share first.** Stalls while Home Assistant started are counted beside the name ("and 5 while starting") and left out of the figures, as in Stalls. A cause seen only while starting shows None. The longest is coloured as in Stalls (rule DASH-07). A cause's name opens Stalls on that cause. The server works it out with the rest of the period, away from the event loop.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_causes.js`](../tools/panel_checks/check_causes.js).

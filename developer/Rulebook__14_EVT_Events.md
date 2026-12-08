@@ -26,7 +26,7 @@ Each is kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-lo
 
 ### EVT-03 Start-Up
 
-**While Home Assistant starts or stops, every integration loads or unloads at once, so only failures are kept then. When it has started, each integration that took a second or more to set up is kept, slowest first, with its time.** Latency Sentinel's own loading is never kept.
+**While Home Assistant starts, every integration loads at once, so only failures are kept then. When it has started, each integration that took a second or more to set up is kept, slowest first, with its time. While it stops, only the stop is kept: an integration that fails as it is shut down is no fault.** Latency Sentinel's own loading is never kept.
 - **On the dashboard a start is one line:** "Home Assistant started. Slowest to set up:" and the three slowest with their times, then how many more.
 
 *Proof:* [`test_events.py`](../tests/test_events.py).
