@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.5 (2026-12-08)
+# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-09)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -674,9 +674,43 @@ async def test_each_automation_with_its_runs(hass: HomeAssistant, loaded_entry, 
     assert [(r["name"], r["delayed_by"], r["delaying"]) for r in result["runs"]] == [
         ("Porch", [], ["Zigbee Home Automation"]), ("Porch", ["Philips Hue"], []),
     ]
-    assert set(result["runs"][0]["stages"]) == {"trigger_to_start", "conditions", "actions", "waiting_on_purpose"}
+    assert set(result["runs"][0]["stages"]) == {"trigger_to_start", "trigger_to_start_at_most", "conditions", "actions", "waiting_on_purpose"}
     assert (result["runs_total"], result["stalled_runs"]) == (5, 2)
     assert result["day"] == dt_util.now().date().isoformat()
+
+
+async def test_a_script_another_run_called_has_its_own_line(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A script another run called and waited for has its own line, and
+    its own held-up or holding run, with who called it; the totals count
+    each run once, through its caller (rules AUTO-09, DASH-17: a script
+    that held Home Assistant was seen only inside the script that called
+    it)."""
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.automations import AutomationRun
+
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+
+    def script(object_id: str, name: str, started, seconds: float, called_by: str | None) -> AutomationRun:
+        run = AutomationRun(f"script.{object_id}", name, started, 0.0, 0.0, seconds, 0.0, seconds, None,
+                            kind="script", called_by=called_by)
+        run.delaying = ["script"]
+        return run
+
+    caller = script("ls_test_run", "LS Test Run", now - timedelta(seconds=10), 0.83, None)
+    held = script("ls_test_hold", "LS Test Hold", now - timedelta(seconds=8), 0.82, "script.ls_test_run")
+    watch.automations.unwritten.append(held)
+    await watch.async_write()
+    watch.automations.unwritten.append(caller)
+    result = (await _automations(await hass_ws_client(hass)))["result"]
+    rows = {a["name"]: a for a in result["automations"]}
+    assert set(rows) == {"LS Test Run", "LS Test Hold"}, "written and not yet written, both read"
+    assert (rows["LS Test Hold"]["runs"], rows["LS Test Hold"]["delaying"], rows["LS Test Hold"]["called"],
+            rows["LS Test Hold"]["called_by"]) == (1, 1, 1, ["LS Test Run"])
+    assert (rows["LS Test Run"]["called"], rows["LS Test Run"]["called_by"]) == (0, [])
+    assert [(r["name"], r["called_by"]) for r in result["runs"]] == [("LS Test Hold", "LS Test Run"), ("LS Test Run", None)]
+    assert (result["runs_total"], result["stalled_runs"]) == (1, 1), "each run counted once, through its caller"
 
 
 async def test_automations_of_a_day_not_kept_are_refused(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:

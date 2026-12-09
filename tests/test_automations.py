@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.4 (2026-12-06)
+# File: tests/test_automations.py, Version: 0.0.6 (2026-12-09)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -12,6 +12,7 @@ and the two steps the budget cuts the timing back by (rule BUD-05)."""
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import importlib.util
 import pathlib
 
@@ -439,3 +440,145 @@ def test_what_each_step_is_read_from_the_configuration() -> None:
     assert step_kind(config, "action/4") == "step"
     assert step_kind(config, "action/9") == "step"
     assert step_kind({"action": [{"delay": 1}]}, "action/0") == "wait"
+
+
+# ------------------------------------------------------------- late timers
+
+def _next_whole_second(after: float):
+    """A whole second at least `after` seconds from now, local time."""
+    from datetime import timedelta
+
+    moment = dt_util.now() + timedelta(seconds=after)
+    return (moment + timedelta(seconds=1)).replace(microsecond=0)
+
+
+async def _late_timer(hass: HomeAssistant, loaded_entry, trigger: dict, second, hold: float):
+    """Set an automation for `second`, hold the loop from just before that
+    second for `hold` seconds, so the run starts late whatever point into
+    the second Home Assistant chose, and return its run once read."""
+    await _automations(hass, {"alias": "Test timer", "id": "timer", "triggers": [trigger],
+                              "actions": [{"action": "test.slow", "data": {"seconds": 0}}]})
+    start_hold = (second - dt_util.now()).total_seconds() - 0.05
+    hass.loop.call_later(start_hold, _slow_one().hold_the_loop, hold)
+    await asyncio.sleep(start_hold + hold + 0.9)
+    await hass.async_block_till_done()
+    await hass.services.async_call("automation", "turn_off", {"entity_id": "automation.test_timer"}, blocking=True)
+    (run,) = [run for run in loaded_entry.runtime_data.automations.unwritten if run.entity_id == "automation.test_timer"]
+    return run
+
+
+def _due_exactly(run, timer) -> bool:
+    """The run's due moment falls at the point into the second Home
+    Assistant chose for its timer."""
+    from datetime import timedelta
+
+    due = run.started - timedelta(seconds=run.trigger_seconds)
+    return abs(due.microsecond - timer.microsecond) <= 1 or abs(due.microsecond - timer.microsecond) >= 999_999
+
+
+async def test_a_fixed_time_that_ran_late_is_timed_from_home_assistants_own_timer(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """Held 0.9 s from just before its second, the run starts 0.35 to 0.8 s
+    after the point Home Assistant chose, which is read from its own
+    timer: exact, and the stall held it up (rules AUTO-08, AUTO-10)."""
+    from custom_components.latency_sentinel.timers import ClockReader
+
+    second = _next_whole_second(1.2)
+    trigger = {"trigger": "time", "at": second.strftime("%H:%M:%S")}
+    await _automations(hass, {"alias": "Test timer", "id": "timer", "triggers": [trigger], "actions": []})
+    (timer,) = ClockReader(hass).timers("automation.test_timer")
+    run = await _late_timer(hass, loaded_entry, trigger, second, 0.9)
+    assert run.trigger_at_most is False
+    assert run.trigger_seconds is not None and 0.3 <= run.trigger_seconds <= 0.9, run.trigger_seconds
+    assert _due_exactly(run, timer), (run.started, run.trigger_seconds, timer.microsecond)
+    assert run.delayed_by == ["slow_one"]
+    assert run.own_seconds >= run.trigger_seconds, "the lateness is part of the run's own time"
+
+
+async def test_a_time_pattern_that_ran_late_is_timed_from_home_assistants_own_timer(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    from custom_components.latency_sentinel.timers import ClockReader
+
+    second = _next_whole_second(1.2)
+    trigger = {"trigger": "time_pattern", "seconds": second.second}
+    await _automations(hass, {"alias": "Test timer", "id": "timer", "triggers": [trigger], "actions": []})
+    (timer,) = ClockReader(hass).timers("automation.test_timer")
+    run = await _late_timer(hass, loaded_entry, trigger, second, 0.9)
+    assert run.trigger_at_most is False
+    assert run.trigger_seconds is not None and 0.3 <= run.trigger_seconds <= 0.9, run.trigger_seconds
+    assert _due_exactly(run, timer)
+    assert run.delayed_by == ["slow_one"]
+
+
+async def test_a_timer_that_cannot_be_read_falls_back_to_at_most_and_says_so(
+    hass: HomeAssistant, loaded_entry, slow_service, monkeypatch, caplog
+) -> None:
+    """With Home Assistant's timer not where it is expected, the run's
+    lateness is "at most", from 0.05 s past its second, kept out of its own
+    time, and one message asks for it to be reported (rule AUTO-10)."""
+    from custom_components.latency_sentinel import timers
+
+    monkeypatch.setattr(timers, "_TIMER", None)
+    second = _next_whole_second(1.2)
+    run = await _late_timer(hass, loaded_entry, {"trigger": "time", "at": second.strftime("%H:%M:%S")}, second, 0.9)
+    assert run.trigger_at_most is True
+    assert run.trigger_seconds is not None and 0.75 <= run.trigger_seconds <= 0.95, run.trigger_seconds
+    assert run.own_seconds < 0.2, "an \"at most\" lateness may be Home Assistant's own spread"
+    warnings = [r for r in caplog.records if "could not read when Home Assistant meant" in r.getMessage()]
+    assert len(warnings) == 1 and "/issues" in warnings[0].getMessage()
+    assert run.as_dict()["stages"]["trigger_to_start_at_most"] is True
+
+
+async def test_a_trigger_that_waits_is_timed_from_the_end_of_its_wait(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """A state held `for:` 0.4 s, with the loop held from 0.3 s to 0.9 s:
+    due at 0.4 s, started about 0.5 s late."""
+    hass.states.async_set("input_boolean.ls_door", "off")
+    await _automations(hass, {"alias": "Test timer", "id": "timer",
+                              "triggers": [{"trigger": "state", "entity_id": "input_boolean.ls_door", "to": "on",
+                                            "for": {"milliseconds": 400}}],
+                              "actions": [{"action": "test.slow", "data": {"seconds": 0}}]})
+    hass.states.async_set("input_boolean.ls_door", "on")
+    hass.loop.call_later(0.3, _slow_one().hold_the_loop, 0.6)
+    await asyncio.sleep(1.8)
+    await hass.async_block_till_done()
+    (run,) = [run for run in loaded_entry.runtime_data.automations.unwritten if run.entity_id == "automation.test_timer"]
+    assert run.trigger_seconds is not None and 0.4 <= run.trigger_seconds <= 0.65, run.trigger_seconds
+    assert run.trigger_at_most is False
+    assert run.waiting_seconds == 0, "the wait before the run is the trigger's, not the run's"
+
+
+def test_a_time_patterns_due_second() -> None:
+    """The latest whole second at or before the moment it ran that the
+    pattern matches; none past a minute back, or with no pattern (rule
+    AUTO-10)."""
+    from datetime import datetime
+
+    fired = dt_util.as_local(datetime(2026, 12, 9, 12, 0, 4, 300000, tzinfo=dt_util.UTC))
+    assert automations._pattern_due(fired, {"seconds": "/5"}) == fired.replace(second=0, microsecond=0)
+    assert automations._pattern_due(fired, {"minutes": "/30"}) == fired.replace(second=0, microsecond=0)
+    assert automations._pattern_due(fired, {"seconds": 30}) == fired.replace(second=30, microsecond=0) - timedelta(minutes=1)
+    assert automations._pattern_due(fired, {"hours": (fired.hour + 1) % 24}) is None, "more than a minute back"
+    assert automations._pattern_due(fired, {}) is None
+    assert automations._pattern_due(fired, {"seconds": "/x"}) is None
+
+
+async def test_at_most_is_kept_in_the_file(hass: HomeAssistant, loaded_entry) -> None:
+    """Written and read back, a trigger to start known only as "at most"
+    stays so (rules AUTO-10, STOR-10)."""
+    from datetime import timedelta
+
+    from custom_components.latency_sentinel.automations import AutomationRun
+
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+    run = AutomationRun("automation.morning", "Morning", now - timedelta(seconds=5), 0.4, 0.0, 0.1, 0.0, 0.1, None,
+                        trigger_at_most=True)
+    exact = AutomationRun("automation.evening", "Evening", now - timedelta(seconds=4), 0.2, 0.0, 0.1, 0.0, 0.3, None)
+    watch.automations.unwritten.extend([run, exact])
+    await watch.async_write()
+    read = await watch.async_with_period_runs(now - timedelta(minutes=1), now, list)
+    assert {r.name: r.trigger_at_most for r in read} == {"Morning": True, "Evening": False}
