@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.6 (2026-12-09)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -24,6 +24,14 @@ running (rule LOOP-10). Python itself says when it clears out memory
 and for how long, so such a stall is named for what it was
 (rule CAUSE-07).
 
+Work can also pile up: many short pieces of work, none long enough to
+be a stall, queued faster than the loop runs them, so each new piece
+waits its turn. At each look the thread reads how many pieces of work
+are waiting and keeps an eye on the newest of them. Seen still waiting
+at two looks or more while no one piece held the loop, it waited as long
+as a stall does: a pile-up, timed the same way and named for whose work
+was waiting (rule LOOP-12).
+
 The thread asks nothing of the loop. Waking the loop ten times a second
 cost several times more than looking, and the loop is what Latency
 Sentinel must not load; the loop hears from the thread only when a
@@ -43,8 +51,8 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import Any
 
-from .cause import Frame, snapshot_of, take_snapshot
-from .const import LOGGER
+from .cause import Frame, owners_of, snapshot_of, take_snapshot
+from .const import ISSUES_URL, LOGGER
 
 # One look each 0.1 seconds, the finest look (rule LOOP-09). A stall
 # seen at one look only is timed by the check and named by that look.
@@ -89,6 +97,15 @@ LOOP_SHARE_OF_A_HOLD = 0.5
 # A clearing of memory this long is kept to name a hold (rule CAUSE-07).
 CLEANUP_KEPT_SECONDS = 0.05
 CLEANUPS_KEPT = 16
+
+# The waiting pieces of work read to name a pile-up's owners, from the
+# front of the queue (rule LOOP-12).
+OWNERS_READ = 200
+# Where asyncio's event loop keeps the work waiting its turn; a test
+# checks it against the Python each harness runs (rule LOOP-12).
+QUEUE_ATTRIBUTE = "_ready"
+
+type PileUp = tuple[float, int, list[tuple[str, int]]]
 
 
 def running_callback(frame: FrameType | None) -> FrameType | None:
@@ -203,6 +220,7 @@ class Watchdog:
         loop: asyncio.AbstractEventLoop,
         on_stall: Callable[[float, list[list[Frame]], float | None], None],
         on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None], None] | None = None,
+        on_piled: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
     ) -> None:
         """Hold the loop and what to call on it when a stall has ended:
         the stall's length and the snapshots taken while it lasted. And
@@ -212,6 +230,11 @@ class Watchdog:
         self._loop = loop
         self._on_stall = on_stall
         self._on_held = on_held
+        self._on_piled = on_piled
+        # Home Assistant's queue of work waiting its turn, None when it
+        # cannot be read; then pile-ups are not watched (rule LOOP-12).
+        self.queue: QueueWatch | None = None
+        self.queue_unreadable_said = False
         self._thread: threading.Thread | None = None
         self._stopping: list[bool] = [True]
         self._loop_thread_id = 0
@@ -256,6 +279,19 @@ class Watchdog:
             # was waiting for work instead (rule CAUSE-06).
             self._loop_cpu_clock = None
         self._stopping = [False]
+        self.queue = None
+        if self._on_piled is not None:
+            ready = getattr(self._loop, QUEUE_ATTRIBUTE, None)
+            if isinstance(ready, deque):
+                self.queue = QueueWatch(ready)
+            elif not self.queue_unreadable_said:
+                self.queue_unreadable_said = True
+                LOGGER.warning(
+                    "Latency Sentinel could not read Home Assistant's queue of work waiting its turn, so work "
+                    "piling up is not recorded; every other stall still is. Home Assistant may have changed how "
+                    "its event loop keeps its work. Please report this at %s with your Home Assistant version.",
+                    ISSUES_URL,
+                )
         self.cleanups.start()
         # A new thread's own clock starts at zero; the total carries on.
         self._thread = threading.Thread(
@@ -387,6 +423,17 @@ class Watchdog:
                 first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
                 snapshots = []
                 next_snapshot = 0.0
+            queue = self.queue
+            # Nothing waiting and nothing watched, the usual look, costs a
+            # length read and no more (rule LOOP-12).
+            if queue is not None and (queue.waiter is not None or queue.ready):
+                # Work waiting while one piece holds the loop, or all of
+                # Python is held, waits on that stall, which is recorded
+                # as itself (rule LOOP-12).
+                covered = sightings >= 2 or gap >= held_after
+                piled = queue.look(now, previous_look, covered)
+                if piled is not None and not self._report_piled(piled):
+                    return
             callback_seen = callback is not None
             del loop_frame, callback
             parts.loop_clock += clocked - woke
@@ -415,6 +462,16 @@ class Watchdog:
             return False
         return True
 
+    def _report_piled(self, piled: PileUp) -> bool:
+        """Hand a pile-up to the loop; False once the loop has closed."""
+        if self._on_piled is None:
+            return True
+        try:
+            self._loop.call_soon_threadsafe(self._on_piled, *piled)
+        except RuntimeError:
+            return False
+        return True
+
     def _report(self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None) -> bool:
         """Hand a stall to the loop; False once the loop has closed."""
         try:
@@ -422,6 +479,72 @@ class Watchdog:
         except RuntimeError:
             return False
         return True
+
+
+class QueueWatch:
+    """Watches Home Assistant's queue of work waiting its turn, from the
+    watchdog's thread (rule LOOP-12).
+
+    At each look it reads how many pieces of work are waiting and keeps
+    an eye on the newest of them. The same piece still waiting at the
+    next look has waited a look or more: work is piling up. When it has
+    gone, the wait is timed as a stall is, to within a look at each end.
+    On the build machine a look while work waits costs 0.2 millionths of
+    a second with 5 pieces waiting and 3.6 with 500; the thread does not
+    call it at all when nothing waits.
+    """
+
+    def __init__(self, ready: deque) -> None:
+        """Hold the queue; nothing is waited on yet."""
+        self.ready = ready
+        self.waiter: object | None = None
+        self.sightings = 0
+        self.before_first = self.first_seen = self.last_seen = 0.0
+        self.peak = 0
+        self.owners: list[tuple[str, int]] = []
+        self.covered = False
+
+    def look(self, now: float, previous_look: float, covered: bool) -> PileUp | None:
+        """One look at the queue: a pile-up that has just ended, with
+        its length, the most pieces of work seen waiting, and whose work
+        it was; or None."""
+        ready = self.ready
+        try:
+            waiting = len(ready)
+            ended: PileUp | None = None
+            if self.waiter is not None:
+                # Found by identity first; a piece of work is never
+                # in the queue twice (rule LOOP-12).
+                if waiting and self.waiter in ready:
+                    self.sightings += 1
+                    self.last_seen = now
+                    self.peak = max(self.peak, waiting)
+                    self.covered = self.covered or covered
+                    if self.sightings == 2 and not self.covered:
+                        self.owners = owners_of(list(ready)[:OWNERS_READ])
+                    return None
+                if self.sightings >= 2 and not (self.covered or covered):
+                    # Began waiting between the look before the first
+                    # sighting and the first; ran between the last
+                    # sighting and this look. The middle of both is
+                    # within one look, as for a stall (rule LOOP-09).
+                    shortest = self.last_seen - self.first_seen
+                    longest = now - self.before_first
+                    ended = ((shortest + longest) / 2, self.peak, self.owners)
+                self.waiter = None
+            if waiting:
+                self.waiter = ready[-1]
+                self.before_first = previous_look
+                self.first_seen = self.last_seen = now
+                self.sightings = 1
+                self.peak = waiting
+                self.owners = []
+                self.covered = covered
+            return ended
+        except (RuntimeError, IndexError):
+            # The queue changed as it was read: this look is passed over
+            # and the next one reads it again.
+            return None
 
 
 @dataclass(slots=True)

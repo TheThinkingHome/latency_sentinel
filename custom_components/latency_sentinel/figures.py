@@ -403,7 +403,11 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
     if stall is None:
         return None
     domain = stall.integration or "unknown"
-    names = await async_names(hass, {domain})
+    # A pile-up names whose work was waiting, kept as "domain: N waiting"
+    # (rule LOOP-12).
+    waiting = [line.split(": ", 1) for line in stall.where] if stall.waiting_peak else []
+    owners = [(owner, int(count.split(" ", 1)[0])) for owner, count in waiting if count.split(" ", 1)[0].isdigit()]
+    names = await async_names(hass, {domain} | {owner for owner, _count in owners})
     kind = stall_kind(stall.integration)
     return {
         "ended": stall.ended_utc,
@@ -422,6 +426,8 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
         "snapshots": stall.snapshots,
         "look_seconds": stall.look_seconds,
         "cleared_seconds": stall.cleared_seconds,
+        "waiting_peak": stall.waiting_peak,
+        "waiting_owners": [{"name": names[owner], "count": count} for owner, count in owners],
     }
 
 
@@ -560,6 +566,9 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
              for n, e in index_of_runs.during(domain, ended, stall.seconds)],
             # How long Python cleared memory inside it, or 0 (rule CAUSE-08).
             round(stall.cleared_seconds, 2) if stall.cleared_seconds else 0,
+            # For a pile-up, the most pieces of work seen waiting, or 0
+            # (rule LOOP-12).
+            stall.waiting_peak or 0,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():

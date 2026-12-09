@@ -47,8 +47,10 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # or caused by it; layout 4 keeps script runs beside them; layout 5 keeps
 # each run's three longest steps; layout 6 keeps the watchdog's look
 # with each stall, and the budget's steps; layout 8 keeps how long Python
-# cleared out memory inside a stall.
-LAYOUT_VERSION = 9
+# cleared out memory inside a stall; layout 9 keeps whether a run's
+# trigger to start is "at most"; layout 10 keeps how much work was
+# waiting its turn in a pile-up.
+LAYOUT_VERSION = 10
 
 T = TypeVar("T")
 
@@ -74,7 +76,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     where_lines TEXT NOT NULL,
     snapshots INTEGER NOT NULL,
     look_seconds REAL,
-    cleared_seconds REAL
+    cleared_seconds REAL,
+    waiting_peak INTEGER
 );
 CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
 CREATE TABLE IF NOT EXISTS daily_totals (
@@ -167,6 +170,10 @@ class StoredStall:
     # How long Python cleared out memory inside the stall; None when it
     # did not, or for a stall kept before layout 8 (rule CAUSE-08).
     cleared_seconds: float | None = None
+    # The most pieces of work seen waiting their turn, for a pile-up;
+    # None for any other stall, or one kept before layout 10
+    # (rule LOOP-12).
+    waiting_peak: int | None = None
 
 
 @dataclass(slots=True)
@@ -219,13 +226,15 @@ class PeriodRecord:
 
 
 def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
-    """An older layout's stalls given the look and clearing columns,
-    empty, since neither was kept with them (rule STOR-10)."""
+    """An older layout's stalls given the look, clearing and waiting
+    columns, empty, since none was kept with them (rule STOR-10)."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(stalls)")}
     if "look_seconds" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN look_seconds REAL")
     if "cleared_seconds" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN cleared_seconds REAL")
+    if "waiting_peak" not in columns:
+        connection.execute("ALTER TABLE stalls ADD COLUMN waiting_peak INTEGER")
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
@@ -353,10 +362,11 @@ class StallDatabase:
         """Read one day's stalls back, oldest first (rule STOR-08)."""
         connection = self._open_connection()
         return [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " where_lines, snapshots, look_seconds, cleared_seconds FROM stalls WHERE local_date = ? ORDER BY id",
+                " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak FROM stalls"
+                " WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -383,12 +393,12 @@ class StallDatabase:
             for stall in batch.stalls:
                 connection.execute(
                     "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
-                    " library, where_lines, snapshots, look_seconds, cleared_seconds)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " library, where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
-                        stall.look_seconds, stall.cleared_seconds,
+                        stall.look_seconds, stall.cleared_seconds, stall.waiting_peak,
                     ),
                 )
                 connection.execute(
@@ -542,10 +552,11 @@ class StallDatabase:
             return since <= datetime.fromisoformat(at) <= until
 
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " snapshots, look_seconds, cleared_seconds FROM stalls WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                " snapshots, look_seconds, cleared_seconds, waiting_peak FROM stalls"
+                " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
             if inside(r[1])

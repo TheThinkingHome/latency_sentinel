@@ -36,7 +36,7 @@ from homeassistant.util import dt as dt_util
 
 from .automations import AutomationRun, AutomationWatch
 from .budget import Budget, BudgetStep
-from .cause import ANOTHER_THREAD, UNKNOWN, Cause, Frame, memory_cleared, name_cause
+from .cause import ANOTHER_THREAD, SEEN_BY_QUEUE, UNKNOWN, Cause, Frame, memory_cleared, name_cause, piled_up
 from .const import (
     CHANGE_COALESCE_SECONDS,
     AUTOMATIONS_PAUSED,
@@ -82,6 +82,9 @@ class Stall:
     # How long Python cleared out memory inside the stall, if it did
     # (rule CAUSE-08).
     cleared_seconds: float | None = None
+    # For a pile-up, the most pieces of work seen waiting their turn
+    # (rule LOOP-12).
+    waiting_peak: int | None = None
 
     @property
     def local_date(self) -> str:
@@ -94,7 +97,7 @@ class Stall:
         return StoredStall(
             self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
             cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
-            self.cleared_seconds,
+            self.cleared_seconds, self.waiting_peak,
         )
 
     @classmethod
@@ -104,7 +107,7 @@ class Stall:
         return cls(
             datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by,
             stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
-            stored.cleared_seconds,
+            stored.cleared_seconds, stored.waiting_peak,
         )
 
 
@@ -172,7 +175,7 @@ class LoopWatch:
         self._today_processor_base = 0.0
         self._today_processor_mark = 0.0
         self.processor_seconds_per_hour: float | None = None
-        self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held)
+        self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held, self._piled_up)
         self.automations = AutomationWatch(hass, lambda: self.today_stalls)
         # What happened in Home Assistant, kept beside the stalls (rule
         # EVT-01). It listens from setup to unload, whether or not
@@ -348,15 +351,26 @@ class LoopWatch:
         self.record_stall(seconds, cause, seen_by="held")
 
     @callback
+    def _piled_up(self, seconds: float, peak: int, owners: list[tuple[str, int]]) -> None:
+        """Take a pile-up from the watchdog: a piece of work that waited
+        its turn at two looks or more while no one piece held the loop,
+        named for whose work was waiting (rule LOOP-12)."""
+        if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
+            return
+        self._watchdog_stalls_at.append(self.hass.loop.time())
+        self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak)
+
+    @callback
     def record_stall(
-        self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None
+        self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
+        waiting_peak: int | None = None,
     ) -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
         during_start_up = self.hass.state is not CoreState.running
         stall = Stall(
             dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
-            round(cleared_seconds, 4) if cleared_seconds else None,
+            round(cleared_seconds, 4) if cleared_seconds else None, waiting_peak,
         )
         for tally in (self.since_start, self.today):
             if during_start_up:

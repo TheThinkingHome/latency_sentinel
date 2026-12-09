@@ -28,7 +28,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import event as ha_event
 from homeassistant.util import dt as dt_util
 
-from .const import LOGGER
+from .const import ISSUES_URL, LOGGER
 
 # The earliest point into its second at which Home Assistant runs a clock
 # timer (its own RANDOM_MICROSECOND_MIN).
@@ -42,7 +42,6 @@ LOOK_BACK_SECONDS = 60
 # triggers it holds, each trigger's timers, and the timer.
 SEARCH_DEPTH = 6
 
-ISSUES_URL = "https://github.com/TheThinkingHome/latency_sentinel/issues"
 _CLOCK_TIME = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
 _TIMER = getattr(ha_event, "_TrackUTCTimeChange", None)
 

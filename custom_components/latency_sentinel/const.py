@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-09)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -92,3 +92,7 @@ CHANGE_COALESCE_SECONDS: Final = 1.0
 
 # A release's notes, linked from the dashboard's footer (rule DASH-12).
 RELEASE_NOTES_URL: Final = "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/{version}"
+
+# Where a user reports something Latency Sentinel could not read inside
+# Home Assistant (rules AUTO-10, LOOP-12).
+ISSUES_URL: Final = "https://github.com/TheThinkingHome/latency_sentinel/issues"
