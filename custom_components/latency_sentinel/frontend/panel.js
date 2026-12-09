@@ -443,6 +443,7 @@ const STYLE = `
   td.time { white-space: nowrap; }
   .tag { font-size: 12px; color: var(--secondary-text-color); margin-left: 6px; }
   .muted { color: var(--secondary-text-color); padding: 8px 10px 16px; margin: 0; }
+  td.startonly { color: var(--secondary-text-color); }
   .list { overflow-x: auto; }
   @media (max-width: 600px) {
     .body { padding: 12px; }
@@ -724,6 +725,13 @@ class LatencySentinelPanel extends HTMLElement {
         this._remember();
         this._navigate(this._tabPath("Stalls"));
       } }, cause.name);
+      // A cause seen only while Home Assistant started has nothing to
+      // count apart from that: said once, not as a row of zeros.
+      if (!row.stalls && row.start_up_stalls) {
+        return el("tr", {},
+          el("td", {}, link, el("span", { class: "tag" }, `${row.start_up_stalls} while starting`)),
+          el("td", { class: "startonly", colspan: "5" }, "Only while Home Assistant was starting"));
+      }
       return el("tr", {},
         el("td", {}, link, row.start_up_stalls ? el("span", { class: "tag" }, `and ${row.start_up_stalls} while starting`) : null),
         el("td", { class: "num" }, thousands(row.stalls)),
@@ -1593,8 +1601,12 @@ class LatencySentinelPanel extends HTMLElement {
     // How many are listed and in what order, as Device Sentinel's lists
     // say (rule DASH-06).
     const order = { ended: { desc: "newest first", asc: "oldest first" }, seconds: { desc: "longest first", asc: "shortest first" } };
+    // The stalls while Home Assistant started are counted in the list, so
+    // the line says how many, beside the card that counts them apart.
+    const starting = (filtering ? shown : today.list).filter((s) => s.during_start_up).length;
     const summary = el("p", { class: "summary" }, `${filtering ? `${thousands(shown.length)} of ` : ""}`
-      + `${thousands(today.list.length)} ${today.list.length === 1 ? "stall" : "stalls"}, ${order[this._sort.by][this._sort.dir]}.`);
+      + `${thousands(today.list.length)} ${today.list.length === 1 ? "stall" : "stalls"}, `
+      + `${starting ? `${thousands(starting)} while Home Assistant started, ` : ""}${order[this._sort.by][this._sort.dir]}.`);
     this._list.replaceChildren(title, chips, summary, ...notes, table, ...more);
     this._keepMenusOnScreen();
   }
