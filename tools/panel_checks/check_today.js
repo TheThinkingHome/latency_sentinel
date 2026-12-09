@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_today.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_today.js, Version: 0.0.6 (2026-12-09)
 // Panel checks: Today's four figures and list (rule DASH-03), the own
 // cost's colour against the budget and each stall's length colour (rule
 // DASH-07), and what the page says on an empty day, with Monitoring off,
@@ -43,13 +43,14 @@ function figure(root, label) {
 
   console.log("The list");
   check("Every stall listed", stallRows(root).length === full.list.length, stallRows(root).length);
-  check("Newest first", text(stallRows(root)[0].children[2]).startsWith("Not known"), text(stallRows(root)[0]));
+  check("Newest first", text(stallRows(root)[0].children[2]).startsWith("MQTT"), text(stallRows(root)[0]));
+  check("Work piling up is said, with how much was waiting", text(stallRows(root)[0].children[2]).includes("work piling up, 447 waiting"), text(stallRows(root)[0]));
   check("A stall while starting is marked", stallRows(root).some((row) => text(row.children[0]).endsWith("while starting")));
   check("A stall during an automation names it", stallRows(root).some((row) => text(row.children[2]).includes("during Porch lights")));
   check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
   ({ root } = await open("full", { change: { today: (reply) => { reply.stalls = 900; } } }));
-  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 13 of 903", text(root.querySelector("h2")));
+  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 14 of 903", text(root.querySelector("h2")));
 
   console.log("An empty day, Monitoring off, and no figures");
   ({ root, errors } = await open("empty"));

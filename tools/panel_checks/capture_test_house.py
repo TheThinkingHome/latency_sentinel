@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.5 (2026-12-08)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-09)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -36,7 +36,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel import events
 from custom_components.latency_sentinel.automations import AutomationRun, Step
-from custom_components.latency_sentinel.cause import ANOTHER_THREAD, UNKNOWN, Cause, memory_cleared
+from custom_components.latency_sentinel.cause import ANOTHER_THREAD, SEEN_BY_QUEUE, UNKNOWN, Cause, memory_cleared, piled_up
 from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
 from custom_components.latency_sentinel.database import Batch, StoredStall
 from custom_components.latency_sentinel.figures import DAYS_KEPT, PERIODS
@@ -121,7 +121,7 @@ async def _busy_days(database) -> None:
 
 
 def _fill(hass: HomeAssistant, watch) -> None:
-    """Stalls of every kind and length, three while starting (one from a
+    """Stalls of every kind and length, a pile-up, three while starting (one from a
     cause also seen later), a run, and three things that happened."""
     hass.set_state(CoreState.starting)
     watch.record_stall(0.62, _cause("zha", "zigpy"))
@@ -141,6 +141,9 @@ def _fill(hass: HomeAssistant, watch) -> None:
         (0.22, UNKNOWN),
     ):
         watch.record_stall(seconds, cause)
+    # Work piling up, most of it one integration's (rule LOOP-12).
+    watch.record_stall(0.33, piled_up([("mqtt", 412), ("unknown", 30), ("automation", 5)]),
+                       seen_by=SEEN_BY_QUEUE, waiting_peak=447)
     # Stalls end at least a stall's length apart on a house; spread them
     # so each is found again by when it ended.
     for i, stall in enumerate(reversed(watch.today_stalls)):

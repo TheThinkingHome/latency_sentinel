@@ -143,6 +143,15 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   await settle();
   await settle();
   check("Pressed: that stall on Details", text(root.querySelector(".details h2")).startsWith("Stall at") && root.querySelector(".details .summary") && text(root.querySelector(".details .summary")) === "Asked for from the Stalls list.");
+  // The newest stall is work piling up: whose work was waiting, not where
+  // Home Assistant was held (rule LOOP-12).
+  const pileKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("A pile-up says how much work was waiting", pileKv["Work Piling Up"] === "447 pieces of work waiting their turn at most", pileKv);
+  check("A pile-up names whose work was waiting most", pileKv["Most Work Waiting From"] === "MQTT", pileKv);
+  check("A pile-up lists whose work was waiting, most first",
+    [...root.querySelectorAll(".details ol.where li")].map(text).join("|") === "MQTT: 412|Not known: 30|Automation: 5",
+    [...root.querySelectorAll(".details ol.where li")].map(text));
+  check("A pile-up does not claim a place Home Assistant was held", !text(root.querySelector(".details")).includes("Where Home Assistant Was Held"));
   ({ root } = await open("full", { route: at("/details"), change: { stall: () => { throw Object.assign(new Error("gone"), { code: "not_found" }); } } }));
   await settle();
   check("A stall no longer kept: said", text(root.querySelector(".details")).includes("That stall is no longer kept."));
