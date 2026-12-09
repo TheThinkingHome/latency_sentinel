@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_frame.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_frame.js, Version: 0.0.6 (2026-12-09)
 // Panel checks: the frame Device Sentinel's users know. The bar with
 // print and the ⋮ menu whose Settings opens the integration's page, the
 // release at the foot, a view for each tab at its own address (rule
@@ -60,12 +60,12 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("The foot");
   ({ root } = await open("full"));
   let release = root.querySelector(".release a");
-  check("The release, linked to its notes", release !== null && text(release) === "Latency Sentinel 0.0.5"
-    && release.href === "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.5" && release.rel.includes("noopener"));
+  check("The release, linked to its notes", release !== null && text(release) === "Latency Sentinel 0.0.6"
+    && release.href === "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.6" && release.rel.includes("noopener"));
   ({ root } = await open("full", { change: { status: (reply) => { reply.release = { words: "Latency Sentinel 0.0.5-dev", url: null }; } } }));
   check("No release tag: words, no link", text(root.querySelector(".release")) === "Latency Sentinel 0.0.5-dev" && root.querySelector(".release a") === null);
   ({ root } = await open("full", { change: { status: (reply) => { reply.release.url = "https://example.com/x"; } } }));
-  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === "Latency Sentinel 0.0.5");
+  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === "Latency Sentinel 0.0.6");
 
   console.log("Refresh");
   opened = await open("full");

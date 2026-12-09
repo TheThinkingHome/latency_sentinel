@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-09)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
 // a stall said beside it (rule CAUSE-08), and events left out while a chip
@@ -78,6 +78,26 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Home Assistant's kept traces read again when the view opens", opened.asked.filter((a) => a === "trace/list").length >= 2, opened.asked);
   check("No trace kept: the automation and its runs are names, not links", root.querySelectorAll(".autos a.cause").length === 0
     && root.querySelectorAll(".autos span.untraced").length === 2);
+  ({ root } = await open("full", { route: at("/automations"), change: { automations: (r) => {
+    r.runs = [{ ...r.runs[0], stages: { ...r.runs[0].stages, trigger_to_start: 0.38, trigger_to_start_at_most: true } }, ...r.runs.slice(1)];
+  } } }));
+  await settle();
+  root.querySelector(".autos tr.run .opener").click();
+  await settle();
+  const firstStage = [...root.querySelectorAll(".autos .stage")].find((st) => text(st).startsWith("Trigger to start"));
+  check("A trigger to start known only as at most says so", firstStage && text(firstStage).includes("at most 0.38 s"), firstStage && text(firstStage));
+  ({ root } = await open("full", { route: at("/automations"), change: { automations: (r) => {
+    r.automations = [...r.automations, { entity_id: "script.hold", name: "Hold", kind: "script", runs: 1, delayed: 0, delaying: 1,
+      usual_seconds: 0.82, slowest_seconds: 0.82, slowest_started: r.runs[0].started, called: 1, called_by: ["Test Run"], link: null }];
+    r.runs = [{ ...r.runs[0], name: "Hold", entity_id: "script.hold", kind: "script", called_by: "Test Run", link: null }, ...r.runs];
+  } } }));
+  await settle();
+  const holdRow = [...root.querySelectorAll(".autos tbody tr")].find((tr) => text(tr.firstElementChild).startsWith("Hold"));
+  check("A script another run called: its own line, with who called it", holdRow
+    && [...holdRow.querySelectorAll(".tag")].some((t) => text(t) === "called by Test Run"), holdRow && text(holdRow));
+  const holdRun = [...root.querySelectorAll(".autos tr.run")].find((tr) => text(tr.children[1]).startsWith("Hold"));
+  check("And its held-up or holding run, within its caller", holdRun
+    && [...holdRun.querySelectorAll(".tag")].some((t) => text(t) === "within Test Run"), holdRun && text(holdRun));
   ({ root } = await open("off", { route: at("/automations"), change: { automations: (r) => { r.automations = []; r.runs = []; r.automation_timing = "off"; } } }));
   await settle();
   check("Monitoring off: said", text(root.querySelector(".autos p")) === "Automation timing is off while monitoring is off.", text(root.querySelector(".autos")));
