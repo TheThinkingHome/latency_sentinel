@@ -20,6 +20,7 @@ import time
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel.const import DOMAIN, NAME
@@ -442,7 +443,8 @@ async def test_memory_cleared_inside_a_stall_is_kept_with_it(hass: HomeAssistant
     stalls = watch.today_stalls[-2:]
     assert [s.cleared_seconds for s in stalls] == [0.58, None]
     await watch.async_write()
-    _, stored = await watch.database.async_load_day(stalls[0].ended.date())
+    # Kept by the local day, which is not the UTC one for part of each day.
+    _, stored = await watch.database.async_load_day(dt_util.as_local(stalls[0].ended).date())
     assert [s.cleared_seconds for s in stored[-2:]] == [0.58, None]
 
 
