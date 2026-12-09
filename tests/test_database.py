@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.4 (2026-12-07)
+# File: tests/test_database.py, Version: 0.0.6 (2026-12-09)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -493,3 +493,30 @@ async def test_steps_stored_before_the_inside_was_kept_are_still_read(hass: Home
     # The step inside the script comes from the run's own columns.
     assert restored.slowest.inside.kind == "camera.record"
     assert restored.slowest_steps[0].inside.kind == "camera.record"
+
+
+async def test_a_file_of_the_eighth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before "at most" trigger times and before pile-ups:
+    its runs and stalls read back unchanged, each run's trigger time
+    exact and each stall with nothing waiting, and new ones keep both
+    (rules STOR-10, AUTO-10, LOOP-12)."""
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    watch.record_stall(0.4, SLOW)
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE stalls DROP COLUMN waiting_peak")
+        connection.execute("ALTER TABLE automation_runs DROP COLUMN trigger_at_most")
+        connection.execute("UPDATE meta SET value = '8' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT seconds, waiting_peak FROM stalls") == [(0.4, None)]
+    watch = entry.runtime_data
+    (kept,) = watch.today_stalls
+    assert kept.waiting_peak is None and kept.cause == SLOW
+    watch.record_stall(0.3, Cause("mqtt", None, ("mqtt: 40 waiting",), 0), seen_by="queue", waiting_peak=40)
+    await watch.async_write()
+    assert _rows(hass, "SELECT seen_by, waiting_peak FROM stalls ORDER BY id") == [("watchdog", None), ("queue", 40)]

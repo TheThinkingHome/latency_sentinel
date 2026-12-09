@@ -1,0 +1,224 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_pile_up.py, Version: 0.0.6 (2026-12-09)
+
+"""Work piling up: many short pieces of work, none a stall, that keep a
+new piece waiting its turn. Timed as a stall is, named for whose work was
+waiting, never counted twice with a stall, and switched off with one
+message when Home Assistant's queue cannot be read (rule LOOP-12)."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import importlib.util
+import logging
+import pathlib
+from collections import deque
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.latency_sentinel import watchdog as watchdog_module
+from custom_components.latency_sentinel.cause import SEEN_BY_QUEUE, owner_frames, owners_of, piled_up
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, QUEUE_ATTRIBUTE, QueueWatch
+
+from .test_harness_timing import OVER_TOLERANCE_SECONDS
+
+SLOW_ONE = pathlib.Path(__file__).parent / "fixtures" / "custom_components" / "slow_one" / "__init__.py"
+WITHIN = LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+
+def _slow_one():
+    spec = importlib.util.spec_from_file_location("slow_one_stand_in", SLOW_ONE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _timed_pile_up(hass: HomeAssistant, pieces: int, each: float) -> tuple[float, list[float]]:
+    """Queue the pile-up and return how long the loop then takes to work
+    through it, the wait of the newest piece."""
+    slow_one = _slow_one()
+    loop = hass.loop
+    started = loop.time()
+    slow_one.pile_up(loop, pieces, each)
+    finished: list[float] = []
+    loop.call_soon(lambda: finished.append(loop.time()))
+    return started, finished
+
+
+def test_asyncio_keeps_waiting_work_where_the_watchdog_reads_it() -> None:
+    """The queue the watchdog reads is where this Python's event loop
+    keeps its waiting work, and is a deque."""
+    loop = asyncio.new_event_loop()
+    try:
+        assert isinstance(getattr(loop, QUEUE_ATTRIBUTE), deque)
+        loop.call_soon(print)
+        assert len(getattr(loop, QUEUE_ATTRIBUTE)) == 1
+    finally:
+        loop.close()
+
+
+async def test_work_piling_up_is_timed_and_named(hass: HomeAssistant, loaded_entry) -> None:
+    """3,000 pieces of 0.15 ms each: none is a stall, but the last waits
+    about 0.45 s. One pile-up, timed to within a look, named for the
+    integration whose work was waiting, with how much was waiting."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    started, finished = _timed_pile_up(hass, 3000, 0.00015)
+    await asyncio.sleep(1.2)
+    waited = finished[0] - started
+    piles = [stall for stall in watch.today_stalls if stall.seen_by == SEEN_BY_QUEUE]
+    assert len(piles) == 1, watch.today_stalls
+    (pile,) = piles
+    assert abs(pile.seconds - waited) <= WITHIN, (pile.seconds, waited)
+    assert pile.cause.integration == "slow_one"
+    assert pile.cause.where[0].startswith("slow_one: ")
+    assert pile.waiting_peak is not None and 1000 <= pile.waiting_peak <= 3001
+    assert [stall for stall in watch.today_stalls if stall.seen_by != SEEN_BY_QUEUE] == [], "not also a late check"
+    # Kept in the file and read back, with whose work was waiting.
+    await watch.async_write()
+    kept = await hass.async_add_executor_job(watch.database._load_stalls_sync, pile.local_date)
+    (record,) = [stall for stall in kept if stall.seen_by == SEEN_BY_QUEUE]
+    assert record.waiting_peak == pile.waiting_peak and record.where == list(pile.cause.where)
+
+
+async def test_a_short_burst_is_not_a_pile_up(hass: HomeAssistant, loaded_entry) -> None:
+    """Work that is through in less than a look never waits at two looks."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    _timed_pile_up(hass, 200, 0.0001)
+    await asyncio.sleep(0.6)
+    assert [stall for stall in watch.today_stalls if stall.seen_by == SEEN_BY_QUEUE] == []
+
+
+async def test_work_waiting_on_a_stall_is_not_counted_again(hass: HomeAssistant, loaded_entry) -> None:
+    """One piece holding the loop 0.5 s with work queued behind it is one
+    stall, the watchdog's, not a pile-up as well."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    slow_one = _slow_one()
+    hass.loop.call_soon(slow_one.hold_the_loop, 0.5)
+    for _ in range(50):
+        hass.loop.call_soon(slow_one.small_piece, 0.0001)
+    await asyncio.sleep(1.2)
+    assert [stall.seen_by for stall in watch.today_stalls] == ["watchdog"]
+
+
+async def test_an_unreadable_queue_is_said_once_and_stalls_are_still_recorded(
+    hass: HomeAssistant, loaded_entry, monkeypatch, caplog
+) -> None:
+    """Home Assistant's queue not where it is expected: no pile-ups, one
+    message asking for it to be reported, every other stall as before."""
+    watch = loaded_entry.runtime_data
+    monkeypatch.setattr(watchdog_module, "QUEUE_ATTRIBUTE", "_not_there")
+    caplog.set_level(logging.WARNING)
+    for _ in range(2):
+        watch.watchdog.stop()
+        await asyncio.sleep(LOOK_SECONDS * 2)
+        watch.watchdog.start()
+    assert watch.watchdog.queue is None
+    said = [r for r in caplog.records if "queue of work waiting its turn" in r.getMessage()]
+    assert len(said) == 1 and "/issues" in said[0].getMessage()
+    await asyncio.sleep(LOOK_SECONDS * 3)
+    _timed_pile_up(hass, 3000, 0.00015)
+    slow_one = _slow_one()
+    await asyncio.sleep(1.0)
+    hass.loop.call_soon(slow_one.hold_the_loop, 0.4)
+    await asyncio.sleep(1.0)
+    assert SEEN_BY_QUEUE not in [stall.seen_by for stall in watch.today_stalls]
+    assert "watchdog" in [stall.seen_by for stall in watch.today_stalls]
+
+
+class _Work:
+    """A stand-in for a piece of waiting work."""
+
+    def __init__(self, callback) -> None:
+        self._callback = callback
+
+
+def test_the_queue_watch_times_a_wait_as_a_stall_is_timed() -> None:
+    """Seen waiting at looks 1.0 and 1.1 and gone at 1.2, after a look
+    at 0.9: between 0.1 and 0.3 s, so 0.2 s; the most seen waiting, and
+    whose."""
+    queue: deque = deque()
+    watch = QueueWatch(queue)
+    waiter = _Work(len)
+    queue.extend([_Work(len), waiter])
+    assert watch.look(1.0, 0.9, covered=False) is None
+    queue.append(_Work(len))
+    assert watch.look(1.1, 1.0, covered=False) is None
+    queue.clear()
+    seconds, peak, owners = watch.look(1.2, 1.1, covered=False)
+    assert abs(seconds - 0.2) < 1e-9 and peak == 3 and owners == [("unknown", 3)]
+
+
+def test_a_wait_seen_at_one_look_only_is_not_a_pile_up() -> None:
+    queue: deque = deque([_Work(len)])
+    watch = QueueWatch(queue)
+    assert watch.look(1.0, 0.9, covered=False) is None
+    queue.clear()
+    assert watch.look(1.1, 1.0, covered=False) is None
+
+
+def test_a_wait_during_a_stall_is_left_to_the_stall() -> None:
+    queue: deque = deque([_Work(len)])
+    watch = QueueWatch(queue)
+    watch.look(1.0, 0.9, covered=False)
+    watch.look(1.1, 1.0, covered=True)
+    queue.clear()
+    assert watch.look(1.2, 1.1, covered=False) is None
+
+
+def test_the_next_piece_is_watched_as_soon_as_the_last_has_gone() -> None:
+    queue: deque = deque([_Work(len)])
+    watch = QueueWatch(queue)
+    watch.look(1.0, 0.9, covered=False)
+    newer = _Work(len)
+    queue.popleft()
+    queue.append(newer)
+    watch.look(1.1, 1.0, covered=False)
+    assert watch.waiter is newer and watch.sightings == 1
+
+
+def test_a_queue_that_changes_as_it_is_read_passes_the_look_over() -> None:
+    class Changing(deque):
+        def __len__(self) -> int:
+            raise RuntimeError("deque mutated during iteration")
+
+    watch = QueueWatch(Changing())
+    assert watch.look(1.0, 0.9, covered=False) is None
+
+
+async def test_waiting_work_is_named_for_the_code_it_will_run(hass: HomeAssistant) -> None:
+    """A function, a partial of one, a bound method, and a task named for
+    the code it is awaiting, not for asyncio's (rules LOOP-12, CAUSE-02)."""
+    slow_one = _slow_one()
+
+    async def outer() -> None:
+        await asyncio.sleep(0)
+
+    class Holder:
+        def method(self) -> None:
+            """A method."""
+
+    task = hass.loop.create_task(outer())
+    try:
+        assert owner_frames(slow_one.small_piece)[0][0].endswith("slow_one/__init__.py")
+        assert owner_frames(functools.partial(slow_one.small_piece, 0.1))[0][0].endswith("slow_one/__init__.py")
+        assert owner_frames(Holder().method)[0][2] == "method"
+        assert owner_frames(task.cancel)[-1][2] == "outer"
+        assert owner_frames(None) == []
+        assert owners_of([_Work(slow_one.small_piece), _Work(slow_one.small_piece), _Work(None)]) == [
+            ("slow_one", 2), ("unknown", 1)]
+    finally:
+        await task
+
+
+def test_a_pile_up_is_named_for_the_known_owner_with_the_most_waiting() -> None:
+    cause = piled_up([("unknown", 40), ("mqtt", 25), ("automation", 3), ("zha", 1)])
+    assert cause.integration == "mqtt"
+    assert cause.where == ("unknown: 40 waiting", "mqtt: 25 waiting", "automation: 3 waiting")
+    assert piled_up([]).integration is None
