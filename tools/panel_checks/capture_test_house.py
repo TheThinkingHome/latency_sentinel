@@ -121,11 +121,12 @@ async def _busy_days(database) -> None:
 
 
 def _fill(hass: HomeAssistant, watch) -> None:
-    """Stalls of every kind and length, two while starting, a run, and
-    three things that happened."""
+    """Stalls of every kind and length, three while starting (one from a
+    cause also seen later), a run, and three things that happened."""
     hass.set_state(CoreState.starting)
     watch.record_stall(0.62, _cause("zha", "zigpy"))
     watch.record_stall(0.21, _cause("automation", "jinja2"))
+    watch.record_stall(0.18, _cause("hue", "aiohue"))
     hass.set_state(CoreState.running)
     for seconds, cause in (
         (0.21, _cause("hue", "aiohue")),

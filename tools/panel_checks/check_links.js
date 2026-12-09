@@ -49,7 +49,10 @@ const nameLink = (row) => { const first = causeCell(row).firstElementChild; retu
   console.log("The count line");
   ({ root } = await open("full"));
   const all = periodOf("full").list.length;
-  check("How many and in what order", text(root.querySelector(".list .summary")) === `${all} stalls, newest first.`, text(root.querySelector(".list .summary")));
+  const startingAll = periodOf("full").list.filter((s) => s.during_start_up).length;
+  check("The house's list has stalls while starting", startingAll > 0);
+  check("How many, how many while starting, and in what order", text(root.querySelector(".list .summary"))
+    === `${all} stalls, ${startingAll} while Home Assistant started, newest first.`, text(root.querySelector(".list .summary")));
   const sort = (words) => [...root.querySelectorAll("button.sort")].find((b) => text(b).startsWith(words));
   sort("Length").click();
   await settle();

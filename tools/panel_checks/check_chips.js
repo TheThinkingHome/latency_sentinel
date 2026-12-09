@@ -30,7 +30,10 @@ const count = (test) => list.filter(test).length;
   check("The chip names the choice", text(chip(root, "Longer Than")).startsWith("Longer Than 0.5 s"));
   check("The chip shows it is set", chip(root, "Longer Than").classList.contains("set"));
   check("The list keeps only those", stallRows(root).length === count((s) => s.seconds >= 0.5), stallRows(root).length);
-  check("The count line", text(root.querySelector(".list .summary")) === `${count((s) => s.seconds >= 0.5)} of ${list.length} stalls, newest first.`, text(root.querySelector(".list .summary")));
+  const startingKept = count((s) => s.seconds >= 0.5 && s.during_start_up);
+  check("The count line, with those while starting", text(root.querySelector(".list .summary"))
+    === `${count((s) => s.seconds >= 0.5)} of ${list.length} stalls, ${startingKept ? `${startingKept} while Home Assistant started, ` : ""}newest first.`,
+  text(root.querySelector(".list .summary")));
 
   console.log("Kind, counted with Longer Than set");
   chip(root, "Kind").click();

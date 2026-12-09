@@ -15,7 +15,7 @@ function figure(root, label) {
   let { root, errors } = await open("full");
   const full = periodOf("full");
   check("Stalls today: 10", text(figure(root, "Stalls Today").querySelector(".value")) === String(full.stalls), text(figure(root, "Stalls Today")));
-  check("Those while starting counted apart", text(figure(root, "Stalls Today")).includes("and 2 while Home Assistant started"), text(figure(root, "Stalls Today")));
+  check("Those while starting counted apart", text(figure(root, "Stalls Today")).includes("and 3 while Home Assistant started"), text(figure(root, "Stalls Today")));
   check("Time held up in seconds", /^\d+\.\d+ s$/.test(text(figure(root, "Time Held Up").querySelector(".value"))), text(figure(root, "Time Held Up")));
   check("Longest stall: 1.42 s", text(figure(root, "Longest Stall").querySelector(".value")) === "1.42 s", text(figure(root, "Longest Stall")));
   const cost = figure(root, "Latency Sentinel's Own Cost");
@@ -49,7 +49,7 @@ function figure(root, label) {
   check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
   ({ root } = await open("full", { change: { today: (reply) => { reply.stalls = 900; } } }));
-  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 12 of 902", text(root.querySelector("h2")));
+  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 13 of 903", text(root.querySelector("h2")));
 
   console.log("An empty day, Monitoring off, and no figures");
   ({ root, errors } = await open("empty"));

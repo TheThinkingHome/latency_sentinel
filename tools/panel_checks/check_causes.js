@@ -30,10 +30,16 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Shares add up to the whole", Math.abs(shares.reduce((a, b) => a + b, 0) - 100) <= list.length, shares);
   check("Summed time is the period's", Math.abs(today.by_cause.reduce((a, row) => a + row.held_seconds, 0) - today.held_seconds) < 0.01);
   const starting = today.by_cause.findIndex((row) => row.start_up_stalls > 0);
-  check("While starting, beside the name", starting >= 0 && text(list[starting].querySelector(".tag")) === `and ${today.by_cause[starting].start_up_stalls} while starting`);
+  const withOthers = today.by_cause.findIndex((row) => row.start_up_stalls > 0 && row.stalls > 0);
+  check("While starting, beside the name", starting >= 0 && withOthers >= 0
+    && text(list[withOthers].querySelector(".tag")) === `and ${today.by_cause[withOthers].start_up_stalls} while starting`);
   const onlyStarting = today.by_cause.findIndex((row) => row.stalls === 0);
+  check("The house has a cause seen only while starting", onlyStarting >= 0);
   if (onlyStarting >= 0) {
-    check("Only while starting: None, not 0 s", text(list[onlyStarting].children[2]) === "None" && text(list[onlyStarting].children[4]) === "None");
+    const cells = [...list[onlyStarting].children];
+    check("Only while starting: said once, not a row of zeros", cells.length === 2
+      && text(cells[1]) === "Only while Home Assistant was starting" && cells[1].getAttribute("colspan") === "5"
+      && text(list[onlyStarting].querySelector(".tag")) === `${today.by_cause[onlyStarting].start_up_stalls} while starting`, cells.map(text));
   }
   const longest = list.findIndex((row) => row.children[4].classList.contains("long"));
   check("Longest coloured as in Stalls", longest >= 0 || today.by_cause.every((row) => row.longest_seconds < 1));

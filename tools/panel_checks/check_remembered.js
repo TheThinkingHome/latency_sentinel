@@ -4,7 +4,7 @@
 // exists is let go; a browser that refuses to store anything changes
 // nothing else (rule DASH-06).
 // Run with: node check_remembered.js [path/to/panel.js]
-const { check, open, newWindow, text, stallRows, chip, choose, settle, finish } = require("./panel_harness");
+const { check, open, newWindow, text, stallRows, chip, choose, settle, finish, periodOf } = require("./panel_harness");
 
 const KEY = "latency_sentinel.today";
 
@@ -38,13 +38,13 @@ const KEY = "latency_sentinel.today";
   const junk = newWindow();
   junk.window.localStorage.setItem(KEY, "{not json");
   ({ root } = await open("full", junk));
-  check("Unreadable storage: every stall listed", stallRows(root).length === 12, stallRows(root).length);
+  check("Unreadable storage: every stall listed", stallRows(root).length === periodOf("full").list.length, stallRows(root).length);
 
   console.log("A browser that stores nothing");
   const refusing = newWindow();
   Object.defineProperty(refusing.window, "localStorage", { get() { throw new Error("SecurityError"); } });
   ({ root } = await open("full", refusing));
-  check("The page draws", stallRows(root).length === 12, stallRows(root).length);
+  check("The page draws", stallRows(root).length === periodOf("full").list.length, stallRows(root).length);
   await choose(root, "Kind", "Integration");
   check("A chip still works", stallRows(root).length > 0 && chip(root, "Integration") !== undefined);
   check("No error from storage", refusing.errors.length === 0, refusing.errors);
