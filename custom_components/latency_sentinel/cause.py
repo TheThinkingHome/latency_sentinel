@@ -161,6 +161,30 @@ OWNERS_NAMED = 3
 OWNER_DEPTH = 20
 
 
+# Owners that are not integrations: work whose code is a library's, and
+# Python's own event loop keeping its books (rule LOOP-12).
+LIBRARY_OWNER = "library:"
+EVENT_LOOP = "event_loop"
+FINISHED_WORK = "finished_work"
+# How many of a waiting piece of work's arguments are read for its owner.
+ARGUMENTS_READ = 3
+ASYNCIO_PATH = re.compile(r"[/\\]asyncio[/\\][^/\\]+\.py$")
+
+
+def _task_frames(task: object) -> list[Frame]:
+    """The code a task runs, innermost first: the chain of what it is
+    awaiting, or its own coroutine once it has finished."""
+    frames: list[Frame] = []
+    coro = task.get_coro()  # type: ignore[attr-defined]
+    while coro is not None and len(frames) < OWNER_DEPTH:
+        code = getattr(coro, "cr_code", None) or getattr(coro, "gi_code", None) or getattr(coro, "ag_code", None)
+        if code is None:
+            break
+        frames.append((code.co_filename, 0, code.co_name))
+        coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
+    return frames[::-1]
+
+
 def owner_frames(work: object) -> list[Frame]:
     """The code a waiting piece of work will run, innermost first, names
     only (rule CAUSE-04): the function itself, or for a task the chain of
@@ -170,38 +194,101 @@ def owner_frames(work: object) -> list[Frame]:
         work = work.func
     target = getattr(work, "__self__", None)
     if isinstance(target, asyncio.Future) and hasattr(target, "get_coro"):
-        frames: list[Frame] = []
-        coro = target.get_coro()
-        while coro is not None and len(frames) < OWNER_DEPTH:
-            code = getattr(coro, "cr_code", None) or getattr(coro, "gi_code", None) or getattr(coro, "ag_code", None)
-            if code is None:
-                break
-            frames.append((code.co_filename, 0, code.co_name))
-            coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
-        return frames[::-1]
+        return _task_frames(target)
     function = getattr(work, "__func__", work)
     code = getattr(function, "__code__", None) or getattr(getattr(type(function), "__call__", None), "__code__", None)
     return [(code.co_filename, 0, code.co_name)] if code is not None else []
 
 
+def _frames_behind(value: object) -> list[list[Frame]]:
+    """Whom a piece of Python's own work is for: a task handed to it, or
+    the tasks waiting on a result handed to it. Clearing up after a
+    finished task, passing back a worker thread's result and gathering
+    results are Python's helpers working for a task (rule LOOP-12)."""
+    if not isinstance(value, asyncio.Future):
+        return []
+    if hasattr(value, "get_coro"):
+        return [_task_frames(value)]
+    behind = []
+    for waiting, _context in list(getattr(value, "_callbacks", None) or [])[:ARGUMENTS_READ]:
+        target = getattr(waiting, "__self__", None)
+        if isinstance(target, asyncio.Future) and hasattr(target, "get_coro"):
+            behind.append(_task_frames(target))
+    return behind
+
+
+def owner_of(handle: object) -> str:
+    """Whose a waiting piece of work is: the integration whose code it
+    will run, or that of the task Python's helper is working for; else
+    the library whose code it is; else Python's own event loop when only
+    asyncio's code can be read; else not known (rules LOOP-12, CAUSE-05)."""
+    try:
+        work = getattr(handle, "_callback", None)
+        arguments = tuple(getattr(handle, "_args", None) or ())
+        while isinstance(work, functools.partial):
+            arguments = tuple(work.args) + arguments
+            work = work.func
+        candidates = [owner_frames(work)]
+        for argument in arguments[:ARGUMENTS_READ]:
+            candidates.extend(_frames_behind(argument))
+    except Exception:  # noqa: BLE001 - a piece of work changing as it is read is not known, never a failure
+        return "unknown"
+    places = [[_place(filename) for filename, _line, _function in frames] for frames in candidates]
+    for found in places:
+        integration = next((place[0] for place in found if place[0]), None)
+        if integration:
+            return integration
+        if any(place[1] for place in found):
+            return CORE
+    for found in places:
+        for _integration, core, library, _asyncio in found:
+            if core:
+                break
+            if library:
+                return LIBRARY_OWNER + library
+    read = [place for found in places for place in found]
+    if read and all(place[3] for place in read):
+        return EVENT_LOOP
+    if not read and any(_finished(argument) for argument in arguments[:ARGUMENTS_READ]):
+        return FINISHED_WORK
+    return "unknown"
+
+
+def _finished(value: object) -> bool:
+    """Clearing up after finished work whose code can no longer be read:
+    a worker thread's result, or a task that finished without waiting,
+    whose code Python lets go of at once, being taken off Home
+    Assistant's list of running work (rule LOOP-12)."""
+    return isinstance(value, asyncio.Future) and value.done()
+
+
+@functools.lru_cache(maxsize=2048)
+def _place(filename: str) -> tuple[str | None, bool, str | None, bool]:
+    """Where a file's code is, read once for each file: the integration
+    it is part of, whether it is Home Assistant's own, the library it is
+    part of, and whether it is asyncio's (rules CAUSE-02, LOOP-12)."""
+    match = INTEGRATION_PATH.search(filename)
+    library = LIBRARY_PATH.search(filename)
+    return (
+        match.group(1) if match else None,
+        short_path(filename).startswith(f"{CORE}/"),
+        library.group(1) if library else None,
+        bool(ASYNCIO_PATH.search(filename)),
+    )
+
+
 def owners_of(waiting: list[object]) -> list[tuple[str, int]]:
     """Whose work is waiting: each owner and how many pieces of work are
-    its, most first. Read from the watchdog's thread; a piece of work
-    that cannot be read is counted as not known (rules LOOP-12,
-    CAUSE-05)."""
-    seen: Counter[str] = Counter()
-    for handle in waiting:
-        try:
-            frames = owner_frames(getattr(handle, "_callback", None))
-        except Exception:  # noqa: BLE001 - a piece of work changing as it is read is not known, never a failure
-            frames = []
-        seen[integration_of(frames) or "unknown"] += 1
-    return seen.most_common()
+    its, most first. Read from the watchdog's thread (rule LOOP-12)."""
+    return Counter(owner_of(handle) for handle in waiting).most_common()
 
 
 def piled_up(owners: list[tuple[str, int]]) -> Cause:
     """The cause of a pile-up: the owner with the most work waiting,
     when known, and each owner named with its count (rule LOOP-12)."""
-    known = [owner for owner, _count in owners if owner != "unknown"]
+    known = [
+        owner for owner, _count in owners
+        if owner not in ("unknown", EVENT_LOOP, FINISHED_WORK) and not owner.startswith(LIBRARY_OWNER)
+    ]
     where = tuple(f"{owner}: {count} waiting" for owner, count in owners[:OWNERS_NAMED])
     return Cause(known[0] if known else None, None, where, 0)

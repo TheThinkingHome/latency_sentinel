@@ -26,6 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from . import events
 from .automations import AutomationRun
+from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER
 from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN
 from .database import StoredRunSpan, StoredStall
@@ -47,6 +48,8 @@ NAMES_NOT_INTEGRATIONS = {
     "homeassistant": "Home Assistant",
     "another_thread": "Code outside the event loop",
     "unknown": "Not known",
+    EVENT_LOOP: "Python's own event loop",
+    FINISHED_WORK: "Clearing up finished work",
 }
 
 
@@ -60,6 +63,11 @@ async def async_names(hass: HomeAssistant, domains: set[str]) -> dict[str, str]:
     since removed, is kept by its domain and not looked for again."""
     known: dict[str, str] = hass.data.setdefault(_NAMES_KNOWN, dict(NAMES_NOT_INTEGRATIONS))
     for domain in domains - known.keys():
+        if domain.startswith(LIBRARY_OWNER):
+            # Work waiting from a library is named for the library
+            # (rule LOOP-12).
+            known[domain] = f"{domain.removeprefix(LIBRARY_OWNER)} library"
+            continue
         try:
             known[domain] = (await async_get_integration(hass, domain)).name
         except IntegrationNotFound:

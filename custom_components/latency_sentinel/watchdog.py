@@ -487,10 +487,14 @@ class QueueWatch:
 
     At each look it reads how many pieces of work are waiting and keeps
     an eye on the newest of them. The same piece still waiting at the
-    next look has waited a look or more: work is piling up. When it has
-    gone, the wait is timed as a stall is, to within a look at each end.
-    On the build machine a look while work waits costs 0.2 millionths of
-    a second with 5 pieces waiting and 3.6 with 500; the thread does not
+    next look has waited a look or more: work is piling up. When that
+    piece has run and work is still waiting, the newest piece then is
+    watched in its turn, and the pile-up goes on for as long as each
+    watched piece waits a look or more. It ends when the queue empties,
+    or a watched piece runs within a look; then it is timed as a stall
+    is, to within a look at each end, as one pile-up. On the build
+    machine a look while work waits costs 0.2 to 0.6 millionths of a
+    second with 5 pieces waiting and 3 to 8 with 500; the thread does not
     call it at all when nothing waits.
     """
 
@@ -500,9 +504,17 @@ class QueueWatch:
         self.waiter: object | None = None
         self.sightings = 0
         self.before_first = self.first_seen = self.last_seen = 0.0
+        self.waiter_covered = False
+        self.first_waiting = 0
+        # The pile-up so far: when its first watched piece began waiting,
+        # when its last watched piece that waited a look was last seen
+        # and found gone, the most seen waiting, and whose.
+        self.piling = False
+        self.pile_before = self.pile_first = 0.0
+        self.pile_last = self.pile_gone = 0.0
         self.peak = 0
         self.owners: list[tuple[str, int]] = []
-        self.covered = False
+        self.owners_read_at = 0
 
     def look(self, now: float, previous_look: float, covered: bool) -> PileUp | None:
         """One look at the queue: a pile-up that has just ended, with
@@ -512,39 +524,70 @@ class QueueWatch:
         try:
             waiting = len(ready)
             ended: PileUp | None = None
+            if covered and self.piling:
+                # A stall began: work waiting from now waits on it, and
+                # is that stall's (rule LOOP-12). The pile-up so far ends
+                # where its last watched piece was found gone.
+                ended = self._end()
             if self.waiter is not None:
-                # Found by identity first; a piece of work is never
-                # in the queue twice (rule LOOP-12).
+                # Found by identity first; a piece of work is never in
+                # the queue twice (rule LOOP-12).
                 if waiting and self.waiter in ready:
                     self.sightings += 1
                     self.last_seen = now
-                    self.peak = max(self.peak, waiting)
-                    self.covered = self.covered or covered
-                    if self.sightings == 2 and not self.covered:
-                        self.owners = owners_of(list(ready)[:OWNERS_READ])
-                    return None
-                if self.sightings >= 2 and not (self.covered or covered):
-                    # Began waiting between the look before the first
-                    # sighting and the first; ran between the last
-                    # sighting and this look. The middle of both is
-                    # within one look, as for a stall (rule LOOP-09).
-                    shortest = self.last_seen - self.first_seen
-                    longest = now - self.before_first
-                    ended = ((shortest + longest) / 2, self.peak, self.owners)
+                    self.waiter_covered = self.waiter_covered or covered
+                    if self.sightings == 2 and not self.waiter_covered:
+                        if not self.piling:
+                            self.piling = True
+                            self.pile_before, self.pile_first = self.before_first, self.first_seen
+                            self.peak = self.first_waiting
+                            self.owners, self.owners_read_at = [], 0
+                    if self.piling and not self.waiter_covered:
+                        self.peak = max(self.peak, waiting)
+                        if waiting >= 2 * self.owners_read_at:
+                            # Whose work, read when the pile-up is first
+                            # seen and again whenever the queue has
+                            # doubled since.
+                            self.owners = owners_of(list(ready)[:OWNERS_READ])
+                            self.owners_read_at = waiting
+                    return ended
+                if self.piling and self.sightings >= 2 and not self.waiter_covered:
+                    self.pile_last, self.pile_gone = self.last_seen, now
+                elif self.piling:
+                    # The watched piece ran within a look: the pile-up
+                    # has ended, after the look that saw it waiting and
+                    # by this one.
+                    self.pile_last, self.pile_gone = self.last_seen, now
+                    ended = self._end()
                 self.waiter = None
             if waiting:
                 self.waiter = ready[-1]
                 self.before_first = previous_look
                 self.first_seen = self.last_seen = now
                 self.sightings = 1
-                self.peak = waiting
-                self.owners = []
-                self.covered = covered
+                self.first_waiting = waiting
+                self.waiter_covered = covered
+            elif self.piling:
+                ended = self._end()
             return ended
         except (RuntimeError, IndexError):
             # The queue changed as it was read: this look is passed over
             # and the next one reads it again.
             return None
+
+    def _end(self) -> PileUp | None:
+        """The pile-up's length, from when its first watched piece began
+        waiting to when the last look that found its work waiting was
+        followed by one that found it gone, each end to within a look
+        (rule LOOP-09), with the most seen waiting and whose."""
+        self.piling = False
+        if not self.pile_gone:
+            return None
+        shortest = self.pile_last - self.pile_first
+        longest = self.pile_gone - self.pile_before
+        ended = ((shortest + longest) / 2, self.peak, self.owners)
+        self.pile_gone = 0.0
+        return ended
 
 
 @dataclass(slots=True)

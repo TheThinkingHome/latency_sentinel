@@ -162,6 +162,9 @@ class LoopWatch:
         # reported just after a late check must not hide one reported
         # just before it (rule LOOP-03).
         self._watchdog_stalls_at: deque[float] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
+        # Each pile-up recorded, from before it began to when it was
+        # reported, in the loop's time: a late check inside one is it.
+        self._piled_spans: deque[tuple[float, float]] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
         # How long setting up took, and Latency Sentinel's own work in it
@@ -309,6 +312,16 @@ class LoopWatch:
             return
         if any(abs(reported - ran_at) <= CHECK_STALL_SETTLE_SECONDS for reported in self._watchdog_stalls_at):
             return
+        if any(began <= ran_at <= ended for began, ended in self._piled_spans):
+            return
+        queue = self.watchdog.queue
+        if queue is not None and queue.piling:
+            # Work is still piling up: the check was late waiting its
+            # turn in it, and the pile-up is recorded when it ends (rule
+            # LOOP-12). Settled again then.
+            handle = self.hass.loop.call_later(CHECK_STALL_SETTLE_SECONDS, self._settle_late_check, ran_at, lateness)
+            self._settling.add(handle)
+            return
         self.record_stall(lateness, self._seen_once_during(ran_at - lateness, ran_at), seen_by="check")
 
     def _seen_once_during(self, began: float, ended: float) -> Cause:
@@ -357,7 +370,9 @@ class LoopWatch:
         named for whose work was waiting (rule LOOP-12)."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self._watchdog_stalls_at.append(self.hass.loop.time())
+        now = self.hass.loop.time()
+        self._watchdog_stalls_at.append(now)
+        self._piled_spans.append((now - seconds - 2 * self.watchdog.look - CHECK_STALL_SETTLE_SECONDS, now))
         self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak)
 
     @callback
