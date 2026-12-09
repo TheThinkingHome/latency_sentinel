@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gc
 import importlib.util
 import logging
 import pathlib
@@ -21,7 +22,16 @@ from collections import deque
 from homeassistant.core import HomeAssistant
 
 from custom_components.latency_sentinel import watchdog as watchdog_module
-from custom_components.latency_sentinel.cause import SEEN_BY_QUEUE, owner_frames, owners_of, piled_up
+from custom_components.latency_sentinel.cause import (
+    EVENT_LOOP,
+    FINISHED_WORK,
+    LIBRARY_OWNER,
+    SEEN_BY_QUEUE,
+    owner_frames,
+    owner_of,
+    owners_of,
+    piled_up,
+)
 from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, QUEUE_ATTRIBUTE, QueueWatch
 
 from .test_harness_timing import OVER_TOLERANCE_SECONDS
@@ -30,7 +40,10 @@ SLOW_ONE = pathlib.Path(__file__).parent / "fixtures" / "custom_components" / "s
 WITHIN = LOOK_SECONDS + OVER_TOLERANCE_SECONDS
 
 
+@functools.cache
 def _slow_one():
+    """The stand-in integration, loaded once, so that loading it never
+    holds the loop inside a test."""
     spec = importlib.util.spec_from_file_location("slow_one_stand_in", SLOW_ONE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -66,9 +79,16 @@ async def test_work_piling_up_is_timed_and_named(hass: HomeAssistant, loaded_ent
     about 0.45 s. One pile-up, timed to within a look, named for the
     integration whose work was waiting, with how much was waiting."""
     watch = loaded_entry.runtime_data
-    await asyncio.sleep(LOOK_SECONDS * 3)
-    started, finished = _timed_pile_up(hass, 3000, 0.00015)
-    await asyncio.sleep(1.2)
+    _slow_one()
+    gc.collect()
+    # Python clearing memory mid-way would be a stall of its own.
+    gc.disable()
+    try:
+        await asyncio.sleep(LOOK_SECONDS * 3)
+        started, finished = _timed_pile_up(hass, 3000, 0.00015)
+        await asyncio.sleep(1.2)
+    finally:
+        gc.enable()
     waited = finished[0] - started
     piles = [stall for stall in watch.today_stalls if stall.seen_by == SEEN_BY_QUEUE]
     assert len(piles) == 1, watch.today_stalls
@@ -135,8 +155,9 @@ async def test_an_unreadable_queue_is_said_once_and_stalls_are_still_recorded(
 class _Work:
     """A stand-in for a piece of waiting work."""
 
-    def __init__(self, callback) -> None:
+    def __init__(self, callback, args: tuple = ()) -> None:
         self._callback = callback
+        self._args = args
 
 
 def test_the_queue_watch_times_a_wait_as_a_stall_is_timed() -> None:
@@ -222,3 +243,120 @@ def test_a_pile_up_is_named_for_the_known_owner_with_the_most_waiting() -> None:
     assert cause.integration == "mqtt"
     assert cause.where == ("unknown: 40 waiting", "mqtt: 25 waiting", "automation: 3 waiting")
     assert piled_up([]).integration is None
+
+
+async def test_a_pile_up_that_keeps_going_is_one_pile_up(hass: HomeAssistant, loaded_entry) -> None:
+    """Work that keeps arriving as fast as it is handled, so the queue
+    never empties for over a second: one pile-up for its whole length,
+    not one for each piece watched in turn."""
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    gc.collect()
+    # Python clearing memory mid-way would be a stall of its own, and the
+    # work waiting on it that stall's: not what this test is about.
+    gc.disable()
+    try:
+        await asyncio.sleep(LOOK_SECONDS * 3)
+        loop = hass.loop
+        ran: list[float] = []
+        started = loop.time()
+        slow_one.rolling_pile_up(loop, 3000, 0.00015, started + 1.2, ran)
+        await asyncio.sleep(2.4)
+    finally:
+        gc.enable()
+    assert [stall for stall in watch.today_stalls if stall.seen_by != SEEN_BY_QUEUE] == []
+    piles = [stall for stall in watch.today_stalls if stall.seen_by == SEEN_BY_QUEUE]
+    assert len(piles) == 1, [(round(stall.seconds, 3), stall.waiting_peak) for stall in piles]
+    assert abs(piles[0].seconds - (ran[0] - started)) <= WITHIN, (piles[0].seconds, ran[0] - started)
+    assert piles[0].cause.integration == "slow_one"
+
+
+def test_a_pile_up_goes_on_while_each_watched_piece_waits() -> None:
+    """Three pieces watched in turn, the queue never empty: one pile-up,
+    from before the first look that saw work waiting to the look that
+    found the last gone, the most seen waiting at any look."""
+    first, second, third = _Work(len), _Work(len), _Work(len)
+    queue: deque = deque([first])
+    watch = QueueWatch(queue)
+    assert watch.look(1.0, 0.9, covered=False) is None
+    queue.extend([_Work(len), _Work(len)])
+    assert watch.look(1.1, 1.0, covered=False) is None
+    queue.clear()
+    queue.append(second)
+    assert watch.look(1.2, 1.1, covered=False) is None
+    assert watch.look(1.3, 1.2, covered=False) is None
+    queue.clear()
+    queue.append(third)
+    assert watch.look(1.4, 1.3, covered=False) is None
+    queue.clear()
+    seconds, peak, _owners = watch.look(1.5, 1.4, covered=False)
+    # Between 1.4 - 1.0 and 1.5 - 0.9: the middle.
+    assert abs(seconds - 0.5) < 1e-9 and peak == 3
+
+
+def test_whose_work_is_read_again_when_the_queue_has_doubled() -> None:
+    slow_one = _slow_one()
+    queue: deque = deque([_Work(len), _Work(len)])
+    watch = QueueWatch(queue)
+    watch.look(1.0, 0.9, covered=False)
+    watch.look(1.1, 1.0, covered=False)
+    assert watch.owners == [("unknown", 2)]
+    queue.appendleft(_Work(slow_one.small_piece))
+    watch.look(1.2, 1.1, covered=False)
+    assert watch.owners == [("unknown", 2)], "not yet doubled"
+    queue.extendleft([_Work(slow_one.small_piece)] * 3)
+    watch.look(1.3, 1.2, covered=False)
+    assert watch.owners == [("slow_one", 4), ("unknown", 2)]
+
+
+def test_a_stall_during_a_pile_up_ends_it_where_it_was_last_timed() -> None:
+    """Work waiting from a stall's start is the stall's: the pile-up ends
+    with the last piece found gone before it."""
+    first, second = _Work(len), _Work(len)
+    queue: deque = deque([first])
+    watch = QueueWatch(queue)
+    watch.look(1.0, 0.9, covered=False)
+    watch.look(1.1, 1.0, covered=False)
+    queue.clear()
+    queue.append(second)
+    assert watch.look(1.2, 1.1, covered=False) is None
+    seconds, _peak, _owners = watch.look(1.3, 1.2, covered=True)
+    assert abs(seconds - 0.2) < 1e-9
+    queue.clear()
+    assert watch.look(1.4, 1.3, covered=False) is None, "not counted again"
+
+
+async def test_python_s_helpers_are_named_for_the_task_they_work_for(hass: HomeAssistant) -> None:
+    """Clearing up after a finished task, and handing a result to a task
+    waiting on it, are named for the integration whose task it is."""
+    slow_one = _slow_one()
+    loop = hass.loop
+    finished = loop.create_task(slow_one.waits_for(loop.create_future()))
+    await asyncio.sleep(0)
+    finished.cancel()
+    await asyncio.gather(finished, return_exceptions=True)
+    assert owner_of(_Work(set().discard, (finished,))) == "slow_one"
+    result = loop.create_future()
+    waiting = loop.create_task(slow_one.waits_for(result))
+    await asyncio.sleep(0)
+    try:
+        assert owner_of(_Work(set().discard, (result,))) == "slow_one"
+    finally:
+        result.set_result(None)
+        await waiting
+
+
+async def test_work_with_no_integration_is_named_for_what_it_is(hass: HomeAssistant) -> None:
+    """Python's own event loop, a library, and clearing up after work
+    that finished, rather than not known; none is a cause."""
+    import attr  # noqa: PLC0415 - a library Home Assistant installs
+
+    slow_one = _slow_one()
+    at_once = asyncio.Task(slow_one.done_at_once(), loop=hass.loop, eager_start=True)
+    assert at_once.done()
+    assert owner_of(_Work(asyncio.sleep)) == EVENT_LOOP
+    assert owner_of(_Work(attr.asdict)) == f"{LIBRARY_OWNER}attr"
+    assert owner_of(_Work(set().discard, (at_once,))) == FINISHED_WORK
+    assert owner_of(_Work(set().discard, ("not a task",))) == "unknown"
+    assert piled_up([(EVENT_LOOP, 9), (FINISHED_WORK, 8), (f"{LIBRARY_OWNER}attr", 7)]).integration is None
+
