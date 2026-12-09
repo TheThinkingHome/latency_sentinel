@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.5 (2026-12-08)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-09)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -934,6 +934,8 @@ class LatencySentinelPanel extends HTMLElement {
         el("th", { class: "num" }, "Usual"), el("th", { class: "num" }, "Slowest"))),
       el("tbody", {}, reply.automations.map((a) => el("tr", {},
         el("td", {}, name(a), a.kind === "script" ? el("span", { class: "tag" }, "script") : null,
+          // A script another run called has its own line, with who called it.
+          a.called ? el("span", { class: "tag" }, `called by ${a.called_by.join(", ")}`) : null,
           twice.has(a.name) ? el("span", { class: "tag" }, a.entity_id) : null),
         el("td", { class: "num" }, thousands(a.runs)),
         el("td", { class: "num" }, a.delayed ? thousands(a.delayed) : "None"),
@@ -962,7 +964,8 @@ class LatencySentinelPanel extends HTMLElement {
           else this._autosOpen.add(key);
           this._paintAutos();
         } }, `${open ? "\u25BE" : "\u25B8"} ${fmtWhen(new Date(run.started), withDay)}`)),
-        el("td", {}, this._traceLink(run.name, run.link)),
+        el("td", {}, this._traceLink(run.name, run.link),
+          run.called_by ? el("span", { class: "tag" }, `within ${run.called_by}`) : null),
         // Twice its usual time and half a second more is yellow.
         el("td", { class: `num ${run.normal_seconds !== null && run.own_seconds >= run.normal_seconds * 2
           && run.own_seconds - run.normal_seconds >= 0.5 ? "mid" : ""}` }, fmtRun(run.own_seconds)),
@@ -989,8 +992,9 @@ class LatencySentinelPanel extends HTMLElement {
   // A run's stages and its slowest steps, the step inside a script
   // under the script that waited for it (rule DASH-17).
   _runParts(run) {
-    const stage = (label, seconds) => (seconds === null || seconds === undefined ? null
-      : el("div", { class: "stage" }, el("span", { class: "label" }, label), el("span", {}, fmtRun(seconds))));
+    const stage = (label, seconds, atMost = false) => (seconds === null || seconds === undefined ? null
+      : el("div", { class: "stage" }, el("span", { class: "label" }, label),
+        el("span", {}, `${atMost ? "at most " : ""}${fmtRun(seconds)}`)));
     // Each step on its own line; the step inside a script it waited for
     // on the line below, set in under it.
     const steps = (list, depth) => list.flatMap((step) => [
@@ -1001,7 +1005,10 @@ class LatencySentinelPanel extends HTMLElement {
     ]);
     return el("div", { class: "parts" },
       el("div", { class: "stages" },
-        stage("Trigger to start", run.stages.trigger_to_start), stage("Conditions", run.stages.conditions),
+        // Known only as "at most" when Home Assistant's own timer could
+        // not be read (rule AUTO-10).
+        stage("Trigger to start", run.stages.trigger_to_start, run.stages.trigger_to_start_at_most),
+        stage("Conditions", run.stages.conditions),
         stage("Actions", run.stages.actions), stage("Waiting on purpose", run.stages.waiting_on_purpose)),
       run.slowest_steps.length ? el("div", { class: "steps" }, el("div", { class: "label" }, "Slowest Steps"), ...steps(run.slowest_steps, 0)) : null);
   }
