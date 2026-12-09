@@ -52,3 +52,28 @@ def pile_up(loop, pieces: int, each: float) -> None:
     the last waits for all the others (rule LOOP-12)."""
     for _ in range(pieces):
         loop.call_soon(small_piece, each)
+
+
+def rolling_piece(loop, seconds: float, until: float, ran: list) -> None:
+    """One short piece of work that queues another in its place until a
+    set time: the queue stays full and never empties, as when messages
+    keep arriving faster than they can be handled."""
+    hold_the_loop(seconds)
+    ran[:] = [loop.time()]
+    if loop.time() < until:
+        loop.call_soon(rolling_piece, loop, seconds, until, ran)
+
+
+def rolling_pile_up(loop, pieces: int, each: float, until: float, ran: list) -> None:
+    """Queue a pile-up that keeps going until a set time (rule LOOP-12)."""
+    for _ in range(pieces):
+        loop.call_soon(rolling_piece, loop, each, until, ran)
+
+
+async def waits_for(future) -> None:
+    """A task of this integration's, waiting on a result."""
+    await future
+
+
+async def done_at_once() -> None:
+    """A task of this integration's that finishes without waiting."""
