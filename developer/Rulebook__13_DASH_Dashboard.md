@@ -52,7 +52,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so in a period the budget paused it the page says some may be missing.
 - **What was running** lists the period's causes, largest first.
 - **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
-- **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
+- **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." The list counts stalls while Home Assistant started, which the figures above it count apart, so the line says how many: "450 stalls, 39 while Home Assistant started, newest first." (James's house, 8 December 2026: the figure read 411 and the list 450). While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
 - **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, or while a chip is set, it is left out: the list then holds only the stalls asked for.
 - **A stall's time opens it on Details** (rule [DASH-18](#dash-18-details)), and memory cleared inside it is said beside it, "memory cleared 0.58 s" (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)).
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
@@ -116,7 +116,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-13 Causes
 
-**For the period chosen, each cause with its stalls, its time held up and its share of the period's, its longest stall and its typical one, largest share first.** Stalls while Home Assistant started are counted beside the name ("and 5 while starting") and left out of the figures, as in Stalls. A cause seen only while starting shows None. The longest is coloured as in Stalls (rule DASH-07). A cause's name opens Stalls on that cause. The server works it out with the rest of the period, away from the event loop.
+**For the period chosen, each cause with its stalls, its time held up and its share of the period's, its longest stall and its typical one, largest share first.** Stalls while Home Assistant started are counted beside the name ("and 5 while starting") and left out of the figures, as in Stalls. A cause seen only while starting says so once, "Only while Home Assistant was starting", in place of a row of zeros (James's house, 8 December 2026). The longest is coloured as in Stalls (rule DASH-07). A cause's name opens Stalls on that cause. The server works it out with the rest of the period, away from the event loop.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_causes.js`](../tools/panel_checks/check_causes.js).
 
