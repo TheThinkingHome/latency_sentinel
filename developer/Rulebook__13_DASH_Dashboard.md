@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 8 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -143,6 +143,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-17 Automations
 
 **Automations lists each automation and script that ran in the period, with its runs, how many a stall held up, how many held others up, its usual time and its slowest, those held up or holding first; then each held-up or holding run, newest first, a hundred at a time.** A run opens to its stages (trigger to start, conditions, actions, waiting on purpose) and its three slowest steps, a script's own slowest step under the step that called it. A run that took twice its usual time and half a second more is yellow. An automation's name, and each of its runs, opens its traces when Home Assistant has one to show (rule [DASH-15](#dash-15-names-that-open-pages)); two of one name are told apart by their entity. Times under a hundredth of a second read "under 0.01 s".
+- **A script another run called** has its own line, tagged "called by" and its caller, and its held-up or holding run is listed too, tagged "within" and its caller. The totals above count each run once, through its caller (rule [AUTO-09](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-09-scripts-on-their-own-and-within-their-caller)).
 - **Read when the view opens,** with `latency_sentinel/automations`, for the period shown, and again only after Refresh or another period: the runs are read in a worker thread, as the stalls are.
 - **While automation timing is paused or keeps only stalled runs,** the view says the counts are low; with monitoring off, it says timing is off.
 

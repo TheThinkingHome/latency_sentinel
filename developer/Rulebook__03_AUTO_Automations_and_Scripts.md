@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 5 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel times each automation and script run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
@@ -26,7 +26,7 @@ This section covers how Latency Sentinel times each automation and script run, a
 ### AUTO-03 The Stages of a Run
 
 **A run is timed in stages:**
-- **Trigger to start:** from the change that triggered it, a state change or an event, to the moment the automation began. A trigger that waits on purpose, `for:` a while, or one with no change behind it, such as a time, has no figure here.
+- **Trigger to start:** from the moment the run was due to the moment the automation began: the change that triggered it, a state change or an event; for a trigger that waits on purpose, the end of its wait; for a time or a time pattern, the moment it was set for (rule [AUTO-10](#auto-10-late-timers)).
 - **Conditions:** from the moment it began to the moment its actions started, its variables and conditions included.
 - **Actions:** from the moment its actions started to the moment it finished.
 - **Each step:** from the step's own moment in the trace to the start of the next step that is not one of its own sub-steps, and the last with the run. A condition of a `choose` or `if` ends where its branch begins; ending it with the whole `choose` gave a condition the time of a 30-second wait in its branch. The three longest steps are kept, longest first, each by where it is in the automation and what it was: the action it called, such as `light.turn_on`, or "step" for any other. The longest is the slowest step. An action named by a template is named by the action the template gave when it ran, from what Home Assistant recorded of the call.
@@ -82,5 +82,19 @@ This section covers how Latency Sentinel times each automation and script run, a
 - **Its waits are the caller's waits,** and its steps are the caller's steps when a stall is judged: a stall in an integration the script was using then is one the caller caused.
 - **`script.turn_on` does not wait,** so the script it starts stands on its own: the caller's step is the start alone.
 - **A script is read before the run that called it,** and counted and kept once that run has been read.
+- **Counted once, shown twice:** the day's counts and the sensors count a called script through its caller. On the dashboard it also has its own line, with who called it, and its own held-up or holding run (rule [DASH-17](Rulebook__13_DASH_Dashboard.md#dash-17-automations); James, 9 December 2026: "a script that causes latency that is run inside another script, should get its own line").
 
 *Proof:* [`test_scripts.py`](../tests/test_scripts.py).
+
+### AUTO-10 Late Timers
+
+**A run started by a time, a time pattern or a trigger that waits on purpose is timed from the moment it was due, so a timer that ran late shows its lateness as trigger to start, and a stall in that time is named as one that held the run up (rule [AUTO-08](#auto-08-delayed-or-delaying); James, 9 December 2026: "so this is the logical place to start").**
+- **A fixed time or a time pattern:** Home Assistant runs each at a point 0.05 to 0.5 s into its second, chosen at random when the automation starts, and keeps that point only on its own timer. Latency Sentinel reads it from that timer once the run has finished, so the lateness is exact (James, 9 December 2026: "Latency Sentinel is being built to be exact").
+- **When that timer cannot be read,** because Home Assistant has changed how it keeps its timers, the run's due moment is known only to be no earlier than 0.05 s past the whole second it was set for: trigger to start is shown as "at most", it is left out of the run's own time, and one message goes to the log asking for it to be reported (James: "instead of breaking if the HA team changes things, can we then default back to A and put a message in the logs").
+- **A time set from a helper holding a date, or from a timestamp sensor:** Home Assistant hands the run the exact moment it was set for.
+- **A trigger that waits on purpose, `for:` a while:** the moment the state changed, plus its wait.
+- **Looked for up to 60 seconds back:** a run that began more than 60 seconds after it was due has no figure.
+- **Sun, calendar and other triggers** do not record when they were due, and have no figure.
+- **Nothing more runs while an automation runs:** the timer and the due moment are read once the run has finished, from the trace Latency Sentinel already reads.
+
+*Proof:* [`test_automations.py`](../tests/test_automations.py), [`test_timers.py`](../tests/test_timers.py).
