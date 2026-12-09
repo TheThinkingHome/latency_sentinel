@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.5 (2026-12-08)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-09)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -587,14 +587,14 @@ class LoopWatch:
     async def async_with_period_runs(
         self, since: datetime, until: datetime, use: Callable[[list[AutomationRun]], T]
     ) -> T:
-        """Every run that started in a period and that no other run called,
-        oldest first, those written then those not yet, handed to `use` in
-        a worker thread: thousands of runs are never held on the event
-        loop (rule DASH-17)."""
+        """Every run that started in a period, those another run called
+        included, oldest first, those written then those not yet, handed to
+        `use` in a worker thread: thousands of runs are never held on the
+        event loop (rule DASH-17)."""
         def inside(at: datetime) -> bool:
             return since <= at <= until
 
-        unwritten = [run for run in self.automations.unwritten if run.called_by is None and inside(run.started)]
+        unwritten = [run for run in self.automations.unwritten if inside(run.started)]
         if self.database is None or not self.database.is_open:
             return await self.hass.async_add_executor_job(use, unwritten)
         async with self._write_lock:

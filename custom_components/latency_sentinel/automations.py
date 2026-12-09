@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-09)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -45,6 +45,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from .timers import EARLIEST_SECONDS, ClockReader, clock_due, timer_due
 from .const import (
     AUTOMATIONS_FULL,
     AUTOMATIONS_PAUSED,
@@ -148,6 +149,10 @@ class AutomationRun:
     finished: datetime | None = field(default=None, repr=False)
     # The longest steps, longest first; the first is `slowest`.
     slowest_steps: list[Step] = field(default_factory=list)
+    # The run's due moment is known only to be no earlier than the
+    # trigger to start says: Home Assistant's own timer could not be read
+    # (rule AUTO-10).
+    trigger_at_most: bool = False
     # Read from the trace, used to judge the stalls, not kept: each
     # working step with its integration, and the stretches when the
     # run only waited on purpose.
@@ -175,6 +180,7 @@ class AutomationRun:
             "normal_seconds": None if self.normal_seconds is None else round(self.normal_seconds, 4),
             "stages": {
                 "trigger_to_start": None if self.trigger_seconds is None else round(self.trigger_seconds, 4),
+                "trigger_to_start_at_most": self.trigger_at_most,
                 "conditions": round(self.conditions_seconds, 4),
                 "actions": round(self.actions_seconds, 4),
                 "waiting_on_purpose": round(self.waiting_seconds, 4),
@@ -213,6 +219,9 @@ class AutomationWatch:
         self._normals: dict[str, deque[float]] = {}
         self._unsub_events: list[CALLBACK_TYPE] = []
         self._scripts: deque[AutomationRun] = deque(maxlen=SCRIPT_RUNS_KEPT)
+        # Home Assistant's own clock timers, read once a clock trigger's run
+        # has finished (rule AUTO-10).
+        self._clock = ClockReader(hass)
         # Script runs whose caller is still to be read: counted and kept
         # once it is known whether a run waited on them (rule AUTO-09).
         self._pending: list[AutomationRun] = []
@@ -364,7 +373,7 @@ class AutomationWatch:
                 self.runs_passed_over += 1
                 continue
             try:
-                run = measure(waiting, trace, short, self._scripts)
+                run = measure(waiting, trace, short, self._scripts, self._clock)
             except Exception:  # noqa: BLE001 - a trace Home Assistant changed must never stop the watch
                 LOGGER.debug("Could not read the trace of %s", waiting.entity_id, exc_info=True)
                 self.runs_let_go += 1
@@ -468,7 +477,8 @@ def _find_trace(traces: Any, waiting: _Waiting) -> Any:
 
 
 def measure(
-    waiting: _Waiting, trace: Any, short: dict[str, Any], scripts: Iterable[AutomationRun] = ()
+    waiting: _Waiting, trace: Any, short: dict[str, Any], scripts: Iterable[AutomationRun] = (),
+    clock: ClockReader | None = None,
 ) -> AutomationRun | None:
     """Time one finished run in stages from its trace (rule AUTO-03),
     taking in the scripts it called and waited for (rule AUTO-09)."""
@@ -477,19 +487,21 @@ def measure(
     if finished is None:
         return None
     elements = sorted(_elements(trace), key=lambda item: item[0])
+    config = getattr(trace, "_config", None) or {}
     trigger_seconds = None
+    trigger_at_most = False
     steps: list[tuple[datetime, str, Any]] = []
     for stamp, path, element in elements:
         if path.startswith("trigger"):
-            source = _trigger_time(element)
+            source, at_most = _trigger_time(element, config, waiting.entity_id, clock)
             if source is not None and started >= source:
                 trigger_seconds = (started - source).total_seconds()
+                trigger_at_most = at_most
         elif path.startswith(("action/", "sequence/")):
             steps.append((stamp, path, element))
     actions_started = max(waiting.actions_started, started)
     conditions_seconds = (actions_started - started).total_seconds()
     actions_seconds = max((finished - actions_started).total_seconds(), 0.0)
-    config = getattr(trace, "_config", None) or {}
     waits: list[tuple[datetime, datetime]] = []
     working: list[tuple[datetime, datetime, str]] = []
     timed: list[Step] = []
@@ -521,7 +533,10 @@ def measure(
     # Waiting on purpose is the time some branch waited and none worked.
     waiting_only = _less(waits, [(start, end) for start, end, _domain in working])
     waiting_seconds = min(sum((end - start).total_seconds() for start, end in waiting_only), actions_seconds)
-    own = (trigger_seconds or 0.0) + conditions_seconds + actions_seconds - waiting_seconds
+    # A trigger to start known only as "at most" may be Home Assistant's
+    # own spread of its timers, so it is kept out of the run's own time
+    # (rule AUTO-10).
+    own = (0.0 if trigger_at_most else trigger_seconds or 0.0) + conditions_seconds + actions_seconds - waiting_seconds
     return AutomationRun(
         waiting.entity_id,
         waiting.name,
@@ -538,6 +553,7 @@ def measure(
         slowest_steps=slowest_steps,
         working=working,
         waiting_only=waiting_only,
+        trigger_at_most=trigger_at_most,
     )
 
 
@@ -663,20 +679,103 @@ def _elements(trace: Any) -> Iterable[tuple[datetime, str, Any]]:
             yield stamp, element.path, element
 
 
-def _trigger_time(element: Any) -> datetime | None:
-    """When the change that triggered the run happened: a state change or
-    an event. A trigger that waits on purpose, `for:` a while, or one with
-    no change behind it, such as a time, has none (rule AUTO-03)."""
+def _trigger_time(
+    element: Any, config: dict[str, Any], entity_id: str, clock: ClockReader | None
+) -> tuple[datetime | None, bool]:
+    """When the run was due to begin, and whether that is known only as
+    "no earlier than" (rules AUTO-03, AUTO-10): when the state changed or
+    the event was fired; for a trigger that waits on purpose, when its
+    wait ended; for a time or a time pattern, the moment Home Assistant's
+    own timer was set for. Sun, calendar and other triggers do not record
+    when they were due, and have none."""
     variables = getattr(element, "_variables", None) or {}
     trigger = variables.get("trigger")
-    if not isinstance(trigger, dict) or trigger.get("for"):
-        return None
+    if not isinstance(trigger, dict):
+        return None, False
+    platform = trigger.get("platform")
+    now = trigger.get("now")
+    if platform in ("time", "time_pattern") and isinstance(now, datetime):
+        return _clock_trigger_time(platform, now, trigger, _trigger_config(config, trigger), entity_id, clock)
     to_state = trigger.get("to_state")
+    waited = trigger.get("for")
     if isinstance(to_state, State):
-        return to_state.last_updated
+        if isinstance(waited, timedelta):
+            return to_state.last_updated + waited, False
+        return (None, False) if waited else (to_state.last_updated, False)
     event = trigger.get("event")
-    if isinstance(event, Event):
-        return event.time_fired
+    if isinstance(event, Event) and not waited:
+        return event.time_fired, False
+    return None, False
+
+
+def _clock_trigger_time(
+    platform: str, now: datetime, trigger: dict[str, Any], own: dict[str, Any], entity_id: str,
+    clock: ClockReader | None,
+) -> tuple[datetime | None, bool]:
+    """A time or a time pattern's due moment. A time set from a helper
+    holding a date, or from a timestamp sensor, is handed over exactly by
+    Home Assistant; any other clock time is read from Home Assistant's own
+    timer, or failing that is known to be no earlier than 0.05 s past the
+    whole second it was set for (rule AUTO-10)."""
+    helper = trigger.get("entity_id")
+    if platform == "time" and isinstance(helper, str) and clock is not None and clock.date_and_time(helper):
+        return now, False
+    found = clock.timers(entity_id) if clock is not None else None
+    if found:
+        due = timer_due(found, now)
+        if due is not None:
+            return due, False
+    if found is not None and clock is not None:
+        return None, False
+    second = _pattern_due(now, own) if platform == "time_pattern" else clock_due(now, own.get("at"))
+    if second is None:
+        return None, False
+    return second + timedelta(seconds=EARLIEST_SECONDS), True
+
+
+def _trigger_config(config: dict[str, Any], trigger: dict[str, Any]) -> dict[str, Any]:
+    """The automation's own configuration of the trigger that fired, found
+    by its place in the list."""
+    triggers = config.get("triggers", config.get("trigger"))
+    if isinstance(triggers, dict):
+        triggers = [triggers]
+    try:
+        found = triggers[int(trigger.get("idx", ""))] if isinstance(triggers, list) else None
+    except (ValueError, IndexError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+# How far back a time pattern's due moment is looked for: a run that
+# began more than this after it is not timed from it.
+PATTERN_LOOK_BACK_SECONDS = 60
+
+
+def _pattern_due(fired: datetime, pattern: dict[str, Any]) -> datetime | None:
+    """The latest whole second, at or before the moment a time pattern
+    fired, that the pattern matches, in Home Assistant's own time zone, as
+    Home Assistant matches it (rule AUTO-10). Home Assistant hands the
+    trigger the moment it ran, not the one it was due."""
+    hours, minutes, seconds = (pattern.get(key) for key in ("hours", "minutes", "seconds"))
+    if hours is None and minutes is None and seconds is None:
+        return None
+    if minutes is None and hours is not None:
+        minutes = 0
+    if seconds is None and minutes is not None:
+        seconds = 0
+    try:
+        matches = (
+            set(dt_util.parse_time_expression(hours, 0, 23)),
+            set(dt_util.parse_time_expression(minutes, 0, 59)),
+            set(dt_util.parse_time_expression(seconds, 0, 59)),
+        )
+    except (ValueError, TypeError):
+        return None
+    moment = dt_util.as_local(fired).replace(microsecond=0)
+    for _ in range(PATTERN_LOOK_BACK_SECONDS + 1):
+        if moment.hour in matches[0] and moment.minute in matches[1] and moment.second in matches[2]:
+            return moment
+        moment -= timedelta(seconds=1)
     return None
 
 

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.5 (2026-12-08)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-09)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -48,7 +48,7 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # each run's three longest steps; layout 6 keeps the watchdog's look
 # with each stall, and the budget's steps; layout 8 keeps how long Python
 # cleared out memory inside a stall.
-LAYOUT_VERSION = 8
+LAYOUT_VERSION = 9
 
 T = TypeVar("T")
 
@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     inside_path TEXT,
     inside_kind TEXT,
     inside_seconds REAL,
-    slowest_steps TEXT NOT NULL DEFAULT '[]'
+    slowest_steps TEXT NOT NULL DEFAULT '[]',
+    trigger_at_most INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS runs_by_automation ON automation_runs (entity_id, id);
 CREATE INDEX IF NOT EXISTS runs_by_date ON automation_runs (local_date);
@@ -246,6 +247,7 @@ def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
         ("inside_kind", "TEXT"),
         ("inside_seconds", "REAL"),
         ("slowest_steps", "TEXT NOT NULL DEFAULT '[]'"),
+        ("trigger_at_most", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in columns:
             connection.execute(f"ALTER TABLE automation_runs ADD COLUMN {name} {kind}")  # noqa: S608 - names fixed above
@@ -410,8 +412,9 @@ class StallDatabase:
                     "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds,"
                     " normal_seconds, stalled, trigger_seconds, conditions_seconds, actions_seconds,"
                     " waiting_seconds, slowest_path, slowest_kind, slowest_seconds, delayed_by, delaying,"
-                    " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds, slowest_steps)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds, slowest_steps,"
+                    " trigger_at_most)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run.local_date, run.entity_id, run.name, run.started.isoformat(), run.own_seconds,
                         run.normal_seconds, int(run.stalled), run.trigger_seconds, run.conditions_seconds,
@@ -422,6 +425,7 @@ class StallDatabase:
                         inside.path if inside else None, inside.kind if inside else None,
                         inside.seconds if inside else None,
                         json.dumps([_step_row(step) for step in run.slowest_steps]),
+                        int(run.trigger_at_most),
                     ),
                 )
             for step in batch.steps:
@@ -485,7 +489,7 @@ class StallDatabase:
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
                 " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
-                " inside_seconds, slowest_steps FROM automation_runs WHERE local_date = ? ORDER BY id",
+                " inside_seconds, slowest_steps, trigger_at_most FROM automation_runs WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -594,8 +598,8 @@ class StallDatabase:
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
                 " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
-                " inside_seconds, slowest_steps FROM automation_runs"
-                " WHERE local_date BETWEEN ? AND ? AND called_by IS NULL ORDER BY id",
+                " inside_seconds, slowest_steps, trigger_at_most FROM automation_runs"
+                " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
         ]
@@ -776,7 +780,7 @@ def _run_from_row(r: Any) -> AutomationRun:
         r[0], r[1], datetime.fromisoformat(r[2]), r[3], r[4], r[5], r[6], r[7],
         slowest,
         r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
-        slowest_steps=steps,
+        slowest_steps=steps, trigger_at_most=bool(r[21]) if len(r) > 21 else False,
     )
 
 

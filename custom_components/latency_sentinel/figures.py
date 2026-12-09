@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-09)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -341,16 +341,25 @@ async def async_automations(
 
 
 def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
-    """The period's automations and their held-up and holding runs. Run
-    in a worker thread."""
+    """The period's automations and scripts and their held-up and holding
+    runs. A script another run called has its own line too, with who
+    called it, while the totals count each run once, through its caller
+    (rules AUTO-09, DASH-17). Run in a worker thread."""
     by_entity: dict[str, list[AutomationRun]] = {}
     for run in runs:
         by_entity.setdefault(run.entity_id, []).append(run)
+    names = {entity_id: own[-1].name for entity_id, own in by_entity.items()}
+
+    def callers(own: list[AutomationRun]) -> list[str]:
+        return sorted({names.get(run.called_by, run.called_by) for run in own if run.called_by is not None})
+
     automations: list[dict[str, Any]] = []
     for entity_id, own in by_entity.items():
         seconds = sorted(run.own_seconds for run in own)
         slowest = max(own, key=lambda run: run.own_seconds)
         automations.append({
+            "called": sum(1 for run in own if run.called_by is not None),
+            "called_by": callers(own),
             "entity_id": entity_id,
             "name": own[-1].name,
             "kind": own[-1].kind,
@@ -370,6 +379,7 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
             "entity_id": run.entity_id,
             "name": run.name,
             "kind": run.kind,
+            "called_by": None if run.called_by is None else names.get(run.called_by, run.called_by),
             "started": found["started_utc"],
             "own_seconds": found["own_seconds"],
             "normal_seconds": found["normal_seconds"],
@@ -378,7 +388,11 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
             "delayed_by": list(run.delayed_by),
             "delaying": list(run.delaying),
         })
-    return {"automations": automations, "runs": listed, "runs_total": len(runs), "stalled_runs": len(stalled)}
+    own_runs = [run for run in runs if run.called_by is None]
+    return {
+        "automations": automations, "runs": listed,
+        "runs_total": len(own_runs), "stalled_runs": sum(1 for run in own_runs if run.stalled),
+    }
 
 
 async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> dict[str, Any] | None:
