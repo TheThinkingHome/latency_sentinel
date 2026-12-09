@@ -1,8 +1,8 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
+This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
 ### LOOP-01 The Once-a-Second Check
 
@@ -98,3 +98,13 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Waking late** includes any time the thread waited for Python while another thread held it, so it rises with holds and stalls.
 
 *Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).
+
+### LOOP-12 Work Piling Up
+
+**Home Assistant can be held up without any one piece of work holding it: many short pieces queued faster than it runs them, so a new piece waits its turn. At each look the watchdog reads how many pieces of work are waiting and keeps an eye on the newest of them. Seen still waiting at two looks or more while no one piece held the loop, it waited as long as a stall does, and is recorded as one: work piling up, timed as LOOP-09 times a stall, to within a look at each end, at or past the floor of LOOP-03.** James's ruling of 5 December 2026: "We need to watch anything that causes latency and be able to report it", work piling up first.
+- **Named for whose work was waiting:** when the pile-up is first seen, up to 200 waiting pieces of work are read from the front of the queue, each for the code it will run (for a task, the code it is awaiting, not asyncio's), and counted by integration as CAUSE-02 names them. The cause is the known integration with the most work waiting; the three with the most are kept with their counts, and the most pieces seen waiting at once. Work whose owner cannot be read is counted as not known (rule [CAUSE-05](Rulebook__05_CAUSE_Causes.md#cause-05-an-unknown-cause-is-said-to-be-unknown)).
+- **Never counted twice:** work waiting while one piece holds the loop, or while all of Python is held, waits on that stall, which is recorded as itself (rules [LOOP-09](#loop-09-the-watchdog-times-each-stall), [LOOP-10](#loop-10-a-stall-that-holds-all-of-python)). A late check across a pile-up is the same pile-up (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)). A pile-up that goes on longer is recorded piece by piece: when the piece watched has run, the newest then waiting is watched next.
+- **Exact, with a safe fallback** (James, 9 December 2026): the queue is read inside Home Assistant's event loop. If it is not where it is expected, work piling up is not recorded, one message in the log asks the user to report it at the issues page, and every other stall is recorded as before.
+- **Its own cost, measured on the build machine:** a look with nothing waiting reads the queue's length and no more, and no difference in a look's time could be measured over twelve runs, six with it and six without. A look while work is waiting costs 0.2 millionths of a second with 5 pieces waiting and 3.6 with 500. Naming whose work was waiting costs about 80 millionths of a second for 200 pieces, once a pile-up. Too small to take a place on the budget's ladder of what gives way first (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
+
+*Proof:* [`test_pile_up.py`](../tests/test_pile_up.py), [`check_today.js`](../tools/panel_checks/check_today.js), [`check_views.js`](../tools/panel_checks/check_views.js).
