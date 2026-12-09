@@ -148,9 +148,15 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   const pileKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
   check("A pile-up says how much work was waiting", pileKv["Work Piling Up"] === "447 pieces of work waiting their turn at most", pileKv);
   check("A pile-up names whose work was waiting most", pileKv["Most Work Waiting From"] === "MQTT", pileKv);
-  check("A pile-up lists whose work was waiting, most first",
-    [...root.querySelectorAll(".details ol.where li")].map(text).join("|") === "MQTT: 412|Not known: 30|Automation: 5",
-    [...root.querySelectorAll(".details ol.where li")].map(text));
+  check("A pile-up lists whose work was waiting, most first, Python's own and a library's named",
+    [...root.querySelectorAll(".details ol.owners li")].map(text).join("|") === "MQTT: 412|Python's own event loop: 30|aiohttp library: 5",
+    [...root.querySelectorAll(".details ol.owners li")].map(text));
+  // Owners are names, not code: ordinary type, never the code style of
+  // the list of where Home Assistant was held.
+  const ownersRule = [...root.querySelectorAll("style")].map((s) => s.textContent).join("\n").match(/ol\.owners\s*\{([^}]*)\}/);
+  check("Whose work was waiting is in ordinary type",
+    root.querySelectorAll(".details ol.where").length === 0 && ownersRule && !/font-family/.test(ownersRule[1]),
+    ownersRule && ownersRule[1]);
   check("A pile-up does not claim a place Home Assistant was held", !text(root.querySelector(".details")).includes("Where Home Assistant Was Held"));
   ({ root } = await open("full", { route: at("/details"), change: { stall: () => { throw Object.assign(new Error("gone"), { code: "not_found" }); } } }));
   await settle();

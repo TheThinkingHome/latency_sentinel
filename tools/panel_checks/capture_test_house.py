@@ -142,7 +142,7 @@ def _fill(hass: HomeAssistant, watch) -> None:
     ):
         watch.record_stall(seconds, cause)
     # Work piling up, most of it one integration's (rule LOOP-12).
-    watch.record_stall(0.33, piled_up([("mqtt", 412), ("unknown", 30), ("automation", 5)]),
+    watch.record_stall(0.33, piled_up([("mqtt", 412), ("event_loop", 30), ("library:aiohttp", 5)]),
                        seen_by=SEEN_BY_QUEUE, waiting_peak=447)
     # Stalls end at least a stall's length apart on a house; spread them
     # so each is found again by when it ended.
