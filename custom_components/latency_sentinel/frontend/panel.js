@@ -155,6 +155,7 @@ const KINDS = [
   { key: "python", label: "Python, Clearing Out Memory", test: (s) => s.kind === "python" },
   { key: "homeassistant", label: "Home Assistant", test: (s) => s.kind === "homeassistant" },
   { key: "another_thread", label: "Code Outside the Event Loop", test: (s) => s.kind === "another_thread" },
+  { key: "piled_up", label: "Work Piling Up", test: (s) => s.waiting > 0 },
   { key: "unknown", label: "Not Known", test: (s) => s.kind === "unknown" },
   { key: "start_up", label: "While Starting", test: (s) => s.during_start_up },
   { key: "automation", label: "During an Automation", test: (s) => s.automations.length > 0 },
@@ -213,6 +214,7 @@ function expand(reply) {
     automations: row[5].map((i) => automations[i]),
     traces: row[5].map((i) => traces[i] || null),
     cleared: row[6] || 0,
+    waiting: row[7] || 0,
   }));
   return reply;
 }
@@ -1066,12 +1068,15 @@ class LatencySentinelPanel extends HTMLElement {
       watchdog: "The watchdog found the loop busy with one piece of work at two looks or more.",
       held: "All of Python was held: the watchdog itself woke late.",
       check: "The check once a second ran late, between two of the watchdog's looks.",
+      queue: "The watchdog found work still waiting its turn at two looks or more, with no one piece holding the loop.",
     }[stall.seen_by] || stall.seen_by;
+    const piled = stall.waiting_peak > 0;
     const row = (label, ...value) => el("tr", {}, el("th", {}, label), el("td", {}, ...value));
     const length = el("tr", {}, el("th", {}, "Length"), el("td", { class: lengthBand(stall.seconds) }, fmtSeconds(stall.seconds)));
     const rows = [
       length,
-      row("What Was Running", stall.link ? this._link(stall.cause, stall.link) : stall.cause),
+      row(piled ? "Most Work Waiting From" : "What Was Running", stall.link ? this._link(stall.cause, stall.link) : stall.cause),
+      piled ? row("Work Piling Up", `${stall.waiting_peak} pieces of work waiting their turn at most`) : null,
       stall.library ? row("Library", stall.library) : null,
       stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
       stall.cleared_seconds ? row("Memory Cleared Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python cleared out memory while this code ran`) : null,
@@ -1079,6 +1084,20 @@ class LatencySentinelPanel extends HTMLElement {
       stall.look_seconds ? row("Watchdog's Look", `every ${stall.look_seconds} s`) : null,
       stall.snapshots ? row("Snapshots", String(stall.snapshots)) : null,
     ].filter(Boolean);
+    if (piled) {
+      // Whose work was waiting, most first (rule LOOP-12).
+      const owners = stall.waiting_owners || [];
+      return [
+        el("h2", {}, `Stall at ${fmtWhen(at, true)}`),
+        el("p", { class: "summary" }, why),
+        el("table", { class: "kv" }, el("tbody", {}, rows)),
+        el("h3", { class: "section" }, "Whose Work Was Waiting"),
+        el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, most first."),
+        owners.length
+          ? el("ol", { class: "where" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
+          : el("p", { class: "muted" }, "Whose work it was could not be read."),
+      ];
+    }
     const where = stall.where.length
       ? el("ol", { class: "where" }, ...stall.where.map((line) => el("li", {}, line)))
       : el("p", { class: "muted" }, "No code was caught: nothing to show.");
@@ -1581,6 +1600,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
+          row.stall.waiting ? el("span", { class: "tag" }, `work piling up, ${row.stall.waiting} waiting`) : null,
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
             ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
               this._traceLink(name, row.stall.traces[i])])) : null)));
