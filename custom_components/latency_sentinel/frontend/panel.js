@@ -415,6 +415,8 @@ const STYLE = `
   table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; vertical-align: top; }
   ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
   ol.where li { padding: 2px 0; }
+  ol.owners { margin: 0; padding: 0 10px 0 40px; }
+  ol.owners li { padding: 2px 0; }
   .autos h2 + p, .details h2 + p { margin-top: 0; }
   .autos .wide + h2, .details ol + h2, .details p + h2, .autos .wide + .pager + h2 { margin-top: 18px; }
   h3.section { margin: 8px 0 0; padding: 0 10px; font-size: 16px; font-weight: 500; }
@@ -1094,7 +1096,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("h3", { class: "section" }, "Whose Work Was Waiting"),
         el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, most first."),
         owners.length
-          ? el("ol", { class: "where" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
+          ? el("ol", { class: "owners" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
           : el("p", { class: "muted" }, "Whose work it was could not be read."),
       ];
     }
