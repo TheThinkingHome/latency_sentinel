@@ -26,6 +26,7 @@ from custom_components.latency_sentinel.cause import (
     EVENT_LOOP,
     FINISHED_WORK,
     LIBRARY_OWNER,
+    MANY,
     SEEN_BY_QUEUE,
     owner_frames,
     owner_of,
@@ -238,10 +239,13 @@ async def test_waiting_work_is_named_for_the_code_it_will_run(hass: HomeAssistan
         await task
 
 
-def test_a_pile_up_is_named_for_the_known_owner_with_the_most_waiting() -> None:
+def test_a_pile_up_is_named_for_an_integration_with_half_the_work_waiting() -> None:
+    """Named for an integration with at least half of the work counted,
+    else many sources, each owner kept with its count (rule LOOP-12)."""
     cause = piled_up([("unknown", 40), ("mqtt", 25), ("automation", 3), ("zha", 1)])
-    assert cause.integration == "mqtt"
+    assert cause.integration == MANY
     assert cause.where == ("unknown: 40 waiting", "mqtt: 25 waiting", "automation: 3 waiting")
+    assert piled_up([("mqtt", 35), ("unknown", 30), ("zha", 5)]).integration == "mqtt"
     assert piled_up([]).integration is None
 
 
@@ -358,5 +362,5 @@ async def test_work_with_no_integration_is_named_for_what_it_is(hass: HomeAssist
     assert owner_of(_Work(attr.asdict)) == f"{LIBRARY_OWNER}attr"
     assert owner_of(_Work(set().discard, (at_once,))) == FINISHED_WORK
     assert owner_of(_Work(set().discard, ("not a task",))) == "unknown"
-    assert piled_up([(EVENT_LOOP, 9), (FINISHED_WORK, 8), (f"{LIBRARY_OWNER}attr", 7)]).integration is None
+    assert piled_up([(EVENT_LOOP, 9), (FINISHED_WORK, 8), (f"{LIBRARY_OWNER}attr", 7)]).integration == MANY
 
