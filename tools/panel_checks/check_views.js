@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-09)
+// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-10)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
 // a stall said beside it (rule CAUSE-08), and events left out while a chip
@@ -162,9 +162,9 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   // not to be a stall (rule LOOP-13).
   opened = await open("full");
   ({ root } = opened);
-  const busyRow = stallRows(root).find((r) => text(r).includes("workers busy"));
-  check("A wait for the workers is tagged in the list", Boolean(busyRow));
-  if (busyRow) busyRow.querySelector("td.time a").click();
+  const busyRow = rows(root).find((r) => r.querySelector("td.what.g-workers"));
+  check("A wait for the workers is a line in the list", Boolean(busyRow));
+  if (busyRow) busyRow.querySelector("td.what a").click();
   await settle();
   await settle();
   const busyKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
@@ -178,6 +178,31 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   ({ root } = await open("full", { route: at("/details"), change: { stall: () => { throw Object.assign(new Error("gone"), { code: "not_found" }); } } }));
   await settle();
   check("A stall no longer kept: said", text(root.querySelector(".details")).includes("That stall is no longer kept."));
+
+  console.log("Lines coloured by group, with a key");
+  // Each line's colour names its group, and the key names each colour
+  // shown (rule DASH-19).
+  ({ root } = await open("full"));
+  const lineRows = rows(root).filter((r) => r.classList.contains("event"));
+  const groupsShown = [...new Set(lineRows.map((r) => [...r.querySelector("td.what").classList].find((c) => c.startsWith("g-"))))];
+  check("Every line has a group's colour", lineRows.every((r) => [...r.querySelector("td.what").classList].some((c) => c.startsWith("g-"))));
+  const keyNames = [...root.querySelectorAll(".key span")].map(text);
+  check("The key names each group shown, in its order",
+    keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Worker Threads Busy"
+    && groupsShown.length === keyNames.length, [keyNames, groupsShown]);
+  const lineOf = (words) => lineRows.find((r) => text(r.children[2]).startsWith(words));
+  const recorder = lineOf("History ");
+  check("The recorder behind: how far, how long, how many waiting, and why, as a Database line",
+    recorder && text(recorder.children[2]) === "History 6.62 s behind for 1 min 10 s, 8,400 writes waiting, while a backup held the database"
+    && recorder.children[2].classList.contains("g-database"), recorder && text(recorder.children[2]));
+  check("A failure is a Problems line, a reload an Integrations line, Home Assistant's update its own",
+    lineOf("Zigbee Home Automation failed").children[2].classList.contains("g-problems")
+    && lineOf("Automation reloaded").children[2].classList.contains("g-integrations")
+    && lineOf("Home Assistant updated").children[2].classList.contains("g-home_assistant"));
+  await choose(root, "What Was Running", "Lines: Database");
+  check("A group chosen: only its lines", rows(root).length === 1 && text(rows(root)[0].children[2]).startsWith("History "),
+    rows(root).map((r) => text(r.children[2])));
+  check("The key names only that group", [...root.querySelectorAll(".key span")].map(text).join("|") === "Database");
 
   console.log("Events while a chip is set");
   ({ root } = await open("full"));

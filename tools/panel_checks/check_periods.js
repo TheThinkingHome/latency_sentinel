@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_periods.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_periods.js, Version: 0.0.6 (2026-12-10)
 // Panel checks: the period row at the top of every view, as Device
 // Sentinel's Daily Brief (rules DASH-09, DASH-14). "‹ Back", the day,
 // "Forward ›" and "Today", then the period chip (One Day, Last 24 Hours,
@@ -82,6 +82,18 @@ const daysBack = (n) => {
   await settle();
   check("A day no longer kept: said", text(root.querySelector(".notice.warn:not([hidden])")).startsWith("That day is no longer kept."));
 
+  console.log("Back from a span");
+  for (const span of ["Last 24 Hours", "Last 14 Days"]) {
+    opened = await open("full");
+    ({ root } = opened);
+    await choose(root, "One Day", span);
+    check(`${span}: Back live, Forward greyed`, !greyed(button(root, "‹ Back")) && greyed(button(root, "Forward")));
+    button(root, "‹ Back").click();
+    await settle();
+    check(`${span}: Back opens yesterday as one day`, opened.periods.at(-1) === `day:${daysBack(1)}` && chip(root, "One Day") !== undefined,
+      opened.periods.at(-1));
+  }
+
   console.log("Choosing a period");
   opened = await open("full");
   ({ root } = opened);
@@ -90,7 +102,8 @@ const daysBack = (n) => {
   check("The server is asked for it", opened.periods.at(-1) === "last_7_days", opened.periods);
   check("The chip names it", chip(root, "Last 7 Days") !== undefined);
   check("Over several days: the row names the span", dayName(root) === "Last 7 Days" && /^Midnight, [A-Z][a-z]{2} \d{1,2}, to now\.$/.test(covers(root)), [dayName(root), covers(root)]);
-  check("Nothing to step", greyed(button(root, "‹ Back")) && greyed(button(root, "Forward")));
+  // A span runs to now: nothing after it, and Back goes to yesterday.
+  check("From a span: Back live, Forward greyed", !greyed(button(root, "‹ Back")) && greyed(button(root, "Forward")));
   check("The title names it", text(root.querySelector(".list h2")) === "Stalls in the Last 7 Days", text(root.querySelector(".list h2")));
   check("The figure names it", text(figure(root, "Stalls").querySelector(".label")) === "Stalls in the Last 7 Days");
   check("The figure counts the period", text(figure(root, "Stalls").querySelector(".value")) === String(week.stalls), text(figure(root, "Stalls")));

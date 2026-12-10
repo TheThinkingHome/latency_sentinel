@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-09)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-10)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -182,6 +182,11 @@ def _fill(hass: HomeAssistant, watch) -> None:
     log.note(events.UPDATED, "homeassistant", "2026.11.3 to 2026.12.0", at=hue[0].ended - timedelta(seconds=30))
     log.note(events.RELOADED, "automation", "reload", at=hue[1].ended + timedelta(milliseconds=1))
     log.note(events.FAILED, "zha", "setup_retry")
+    # The recorder behind while a backup held the database, and backups
+    # around it: a line for each group (rules LOOP-14, DASH-18).
+    log.note(events.BACKUP_STARTED, at=hue[2].ended - timedelta(seconds=20))
+    log.note(events.RECORDER_BEHIND, "backup", "6617|70250|8400", at=hue[2].ended - timedelta(seconds=10))
+    log.note(events.BACKUP_FINISHED, at=hue[2].ended - timedelta(seconds=5))
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6
     watch.budget.measured_seconds = 900

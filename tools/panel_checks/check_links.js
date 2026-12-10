@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_links.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_links.js, Version: 0.0.6 (2026-12-10)
 // Panel checks: names that open pages (rule DASH-15), the line saying how
 // many stalls are listed and in what order (rule DASH-06), and the bar's
 // note, cleared after 30 seconds (rule DASH-12). An integration set up on
@@ -44,7 +44,8 @@ const nameLink = (row) => { const first = causeCell(row).firstElementChild; retu
   check("An automation with a trace kept opens its traces", kept && kept.querySelector(".tag a.cause")
     && kept.querySelector(".tag a.cause").getAttribute("href") === "/config/automation/trace/porch_1");
   ({ root } = await open("full", { change: { today: (reply) => { delete reply.automation_links; reply.causes.forEach((c) => delete c.link); } } }));
-  check("An older server's reply: names, no error", stallRows(root).length > 0 && root.querySelectorAll("tbody td:nth-child(3) a").length === 0);
+  check("An older server's reply: names, no error", stallRows(root).length > 0
+    && root.querySelectorAll("tbody tr:not(.event) td:nth-child(3) a").length === 0);
 
   console.log("The count line");
   ({ root } = await open("full"));

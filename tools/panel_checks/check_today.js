@@ -1,10 +1,10 @@
-// File: tools/panel_checks/check_today.js, Version: 0.0.6 (2026-12-09)
+// File: tools/panel_checks/check_today.js, Version: 0.0.6 (2026-12-10)
 // Panel checks: Today's four figures and list (rule DASH-03), the own
 // cost's colour against the budget and each stall's length colour (rule
 // DASH-07), and what the page says on an empty day, with Monitoring off,
 // or when the figures cannot be read.
 // Run with: node check_today.js [path/to/panel.js]
-const { check, open, text, stallRows, finish, payloads, periodOf } = require("./panel_harness");
+const { check, open, text, rows, stallRows, finish, payloads, periodOf } = require("./panel_harness");
 
 function figure(root, label) {
   return [...root.querySelectorAll(".figure")].find((node) => text(node.querySelector(".label")) === label);
@@ -39,7 +39,8 @@ function figure(root, label) {
   check("0.50 s yellow", lengths["0.50 s"] === "num mid", lengths["0.50 s"]);
   check("0.996 s shown as 1.00 s, and red", lengths["1.00 s"] === "num long", lengths);
   check("1.42 s red", lengths["1.42 s"] === "num long", lengths["1.42 s"]);
-  check("Only the length is coloured", stallRows(root).every((row) => !row.children[2].className && !row.children[0].className.includes("mid")));
+  check("Only the length is coloured", stallRows(root).filter((row) => !row.classList.contains("event"))
+    .every((row) => !row.children[2].className && !row.children[0].className.includes("mid")));
 
   console.log("The list");
   check("Every stall listed", stallRows(root).length === full.list.length, stallRows(root).length);
@@ -51,9 +52,10 @@ function figure(root, label) {
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
   // A wait for the workers is listed with its own tag, and is in none of
   // the figures: Home Assistant still responded (rule LOOP-13).
-  const busyRow = stallRows(root).find((row) => text(row.children[2]).includes("workers busy, 12 jobs waiting"));
-  check("A wait for the workers is listed with its tag, named for the integration with most busy workers",
-    busyRow && text(busyRow.children[2]).startsWith("Zigbee Home Automation"), busyRow && text(busyRow.children[2]));
+  const busyRow = rows(root).find((row) => row.querySelector("td.what.g-workers"));
+  check("A wait for the workers is a line in words, named for the integration with most busy workers",
+    busyRow && text(busyRow.children[2]) === "Worker threads busy for 0.80 s, 12 jobs waiting: mostly Zigbee Home Automation"
+    && text(busyRow.children[1]) === "" && !busyRow.querySelector("td.time a"), busyRow && text(busyRow));
   const listedAfterStart = full.list.filter((s) => !s.during_start_up).length;
   check("Not counted as a stall: the figure is one fewer than listed after starting",
     full.stalls === listedAfterStart - 1, [full.stalls, listedAfterStart]);

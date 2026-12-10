@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/panel_harness.js, Version: 0.0.6 (2026-12-10)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -179,8 +179,10 @@ function text(node) {
 function rows(root) {
   return [...root.querySelectorAll("tbody tr")];
 }
+// The listed items the list pages through: the stalls, and the waits for
+// the worker threads, which are drawn as lines (rule LOOP-13).
 function stallRows(root) {
-  return rows(root).filter((row) => !row.classList.contains("event"));
+  return rows(root).filter((row) => !row.classList.contains("event") || row.querySelector("td.g-workers"));
 }
 function chip(root, words) {
   return [...root.querySelectorAll("button.chip")].find((button) => text(button).startsWith(words));
