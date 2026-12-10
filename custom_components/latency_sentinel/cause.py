@@ -155,6 +155,12 @@ def name_cause(snapshots: list[list[Frame]]) -> Cause:
 
 # How a pile-up is recorded as seen (rule LOOP-12).
 SEEN_BY_QUEUE = "queue"
+# How a wait for a worker thread is recorded as seen (rule LOOP-13).
+SEEN_BY_WORKERS = "workers"
+# Named for many sources when no one integration has this share of the
+# work counted (rules LOOP-12, LOOP-13).
+MANY = "many"
+OWNER_SHARE = 0.5
 # The owners of the waiting work named for a pile-up, most first.
 OWNERS_NAMED = 3
 # How deep a waiting task's chain of awaits is read for its owner.
@@ -283,12 +289,57 @@ def owners_of(waiting: list[object]) -> list[tuple[str, int]]:
     return Counter(owner_of(handle) for handle in waiting).most_common()
 
 
+def _named(owners: list[tuple[str, int]]) -> str | None:
+    """The integration a pile-up or a wait for the workers is named for:
+    one with at least half of the work counted, or many sources; None
+    when nothing was counted or none of it could be read (rules LOOP-12,
+    LOOP-13)."""
+    counted = sum(count for _owner, count in owners)
+    if not counted or all(owner == "unknown" for owner, _count in owners):
+        return None
+    for owner, count in owners:
+        if owner in ("unknown", EVENT_LOOP, FINISHED_WORK) or owner.startswith(LIBRARY_OWNER):
+            continue
+        if count >= counted * OWNER_SHARE:
+            return owner
+    return MANY
+
+
 def piled_up(owners: list[tuple[str, int]]) -> Cause:
-    """The cause of a pile-up: the owner with the most work waiting,
-    when known, and each owner named with its count (rule LOOP-12)."""
-    known = [
-        owner for owner, _count in owners
-        if owner not in ("unknown", EVENT_LOOP, FINISHED_WORK) and not owner.startswith(LIBRARY_OWNER)
-    ]
+    """The cause of a pile-up: the integration with at least half of the
+    work waiting, or many sources, and each owner named with its count
+    (rule LOOP-12)."""
     where = tuple(f"{owner}: {count} waiting" for owner, count in owners[:OWNERS_NAMED])
-    return Cause(known[0] if known else None, None, where, 0)
+    return Cause(_named(owners), None, where, 0)
+
+
+def owner_of_stack(frame: Any) -> str:
+    """Whose job a worker thread is running, from its innermost frame:
+    the integration whose code it is, else Home Assistant's own, else
+    the innermost library, else not known (rule LOOP-13). Each file's
+    place is read once and kept, so 64 busy workers are read in well
+    under a millisecond."""
+    core = False
+    library = None
+    depth = 0
+    while frame is not None and depth < SNAPSHOT_DEPTH:
+        integration, in_core, in_library, _asyncio = _place(frame.f_code.co_filename)
+        if integration:
+            return integration
+        if in_core:
+            core = True
+        elif in_library and library is None and not core:
+            library = in_library
+        frame = frame.f_back
+        depth += 1
+    if core:
+        return CORE
+    return LIBRARY_OWNER + library if library else "unknown"
+
+
+def workers_busy(owners: list[tuple[str, int]]) -> Cause:
+    """The cause of a wait for a worker thread: the integration with at
+    least half of the busy workers, or many sources, and each owner
+    named with how many workers its jobs held (rule LOOP-13)."""
+    where = tuple(f"{owner}: {count} busy" for owner, count in owners[:OWNERS_NAMED])
+    return Cause(_named(owners), None, where, 0)

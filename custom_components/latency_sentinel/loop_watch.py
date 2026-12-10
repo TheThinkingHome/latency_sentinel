@@ -36,7 +36,18 @@ from homeassistant.util import dt as dt_util
 
 from .automations import AutomationRun, AutomationWatch
 from .budget import Budget, BudgetStep
-from .cause import ANOTHER_THREAD, SEEN_BY_QUEUE, UNKNOWN, Cause, Frame, memory_cleared, name_cause, piled_up
+from .cause import (
+    ANOTHER_THREAD,
+    SEEN_BY_QUEUE,
+    SEEN_BY_WORKERS,
+    UNKNOWN,
+    Cause,
+    Frame,
+    memory_cleared,
+    name_cause,
+    piled_up,
+    workers_busy,
+)
 from .const import (
     CHANGE_COALESCE_SECONDS,
     AUTOMATIONS_PAUSED,
@@ -178,8 +189,12 @@ class LoopWatch:
         self._today_processor_base = 0.0
         self._today_processor_mark = 0.0
         self.processor_seconds_per_hour: float | None = None
-        self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held, self._piled_up)
-        self.automations = AutomationWatch(hass, lambda: self.today_stalls)
+        self.watchdog = Watchdog(hass.loop, self._stall_ended, self._python_held, self._piled_up, self._workers_busy)
+        # Only stalls hold up a run; a wait for the workers does not
+        # count against it (rule LOOP-13).
+        self.automations = AutomationWatch(
+            hass, lambda: [stall for stall in self.today_stalls if stall.seen_by != SEEN_BY_WORKERS]
+        )
         # What happened in Home Assistant, kept beside the stalls (rule
         # EVT-01). It listens from setup to unload, whether or not
         # Monitoring is on.
@@ -376,6 +391,16 @@ class LoopWatch:
         self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak)
 
     @callback
+    def _workers_busy(self, seconds: float, peak: int, owners: list[tuple[str, int]]) -> None:
+        """Take a wait for the worker threads from the watchdog: jobs
+        waiting with every worker busy, named for whose jobs held the
+        workers (rule LOOP-13). Home Assistant still responded, so it is
+        listed but not counted as a stall."""
+        if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
+            return
+        self.record_stall(seconds, workers_busy(owners), seen_by=SEEN_BY_WORKERS, waiting_peak=peak)
+
+    @callback
     def record_stall(
         self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
         waiting_peak: int | None = None,
@@ -387,7 +412,10 @@ class LoopWatch:
             dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
             round(cleared_seconds, 4) if cleared_seconds else None, waiting_peak,
         )
-        for tally in (self.since_start, self.today):
+        # A wait for the workers is listed but is not a stall: Home
+        # Assistant still responded (rule LOOP-13).
+        counted = seen_by != SEEN_BY_WORKERS
+        for tally in (self.since_start, self.today) if counted else ():
             if during_start_up:
                 tally.start_up_stalls += 1
             else:
@@ -397,7 +425,7 @@ class LoopWatch:
             self.today_stalls.append(stall)
         self._unwritten_stalls.append(stall)
         self.mark_changed()
-        if not during_start_up:
+        if not during_start_up and counted:
             self.last_stall = stall
             async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 

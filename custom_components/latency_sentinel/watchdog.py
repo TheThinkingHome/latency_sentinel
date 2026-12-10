@@ -53,6 +53,7 @@ from typing import Any
 
 from .cause import Frame, owners_of, snapshot_of, take_snapshot
 from .const import ISSUES_URL, LOGGER
+from .workers import POOL_ATTRIBUTE, WorkersBusy, WorkerWatch, readable
 
 # One look each 0.1 seconds, the finest look (rule LOOP-09). A stall
 # seen at one look only is timed by the check and named by that look.
@@ -221,6 +222,7 @@ class Watchdog:
         on_stall: Callable[[float, list[list[Frame]], float | None], None],
         on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None], None] | None = None,
         on_piled: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
+        on_workers: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
     ) -> None:
         """Hold the loop and what to call on it when a stall has ended:
         the stall's length and the snapshots taken while it lasted. And
@@ -231,6 +233,11 @@ class Watchdog:
         self._on_stall = on_stall
         self._on_held = on_held
         self._on_piled = on_piled
+        self._on_workers = on_workers
+        # The line of jobs waiting for a worker thread, None until the
+        # loop has a pool or when it cannot be read (rule LOOP-13).
+        self.workers: WorkerWatch | None = None
+        self.workers_unreadable_said = False
         # Home Assistant's queue of work waiting its turn, None when it
         # cannot be read; then pile-ups are not watched (rule LOOP-12).
         self.queue: QueueWatch | None = None
@@ -292,12 +299,34 @@ class Watchdog:
                     "its event loop keeps its work. Please report this at %s with your Home Assistant version.",
                     ISSUES_URL,
                 )
+        self.workers = None
+        self._watch_workers()
         self.cleanups.start()
         # A new thread's own clock starts at zero; the total carries on.
         self._thread = threading.Thread(
             target=self._run, args=(self._stopping, self.thread_cpu_seconds), name=THREAD_NAME, daemon=True
         )
         self._thread.start()
+
+    def _watch_workers(self) -> None:
+        """Watch the loop's pool of worker threads once it has one (rule
+        LOOP-13); said once in the log when it cannot be read."""
+        if self._on_workers is None or self.workers is not None or self.workers_unreadable_said:
+            return
+        pool = getattr(self._loop, POOL_ATTRIBUTE, False)
+        if pool is None:
+            # No pool given yet; asked again at the next look.
+            return
+        if pool is not False and readable(pool):
+            self.workers = WorkerWatch(pool)
+            return
+        self.workers_unreadable_said = True
+        LOGGER.warning(
+            "Latency Sentinel could not read the line of jobs waiting for Home Assistant's worker threads, so "
+            "waits for the workers are not recorded; every other stall still is. Home Assistant or Python may "
+            "have changed how the workers are kept. Please report this at %s with your Home Assistant version.",
+            ISSUES_URL,
+        )
 
     def stop(self) -> None:
         """Tell the thread to stop; it ends at its next look.
@@ -434,6 +463,13 @@ class Watchdog:
                 piled = queue.look(now, previous_look, covered)
                 if piled is not None and not self._report_piled(piled):
                     return
+            workers = self.workers
+            if workers is None:
+                self._watch_workers()
+            else:
+                busy = workers.look(now, previous_look, gap >= held_after)
+                if busy is not None and not self._report_workers(busy):
+                    return
             callback_seen = callback is not None
             del loop_frame, callback
             parts.loop_clock += clocked - woke
@@ -468,6 +504,17 @@ class Watchdog:
             return True
         try:
             self._loop.call_soon_threadsafe(self._on_piled, *piled)
+        except RuntimeError:
+            return False
+        return True
+
+    def _report_workers(self, busy: WorkersBusy) -> bool:
+        """Hand a wait for the workers to the loop; False once the loop
+        has closed."""
+        if self._on_workers is None:
+            return True
+        try:
+            self._loop.call_soon_threadsafe(self._on_workers, *busy)
         except RuntimeError:
             return False
         return True

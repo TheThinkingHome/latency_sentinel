@@ -26,7 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from . import events
 from .automations import AutomationRun
-from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER
+from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
 from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN
 from .database import StoredRunSpan, StoredStall
@@ -50,6 +50,7 @@ NAMES_NOT_INTEGRATIONS = {
     "unknown": "Not known",
     EVENT_LOOP: "Python's own event loop",
     FINISHED_WORK: "Clearing up finished work",
+    MANY: "Many sources",
 }
 
 
@@ -80,7 +81,7 @@ def stall_kind(integration: str | None) -> str:
     DASH-06)."""
     if integration is None or integration == "unknown":
         return "unknown"
-    if integration in ("python", "homeassistant", "another_thread"):
+    if integration in ("python", "homeassistant", "another_thread", MANY):
         return integration
     return "integration"
 
@@ -533,7 +534,12 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
 def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dict[str, str]) -> dict[str, Any]:
     """The period's figures and its rows, newest first, each pointing
     into lists of names sent once (rule DASH-09). Run in a worker thread."""
+    # Waits for the worker threads are listed but are not stalls: Home
+    # Assistant still responded (rule LOOP-13).
+    workers = [stall for stall in stalls if stall.seen_by == SEEN_BY_WORKERS]
+    stalls = [stall for stall in stalls if stall.seen_by != SEEN_BY_WORKERS]
     running = [stall for stall in stalls if not stall.during_start_up]
+    listed = sorted(stalls + workers, key=lambda stall: stall.ended_utc)
     index_of_runs = _RunIndex(runs)
     causes: list[dict[str, str]] = []
     cause_index: dict[str, int] = {}
@@ -561,7 +567,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             by_domain.setdefault(domain, []).append(stall.seconds)
 
     rows = []
-    for stall in reversed(stalls[-LISTED_AT_MOST:]):
+    for stall in reversed(listed[-LISTED_AT_MOST:]):
         domain = stall.integration or "unknown"
         ended = datetime.fromisoformat(stall.ended_utc).timestamp()
         rows.append([
@@ -574,9 +580,12 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
              for n, e in index_of_runs.during(domain, ended, stall.seconds)],
             # How long Python cleared memory inside it, or 0 (rule CAUSE-08).
             round(stall.cleared_seconds, 2) if stall.cleared_seconds else 0,
-            # For a pile-up, the most pieces of work seen waiting, or 0
-            # (rule LOOP-12).
+            # For a pile-up, the most pieces of work seen waiting, or for
+            # a wait for the workers the most jobs seen waiting, or 0
+            # (rules LOOP-12, LOOP-13).
             stall.waiting_peak or 0,
+            # 1 for a wait for the workers, which is not a stall.
+            1 if stall.seen_by == SEEN_BY_WORKERS else 0,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
@@ -600,6 +609,8 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             "start_up_stalls": len(stalls) - len(running),
             "held_seconds": round(sum(stall.seconds for stall in running), 3),
             "longest_seconds": round(max((stall.seconds for stall in running), default=0.0), 3),
+            # Waits for the worker threads, listed apart (rule LOOP-13).
+            "workers_busy": len(workers),
         },
         "rows": rows,
         "causes": causes,
