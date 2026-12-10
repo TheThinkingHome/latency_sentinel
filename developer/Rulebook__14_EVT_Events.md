@@ -19,6 +19,7 @@ This section covers what Latency Sentinel keeps of what happened in Home Assista
 - An update to Home Assistant or to a custom integration, a step back to an older version ("rolled back"), an install and a removal, found at each start by comparing the versions with those seen at the last start. The first start keeps none.
 - Monitoring switched on or off.
 - A backup starting and finishing.
+- An integration's updates starting to fail or to be slow, and working or at their usual pace again (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
 - History falling 5 seconds behind or more, and the recorder stopping, found by the watchdog (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)).
 
 Each is kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)), is read back after a restart, appears in the diagnostics download, and is shown on the dashboard in plain words. Each automation and script run is kept already (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)), so a run starting or stopping is not kept again.

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
@@ -32,11 +32,13 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-04 What It Keeps
 
-**Four kinds of record:**
+**Five kinds of record:**
 - **Each stall:** when it ended, its length, whether Home Assistant was starting, what saw it, and its cause (integration, library, where, snapshots), with the local date; for work piling up, the most pieces of work seen waiting (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).
 - **Daily totals by integration:** for each day and each integration, the stalls, the start-up stalls, the worst and the total seconds stalled.
 - **Each day:** the checks and their spread of lateness, and Latency Sentinel's own processor time that day.
 - **Each automation and script run:** which it was, when it started, its stages, its own time, its normal, its three longest steps and whether each one's time is "at most", whether its trigger to start is "at most", the slowest step inside a script each of them waited for, and inside a script that script waited for, so a run read back after a restart shows what it showed before, the run that called a script, and the integrations whose stalls delayed it and those it caused (rule [AUTO-06](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-06-runs-are-kept)).
+
+- **Each integration's updates each day:** its updates, failures, slow updates, usual and longest time (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -52,7 +54,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-06 How Long Each Is Kept
 
-**Each stall, each automation run, each budget step and each event (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is kept 14 days. Daily totals and each day's record are kept 365 days.** Older records are removed at each write.
+**Each stall, each automation run, each budget step and each event (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is kept 14 days. Daily totals, each day's record and each integration's updates each day are kept 365 days.** Older records are removed at each write.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -64,7 +66,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-08 Today Comes Back After a Restart
 
-**When Home Assistant starts, today's record is read back before monitoring starts:** today's checks, stalls, worst stall and last stall, so the sensors carry on from where they were.
+**When Home Assistant starts, today's record is read back before monitoring starts:** today's checks, stalls, worst stall and last stall, so the sensors carry on from where they were, and today's counts of each integration's updates (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
@@ -76,7 +78,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-10 The File's Own Version
 
-**The file records the version of its layout: 10, which keeps the most pieces of work seen waiting in a pile-up (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)). Layout 9 kept whether a run's trigger to start is known only as "at most" (rule [AUTO-10](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-10-late-timers)); layout 8 kept how long Python cleared memory inside a stall (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)); layout 7 kept what happened in Home Assistant (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) and the versions seen at the last start. Layout 6 kept the watchdog's look with each stall, and the budget's steps (rule [BUD-07](Rulebook__12_BUD_Budget.md#bud-07-each-step-is-recorded)); layout 5 kept each run's three longest steps; layout 4 kept script runs beside automation runs, with the run that called each and the slowest step inside a called script; layout 3 kept the stalls during a run as delaying it or caused by it; layout 2 added automation runs.** A stall in an older file has no look. Every run in an older file is an automation's. A layout-2 file's runs are brought up to date with each run that a stall held up counted as delayed, since layout 2 kept no stall a run caused. A file of an older layout is brought up to date when it is opened, keeping all it holds. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
+**The file records the version of its layout: 11, which keeps each integration's updates each day (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)). Layout 10 kept the most pieces of work seen waiting in a pile-up (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)); layout 9 kept whether a run's trigger to start is known only as "at most" (rule [AUTO-10](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-10-late-timers)); layout 8 kept how long Python cleared memory inside a stall (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)); layout 7 kept what happened in Home Assistant (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) and the versions seen at the last start. Layout 6 kept the watchdog's look with each stall, and the budget's steps (rule [BUD-07](Rulebook__12_BUD_Budget.md#bud-07-each-step-is-recorded)); layout 5 kept each run's three longest steps; layout 4 kept script runs beside automation runs, with the run that called each and the slowest step inside a called script; layout 3 kept the stalls during a run as delaying it or caused by it; layout 2 added automation runs.** A stall in an older file has no look. Every run in an older file is an automation's. A layout-2 file's runs are brought up to date with each run that a stall held up counted as delayed, since layout 2 kept no stall a run caused. A file of an older layout is brought up to date when it is opened, keeping all it holds. A file of a newer layout, written by a later Latency Sentinel, is set aside as STOR-09 describes, never read wrongly.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 

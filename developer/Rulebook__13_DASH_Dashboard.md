@@ -165,6 +165,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
   - Problems (red): an integration failing to load or unload, the recorder stopping.
   - Backups (green): a backup starting and finishing.
   - Database (teal): history falling behind (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)).
+  - Updates (pink): an integration's updates failing or slow, and well again (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
   - Worker Threads Busy (purple): a wait for the workers (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)).
 - **The key shows only the groups on the page,** in that order, and none when the list has no such line.
 - **Worked out in the page,** from the kind of each line: it costs Home Assistant nothing.
