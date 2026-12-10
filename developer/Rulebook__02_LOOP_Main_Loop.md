@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -119,3 +119,15 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Its own cost, measured on the build machine:** a look reads the line's length and the number of workers, 78 billionths of a second, and 235 while jobs wait. Reading whose jobs 64 busy workers run costs about 59 millionths of a second, once when the wait is first seen and once each time the line doubles; where each file's code lives is read once and kept. Too small to take a place on the budget's ladder (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
 
 *Proof:* [`test_workers_busy.py`](../tests/test_workers_busy.py), [`check_today.js`](../tools/panel_checks/check_today.js), [`check_chips.js`](../tools/panel_checks/check_chips.js), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### LOOP-14 The Recorder Falling Behind
+
+**Home Assistant's recorder writes each change to the database in its own thread, from a line of its own. When changes come faster than it writes, or a backup holds the database, the line grows and history falls behind, while Home Assistant still responds. At each look the watchdog reads the line's length. While writes wait, it puts a marker in the line at each look; when the recorder reaches a marker, the marker's wait is how far behind history was when it was sent. An episode ends when the line is empty and every marker sent has been reached. One that fell 5 seconds behind or more is kept as a happening, never as a stall:** how far behind, for how long writes waited, the most writes seen waiting, and whether a backup held the database or the database was being upgraded. Ruled by James, 10 December 2026.
+- **To the millisecond:** how far behind and for how long are kept in milliseconds and shown with two decimals under 10 seconds, one under a minute, and in minutes and seconds past that: "History 6.62 s behind for 1 min 10 s, 8,400 writes waiting, while a backup held the database".
+- **Never counted:** not in the stalls, the time held up, the longest stall or any figure. It is listed on Stalls as a Database line (rule [DASH-19](Rulebook__13_DASH_Dashboard.md#dash-19-coloured-lines-and-their-key)).
+- **Markers held in check:** at most 1,000 are in the line at once, none is sent while all of Python is held (rule [LOOP-10](#loop-10-a-stall-that-holds-all-of-python)), and none while no write waits. A marker asks the recorder to save nothing, so it never forces a write.
+- **The recorder stopping:** once a second the watchdog asks whether the recorder is still recording. One that stopped while Home Assistant runs, as it does when its line fills and memory runs low, is kept once as a Problems line, and a card in Settings, "The recorder stopped recording", stays until Home Assistant restarts. Stopping as Home Assistant stops is not told.
+- **Exact, with a safe fallback:** without the recorder, nothing is watched. If the recorder is not what is expected, one message in the log asks the user to report it at the issues page, and every other stall is recorded as before. Stored history needs no change: lengths were already kept to the millisecond.
+- **Its own cost, measured on the build machine:** a look reads the line's length, about 130 billionths of a second. While writes wait, a look with its marker costs about 1.4 millionths of a second, and the recorder spends 0.2 millionths on each marker. In a test Home Assistant, a burst of 5,000 changes drained in 9.1 to 11.5 seconds without markers and 9.9 to 10.8 seconds with 100 of them: no difference that could be measured. Too small to take a place on the budget's ladder (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
+
+*Proof:* [`test_recorder_behind.py`](../tests/test_recorder_behind.py), [`test_recorder_live.py`](../tests/test_recorder_live.py), [`check_views.js`](../tools/panel_checks/check_views.js).

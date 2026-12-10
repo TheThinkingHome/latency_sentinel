@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -48,12 +48,12 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-06 Choosing Which Stalls to See
 
 **Above the list, three chips narrow it: "Longer than" (any length, 0.3, 0.5 or 1 second; the shortest stall Latency Sentinel can catch lasts about 0.2 seconds), "Kind" and "What was running". Each choice shows how many stalls it would list, counted with the other two chips as they are set. Clicking "Ended" or "Length" sorts the list by that column, and clicking again turns the order round.**
-- **The kinds:** Integration, Python clearing out memory, Home Assistant, Code outside the event loop, Work piling up, Workers busy, Not known, While starting, and During an automation. A wait for the workers is listed with the tag "workers busy, N jobs waiting", counted apart in the line under the list, and in none of the figures (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)). Work piling up is counted beside the kind of its cause, as While starting is (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).
+- **The kinds:** Integration, Python clearing out memory, Home Assistant, Code outside the event loop, Work piling up, Workers busy, Not known, While starting, and During an automation. A wait for the workers is not a stall: it is a Worker Threads Busy line, "Worker threads busy for 2.01 s, 45 jobs waiting: mostly Python Scripts", its time in grey and opening Details. It is counted apart in the line under the list, in none of the figures, under no kind but Workers busy and no cause, and left out when sorting by length (James, 10 December 2026; rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)). Work piling up is counted beside the kind of its cause, as While starting is (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).
 - **During an automation** is a stall in a run's working stretch, of an integration that run recorded as delaying it or caused by it (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). Runs are kept only while automation timing is on, so in a period the budget paused it the page says some may be missing.
 - **What was running** lists the period's causes, largest first.
 - **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
 - **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." The list counts stalls while Home Assistant started, which the figures above it count apart, so the line says how many: "450 stalls, 39 while Home Assistant started, newest first." (James's house, 8 December 2026: the figure read 411 and the list 450). While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
-- **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time. Sorted by length, or while a chip is set, it is left out: the list then holds only the stalls asked for.
+- **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time, each line coloured by its group (rule [DASH-19](#dash-19-coloured-lines-and-their-key)). Sorted by length, or while a chip is set, it is left out: the list then holds only the stalls asked for. "What Was Running" also offers one choice for each group present, "Lines: Database", which lists that group's lines alone.
 - **A stall's time opens it on Details** (rule [DASH-18](#dash-18-details)), and memory cleared inside it is said beside it, "memory cleared 0.58 s" (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)), as is work piling up, "work piling up, 447 waiting" (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
 - **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.
@@ -123,7 +123,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-14 Back, Forward and Today
 
 **The period row at the top of every view is Device Sentinel's Daily Brief row: "‹ Back", the day, "Forward ›" and "Today", then the period chip and what the period covers ("Midnight to 11:16 AM, still running.", "Midnight to midnight.").**
-- **Back and Forward step a day at a time** through the 14 days kept: today and the 13 before it. Back is greyed on the oldest day, Forward on today, and both over a span of days, which has no day to step from. Today goes straight back to today.
+- **Back and Forward step a day at a time** through the 14 days kept: today and the 13 before it. Back is greyed on the oldest day and Forward on today. A span of days runs to now, so Forward is greyed over it, and Back goes to yesterday as one day (James, 10 December 2026: two greyed buttons looked broken). Today goes straight back to today.
 - **A day stepped to** is named by its weekday and date, and every view shows that day's figures, stalls and causes, midnight to midnight. A day no longer kept is refused by the server and said: "That day is no longer kept."
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js).
@@ -155,3 +155,18 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Read when shown,** with `latency_sentinel/stall`, by when the stall ended to the millisecond; the period's reply carries its budget steps.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### DASH-19 Coloured Lines and Their Key
+
+**Each line in the Stalls list that is not a stall has a coloured bar at its left, by group, and a key above the list names the groups shown.** James, 10 December 2026: "I think that we should colorcode the vertical lines and put a key on the page for what each color means."
+- **The groups and their colours,** each the theme's own, so they suit a dark theme and a light one:
+  - Home Assistant (blue): started, stopping, a restart or stop asked for, Monitoring switched on or off, an update or step back of Home Assistant itself.
+  - Integrations (grey): loaded, slow to set up, unloaded, reloaded, updated, installed or removed.
+  - Problems (red): an integration failing to load or unload, the recorder stopping.
+  - Backups (green): a backup starting and finishing.
+  - Database (teal): history falling behind (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)).
+  - Worker Threads Busy (purple): a wait for the workers (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)).
+- **The key shows only the groups on the page,** in that order, and none when the list has no such line.
+- **Worked out in the page,** from the kind of each line: it costs Home Assistant nothing.
+
+*Proof:* [`check_views.js`](../tools/panel_checks/check_views.js), [`check_chips.js`](../tools/panel_checks/check_chips.js), [`check_today.js`](../tools/panel_checks/check_today.js).
