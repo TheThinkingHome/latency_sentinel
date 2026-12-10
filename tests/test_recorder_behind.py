@@ -13,12 +13,14 @@ with a card (rule LOOP-14)."""
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from collections import deque
 
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.latency_sentinel import events
+from custom_components.latency_sentinel import events, recorder_watch
 from custom_components.latency_sentinel.const import DOMAIN, RECORDER_STOPPED_ISSUE
 from custom_components.latency_sentinel.figures import _recorder_words, fmt_length
 from custom_components.latency_sentinel.watchdog import STOPPED_CHECK_LOOKS, Watchdog
@@ -26,6 +28,7 @@ from custom_components.latency_sentinel.recorder_watch import (
     BACKUP,
     MARKERS_AT_MOST,
     RecorderWatch,
+    recorder_step,
     stopped,
 )
 
@@ -72,7 +75,7 @@ def test_how_far_behind_is_the_longest_any_marker_waited() -> None:
     assert watch.look(100.1, held_all=False) is None
     _reach(recorder, 6.617)
     recorder.backlog = 0
-    behind, lasted, peak, cause = watch.look(100.2, held_all=False)
+    behind, lasted, peak, cause, _step = watch.look(100.2, held_all=False)
     assert (
         abs(behind - 6.617) < 1e-9
         and abs(lasted - 0.1) < 1e-9
@@ -142,6 +145,138 @@ def test_it_is_told_in_plain_words_to_the_millisecond() -> None:
     )
     assert _recorder_words("", "5003|900|1").endswith("1 write waiting")
     assert _recorder_words("", "broken") == "History fell behind"
+
+
+def test_the_step_is_told_in_plain_words() -> None:
+    assert _recorder_words("", "302806|303005|1432|saving") == (
+        "History 5 min 3 s behind for 5 min 3 s, 1,432 writes waiting, while the recorder was saving to the database"
+    )
+    assert _recorder_words("", "6000|7000|10|statistics").endswith(
+        "while the recorder was working out long-term statistics"
+    )
+    assert _recorder_words("", "6000|7000|10|i:hue", {"hue": "Philips Hue"}).endswith(
+        "while the recorder was running work for Philips Hue"
+    )
+    # A backup is told as before, whatever step was seen; a step not known
+    # adds nothing.
+    assert _recorder_words("backup", "6000|7000|10|backup").endswith("while a backup held the database")
+    assert _recorder_words("", "6000|7000|10|").endswith("10 writes waiting")
+    assert _recorder_words("", "6000|7000|10|something_new").endswith("10 writes waiting")
+
+
+# ------------------------------------------------- what the recorder was doing
+
+# Code compiled as if it lived in the recorder's folder and an
+# integration's, so its frames are placed there and its steps are read by
+# their names, as Home Assistant's own are.
+RECORDER_CODE = """
+class Recorder:
+    def __init__(self, release):
+        self.release = release
+
+    def _commit_event_session_or_retry(self):
+        self._commit_event_session()
+
+    def _commit_event_session(self):
+        self.release.wait(10)
+
+
+class StatisticsTask:
+    def run(self, instance):
+        work_for_an_integration(instance.release)
+"""
+
+INTEGRATION_CODE = """
+def work_for_an_integration(release):
+    release.wait(10)
+"""
+
+
+def _placed(folder: str, code: str, names: dict) -> dict:
+    exec(compile(code, f"/usr/src/homeassistant/homeassistant/components/{folder}/core.py", "exec"), names)  # noqa: S102
+    return names
+
+
+def _thread_held_in(target, *args) -> tuple[threading.Thread, threading.Event]:
+    thread = threading.Thread(target=target, args=args)
+    thread.start()
+    time.sleep(0.05)
+    return thread
+
+
+def test_the_step_is_read_from_the_recorders_thread() -> None:
+    release = threading.Event()
+    recorder = _placed("recorder", RECORDER_CODE, {})
+    thread = _thread_held_in(recorder["Recorder"](release)._commit_event_session_or_retry)
+    try:
+        assert recorder_step(thread) == "saving"
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_the_recorders_own_step_outranks_the_integration_it_calls() -> None:
+    release = threading.Event()
+    integration = _placed("hue", INTEGRATION_CODE, {})
+    recorder = _placed("recorder", RECORDER_CODE, {"work_for_an_integration": integration["work_for_an_integration"]})
+    thread = _thread_held_in(recorder["StatisticsTask"]().run, recorder["Recorder"](release))
+    try:
+        assert recorder_step(thread) == "statistics"
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_an_integrations_work_is_named_when_no_step_is_known() -> None:
+    release = threading.Event()
+    integration = _placed("hue", INTEGRATION_CODE, {})
+    thread = _thread_held_in(integration["work_for_an_integration"], release)
+    try:
+        assert recorder_step(thread) == "i:hue"
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_a_step_of_the_same_name_outside_the_recorder_is_not_read() -> None:
+    release = threading.Event()
+    elsewhere = _placed("not_the_recorder", RECORDER_CODE.replace("work_for_an_integration(instance.release)", "pass"), {})
+    thread = _thread_held_in(elsewhere["Recorder"](release)._commit_event_session_or_retry)
+    try:
+        assert recorder_step(thread) == "i:not_the_recorder"
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_a_recorder_that_cannot_be_read_has_no_step() -> None:
+    assert recorder_step(object()) == ""
+
+
+def test_the_step_is_read_at_five_seconds_and_each_time_the_wait_doubles(monkeypatch) -> None:
+    reads: list[float] = []
+    steps = iter(["saving", "saving", "statistics", "saving", "saving", "saving", "statistics"])
+
+    def read(instance) -> str:
+        reads.append(1.0)
+        return next(steps)
+
+    monkeypatch.setattr(recorder_watch, "recorder_step", read)
+    recorder = _Recorder()
+    watch = RecorderWatch(recorder, _Marker)
+    recorder.backlog = 50
+    watch.look(time.monotonic(), held_all=False)
+    first = watch.sent[0]
+    # Reads at 5, 10, 20, 40, 80 and 160 s, and none between.
+    for after in (1, 4.9, 5.0, 6, 9.9, 10.0, 19.9, 20.0, 40.0, 80.0, 159.0, 160.0):
+        watch.look(first + after, held_all=False)
+    assert len(reads) == 6
+    # Not while all of Python is held.
+    watch.look(first + 400, held_all=True)
+    assert len(reads) == 6
+    _reach(recorder, 7.0)
+    recorder.backlog = 0
+    assert watch.look(first + 500, held_all=False)[4] == "saving"
 
 
 async def test_a_stopped_recorder_is_seen_once() -> None:

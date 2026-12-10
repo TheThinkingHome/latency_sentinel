@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_scripts.py, Version: 0.0.3 (2026-12-04)
+# File: tests/test_scripts.py, Version: 0.0.6 (2026-12-10)
 
 """Scripts: each run timed on its own, and, when an automation called
 it, counted as part of that automation's run (rule AUTO-09)."""
@@ -33,8 +33,9 @@ async def _scripts(hass: HomeAssistant, **scripts: list[dict]) -> None:
     await hass.async_block_till_done()
 
 
-def _runs(loaded_entry, entity_id: str) -> list:
-    return [run for run in loaded_entry.runtime_data.automations.unwritten if run.entity_id == entity_id]
+async def _runs(loaded_entry, entity_id: str) -> list:
+    """Runs written to the database on the hour included (rule STOR-05)."""
+    return await test_automations._runs_of(loaded_entry, entity_id)
 
 
 async def test_home_assistants_script_event_is_the_one_heard() -> None:
@@ -45,7 +46,7 @@ async def test_a_script_run_on_its_own_is_timed(hass: HomeAssistant, loaded_entr
     await _scripts(hass, camera=[{"action": "test.slow", "data": {"seconds": 0.3}}, {"delay": {"milliseconds": 200}}])
     await hass.services.async_call("script", "camera", blocking=True)
     await asyncio.sleep(1.0)
-    (run,) = _runs(loaded_entry, "script.camera")
+    (run,) = await _runs(loaded_entry, "script.camera")
     assert run.kind == "script"
     assert run.called_by is None
     assert 0.18 <= run.waiting_seconds < 0.3
@@ -81,8 +82,8 @@ async def test_a_script_an_automation_called_counts_within_that_run(
         ),
     )
     await _run(hass, 2.0)
-    (script,) = _runs(loaded_entry, "script.camera")
-    (automation,) = _runs(loaded_entry, "automation.test_motion")
+    (script,) = await _runs(loaded_entry, "script.camera")
+    (automation,) = await _runs(loaded_entry, "automation.test_motion")
     assert script.called_by == "automation.test_motion"
     step = automation.slowest
     assert step.kind == "script.camera"
@@ -106,8 +107,8 @@ async def test_a_stall_in_a_called_scripts_step_is_one_the_automation_caused(
     await _automations(hass, _automation("caller", [{"action": "script.camera"}]))
     await asyncio.sleep(0.3)
     await _run(hass, 2.0)
-    (automation,) = _runs(loaded_entry, "automation.test_caller")
-    (script,) = _runs(loaded_entry, "script.camera")
+    (automation,) = await _runs(loaded_entry, "automation.test_caller")
+    (script,) = await _runs(loaded_entry, "script.camera")
     assert automation.delaying == ["slow_one"]
     assert script.delaying == ["slow_one"]
     # Counted once, through the automation that called it.
@@ -125,8 +126,8 @@ async def test_a_script_started_without_waiting_is_not_tied_to_its_caller(
         hass, _automation("starter", [{"action": "script.turn_on", "target": {"entity_id": "script.camera"}}])
     )
     await _run(hass, 1.5)
-    (automation,) = _runs(loaded_entry, "automation.test_starter")
-    (script,) = _runs(loaded_entry, "script.camera")
+    (automation,) = await _runs(loaded_entry, "automation.test_starter")
+    (script,) = await _runs(loaded_entry, "script.camera")
     assert script.called_by is None
     assert automation.slowest.inside is None
     assert automation.own_seconds < 0.3

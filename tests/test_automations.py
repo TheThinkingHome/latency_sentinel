@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.6 (2026-12-09)
+# File: tests/test_automations.py, Version: 0.0.6 (2026-12-10)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -452,6 +452,18 @@ def _next_whole_second(after: float):
     return (moment + timedelta(seconds=1)).replace(microsecond=0)
 
 
+async def _runs_of(loaded_entry, entity_id: str) -> list:
+    """The runs of one automation or script in the last hour, those
+    written to the database included: on the hour, the runs held are
+    written, and a test running across the hour must still find them
+    (rule STOR-05)."""
+    from datetime import timedelta
+
+    now = dt_util.utcnow()
+    runs = await loaded_entry.runtime_data.async_with_period_runs(now - timedelta(hours=1), now, list)
+    return [run for run in runs if run.entity_id == entity_id]
+
+
 async def _late_timer(hass: HomeAssistant, loaded_entry, trigger: dict, second, hold: float):
     """Set an automation for `second`, hold the loop from just before that
     second for `hold` seconds, so the run starts late whatever point into
@@ -463,7 +475,7 @@ async def _late_timer(hass: HomeAssistant, loaded_entry, trigger: dict, second, 
     await asyncio.sleep(start_hold + hold + 0.9)
     await hass.async_block_till_done()
     await hass.services.async_call("automation", "turn_off", {"entity_id": "automation.test_timer"}, blocking=True)
-    (run,) = [run for run in loaded_entry.runtime_data.automations.unwritten if run.entity_id == "automation.test_timer"]
+    (run,) = await _runs_of(loaded_entry, "automation.test_timer")
     return run
 
 
@@ -545,7 +557,7 @@ async def test_a_trigger_that_waits_is_timed_from_the_end_of_its_wait(
     hass.loop.call_later(0.3, _slow_one().hold_the_loop, 0.6)
     await asyncio.sleep(1.8)
     await hass.async_block_till_done()
-    (run,) = [run for run in loaded_entry.runtime_data.automations.unwritten if run.entity_id == "automation.test_timer"]
+    (run,) = await _runs_of(loaded_entry, "automation.test_timer")
     assert run.trigger_seconds is not None and 0.4 <= run.trigger_seconds <= 0.65, run.trigger_seconds
     assert run.trigger_at_most is False
     assert run.waiting_seconds == 0, "the wait before the run is the trigger's, not the run's"
