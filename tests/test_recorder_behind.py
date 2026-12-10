@@ -267,9 +267,15 @@ def test_the_step_is_read_at_five_seconds_and_each_time_the_wait_doubles(monkeyp
     recorder.backlog = 50
     watch.look(time.monotonic(), held_all=False)
     first = watch.sent[0]
-    # Reads at 5, 10, 20, 40, 80 and 160 s, and none between.
-    for after in (1, 4.9, 5.0, 6, 9.9, 10.0, 19.9, 20.0, 40.0, 80.0, 159.0, 160.0):
-        watch.look(first + after, held_all=False)
+    # Reads just past 5, 10, 20, 40, 80 and 160 s, and none just before:
+    # a clock reading plus a whole number of seconds, less the reading, can
+    # come back a hair short, so no look lands on a boundary itself.
+    for due in (5, 10, 20, 40, 80, 160):
+        before = len(reads)
+        watch.look(first + due - 0.01, held_all=False)
+        assert len(reads) == before, f"read before {due} s"
+        watch.look(first + due + 0.01, held_all=False)
+        assert len(reads) == before + 1, f"no read at {due} s"
     assert len(reads) == 6
     # Not while all of Python is held.
     watch.look(first + 400, held_all=True)
