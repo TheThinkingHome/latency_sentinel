@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-09)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-10)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -180,6 +180,21 @@ const SPANS = [
   { key: "last_7_days", label: "Last 7 Days" },
   { key: "last_14_days", label: "Last 14 Days" },
 ];
+// The groups of lines between the stalls, each with its colour and its
+// name in the key (rule DASH-19).
+const GROUPS = [
+  { key: "home_assistant", label: "Home Assistant" },
+  { key: "integrations", label: "Integrations" },
+  { key: "problems", label: "Problems" },
+  { key: "backups", label: "Backups" },
+  { key: "database", label: "Database" },
+  { key: "workers", label: "Worker Threads Busy" },
+];
+const groupOf = (key) => GROUPS.find((g) => g.key === key) || GROUPS[0];
+const GROUP_CHOICE = "group:";
+// A wait for the worker threads, told as a line in words (rule LOOP-13).
+const workersWords = (stall) => `Worker threads busy for ${fmtSeconds(stall.seconds)}, ${stall.waiting} `
+  + `${stall.waiting === 1 ? "job" : "jobs"} waiting: ${stall.cause === "Many sources" ? "from many sources" : `mostly ${stall.cause}`}`;
 // A reply's period in words; an earlier day is named by its date.
 function periodFor(reply) {
   if (reply.period !== "day") return periodOf(reply.period);
@@ -375,6 +390,17 @@ const STYLE = `
   .sort.on { color: var(--primary-text-color); }
   tr.event td { color: var(--secondary-text-color); font-size: 13px; }
   tr.event td.what { border-left: 3px solid var(--primary-color); padding-left: 7px; }
+  /* Each group of lines has its own colour, from Home Assistant's theme,
+     named in the key above the list (rule DASH-19). */
+  .g-home_assistant { --line: var(--info-color, #039be5); }
+  .g-integrations { --line: var(--secondary-text-color, #727272); }
+  .g-problems { --line: var(--error-color, #db4437); }
+  .g-backups { --line: var(--success-color, #43a047); }
+  .g-database { --line: var(--teal-color, #009688); }
+  .g-workers { --line: var(--purple-color, #9c27b0); }
+  tr.event td.what[class*="g-"] { border-left-color: var(--line); }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; color: var(--secondary-text-color); font-size: 13px; }
+  .key span { border-left: 3px solid var(--line); padding-left: 6px; }
   a.cause { color: var(--primary-color); text-decoration: none; cursor: pointer; }
   a.cause:hover { text-decoration: underline; }
   .share { display: flex; align-items: center; gap: 8px; min-width: 140px; }
@@ -1426,6 +1452,12 @@ class LatencySentinelPanel extends HTMLElement {
     const f = this._filters;
     if (skip !== "longer" && stall.seconds < f.longer) return false;
     if (skip !== "kind" && f.kind !== "all" && !KINDS.find((k) => k.key === f.kind).test(stall)) return false;
+    // A wait for the workers is a line, listed only under its own kind
+    // (rule LOOP-13).
+    if (skip !== "kind" && f.kind !== "all" && f.kind !== "workers" && stall.workers) return false;
+    if (skip !== "cause" && (f.cause.startsWith(GROUP_CHOICE) || (f.cause !== "all" && stall.workers))) {
+      return stall.workers && f.cause === `${GROUP_CHOICE}workers`;
+    }
     if (skip !== "cause" && f.cause !== "all" && stall.cause !== f.cause) return false;
     return true;
   }
@@ -1479,7 +1511,8 @@ class LatencySentinelPanel extends HTMLElement {
   // Back, the day, Forward and Today, then the period chip and what the
   // period covers, at the top of every view, as Device Sentinel's Daily
   // Brief (rule DASH-14). Back and Forward step a day at a time through
-  // the 14 days kept; over a span of days there is nothing to step.
+  // the 14 days kept; from a span of days, which runs to now, Back goes to
+  // yesterday and Forward has nothing after it.
   _paintPeriod() {
     if (!this._periodBox) return;
     const reply = this._today;
@@ -1531,17 +1564,27 @@ class LatencySentinelPanel extends HTMLElement {
       ...KINDS.map((k) => ({ value: k.key, label: k.label, chosen: f.kind === k.key, count: this._count("kind", k.test) }))];
     const counts = new Map();
     for (const stall of this._today.list) {
-      if (this._matches(stall, "cause")) counts.set(stall.cause, (counts.get(stall.cause) || 0) + 1);
+      // A wait for the workers is counted with the lines, not as a cause.
+      if (!stall.workers && this._matches(stall, "cause")) counts.set(stall.cause, (counts.get(stall.cause) || 0) + 1);
     }
-    if (f.cause !== "all" && !counts.has(f.cause)) counts.set(f.cause, 0);
+    if (f.cause !== "all" && !f.cause.startsWith(GROUP_CHOICE) && !counts.has(f.cause)) counts.set(f.cause, 0);
+    // Each group of lines can be listed alone (rule DASH-19).
+    const lines = new Map();
+    for (const event of this._today.events) lines.set(event.group, (lines.get(event.group) || 0) + 1);
+    lines.set("workers", this._today.list.filter((s) => s.workers && this._matches(s, "cause")).length);
     const causes = [{ value: "all", label: "All", chosen: f.cause === "all", count: this._count("cause", () => true) },
       ...[...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([cause, count]) => ({ value: cause, label: cause, chosen: f.cause === cause, count }))];
+        .map(([cause, count]) => ({ value: cause, label: cause, chosen: f.cause === cause, count })),
+      ...GROUPS.filter((g) => lines.get(g.key) || f.cause === `${GROUP_CHOICE}${g.key}`).map((g) => ({
+        value: `${GROUP_CHOICE}${g.key}`, label: `Lines: ${g.label}`, chosen: f.cause === `${GROUP_CHOICE}${g.key}`,
+        count: lines.get(g.key) || 0,
+      }))];
     const kindLabel = f.kind === "all" ? "Kind" : KINDS.find((k) => k.key === f.kind).label;
     return [
       this._chip("longer", f.longer ? `Longer Than ${f.longer} s` : "Any Length", longer),
       this._chip("kind", kindLabel, kinds),
-      this._chip("cause", f.cause === "all" ? "What Was Running" : f.cause, causes),
+      this._chip("cause", f.cause === "all" ? "What Was Running"
+        : f.cause.startsWith(GROUP_CHOICE) ? `Lines: ${groupOf(f.cause.slice(GROUP_CHOICE.length)).label}` : f.cause, causes),
     ];
   }
 
@@ -1594,10 +1637,16 @@ class LatencySentinelPanel extends HTMLElement {
     // What happened in Home Assistant goes between the stalls by time;
     // sorted by length there is no place for it.
     const byTime = this._sort.by === "ended";
-    const rows = shown.map((stall) => ({ at: stall.ended, stall }));
-    // While a chip is set the list shows only the stalls asked for
-    // (rule DASH-06).
-    if (byTime && !filtering) for (const event of today.events) rows.push({ at: Date.parse(event.at), event });
+    // A wait for the workers is a line, not a stall: sorted by length it
+    // has no place (rule LOOP-13).
+    const rows = shown.filter((stall) => byTime || !stall.workers).map((stall) => ({ at: stall.ended, stall }));
+    // While a chip is set the list shows only what was asked for (rule
+    // DASH-06); a group of lines chosen shows only those lines (DASH-19).
+    const lineGroup = f.cause.startsWith(GROUP_CHOICE) ? f.cause.slice(GROUP_CHOICE.length) : null;
+    const eventsShown = !filtering || (lineGroup && f.longer === 0 && f.kind === "all");
+    if (byTime && eventsShown) {
+      for (const event of today.events) if (!lineGroup || event.group === lineGroup) rows.push({ at: Date.parse(event.at), event });
+    }
     const dir = this._sort.dir === "desc" ? -1 : 1;
     rows.sort((a, b) => byTime || !a.stall || !b.stall
       ? dir * (a.at - b.at)
@@ -1617,7 +1666,11 @@ class LatencySentinelPanel extends HTMLElement {
     const body = visible.map((row) => row.event
       ? el("tr", { class: "event" },
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
-        el("td", { class: "what" }, row.event.words))
+        el("td", { class: `what g-${row.event.group || "home_assistant"}` }, row.event.words))
+      : row.stall.workers
+      ? el("tr", { class: "event" },
+        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
+        el("td", { class: "what g-workers" }, this._link(workersWords(row.stall), this._stallPath(row.at))))
       : el("tr", {},
         el("td", { class: "time" }, this._link(fmtWhen(new Date(row.at), withDay), this._stallPath(row.at)),
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
@@ -1630,18 +1683,26 @@ class LatencySentinelPanel extends HTMLElement {
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
             ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
               this._traceLink(name, row.stall.traces[i])])) : null)));
-    const table = shown.length || !filtering
+    // The key names the colour of each group of lines shown (rule DASH-19).
+    const present = new Set(visible.filter((row) => row.event || row.stall.workers)
+      .map((row) => (row.event ? row.event.group || "home_assistant" : "workers")));
+    const key = present.size
+      ? el("p", { class: "key", "aria-label": "What the colours of the lines mean" },
+        ...GROUPS.filter((g) => present.has(g.key)).map((g) => el("span", { class: `g-${g.key}` }, g.label)))
+      : null;
+    const table = visible.length || !filtering
       ? el("table", {},
         el("thead", {}, el("tr", {}, this._sortHeading("ended", "Ended", false),
           this._sortHeading("seconds", "Length", true), el("th", {}, "What Was Running"))),
         el("tbody", {}, body))
       : el("p", { class: "muted" }, "No stalls match. Press Clear to see them all.");
     const more = [];
-    const left = shown.length - stallsShown;
+    const stallRowsTotal = rows.filter((row) => row.stall).length;
+    const left = stallRowsTotal - stallsShown;
     if (left > 0) {
       const next = Math.min(this._pageSize || left, left);
       more.push(el("div", { class: "pager" },
-        el("span", { class: "shown" }, `Showing ${thousands(stallsShown)} of ${thousands(shown.length)} stalls`),
+        el("span", { class: "shown" }, `Showing ${thousands(stallsShown)} of ${thousands(stallRowsTotal)} stalls`),
         el("button", { class: "pill", type: "button", onclick: () => {
           this._shownCount = stallsShown + next;
           this._paintList();
@@ -1665,7 +1726,7 @@ class LatencySentinelPanel extends HTMLElement {
     const summary = el("p", { class: "summary" }, `${filtering ? `${thousands(shown.length)} of ` : ""}${listed}, `
       + `${busy ? `${plural(busy, "wait", "waits")} for busy workers, ` : ""}`
       + `${starting ? `${thousands(starting)} while Home Assistant started, ` : ""}${order[this._sort.by][this._sort.dir]}.`);
-    this._list.replaceChildren(title, chips, summary, ...notes, table, ...more);
+    this._list.replaceChildren(title, chips, summary, ...notes, ...(key ? [key] : []), table, ...more);
     this._keepMenusOnScreen();
   }
 
