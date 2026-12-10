@@ -43,6 +43,7 @@ from homeassistant.loader import async_get_custom_components
 from homeassistant.setup import async_get_setup_timings
 from homeassistant.util import dt as dt_util
 
+from .updates import KINDS as UPDATE_KINDS
 from .const import DOMAIN
 
 # The kinds kept (rule EVT-02). The words the dashboard shows for each are
@@ -70,6 +71,7 @@ KINDS = (
     STARTED, STOPPING, RESTART_ASKED, SLOW_SET_UP, LOADED, UNLOADED, FAILED, RELOADED, UPDATED, ROLLED_BACK,
     INSTALLED,
     REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED, RECORDER_BEHIND, RECORDER_STOPPED,
+    *UPDATE_KINDS,
 )
 
 # An integration whose set-up took this long or longer is kept when

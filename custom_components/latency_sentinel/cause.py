@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.6 (2026-12-10)
 
 """What Home Assistant was running when it stalled.
 
@@ -281,6 +281,11 @@ def _place(filename: str) -> tuple[str | None, bool, str | None, bool]:
         library.group(1) if library else None,
         bool(ASYNCIO_PATH.search(filename)),
     )
+
+
+def integration_of_file(filename: str) -> str | None:
+    """The integration a file's code is part of, or None (rule CAUSE-02)."""
+    return _place(filename)[0]
 
 
 def owners_of(waiting: list[object]) -> list[tuple[str, int]]:

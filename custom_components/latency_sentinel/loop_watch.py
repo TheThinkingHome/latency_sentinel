@@ -71,6 +71,7 @@ from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallD
 from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
+from .updates import UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
 
 T = TypeVar("T")
@@ -215,6 +216,9 @@ class LoopWatch:
         self._change_listeners: list[Callable[[int], None]] = []
         self._change_handle: asyncio.TimerHandle | None = None
         self.budget = Budget(self, DEFAULT_BUDGET_SECONDS, DEFAULT_FULL_DETAIL)
+        # Integrations' updates, timed while monitoring is on (rule LOOP-15).
+        self.updates = UpdateWatch(self._update_line)
+        self._updates_unreadable_said = False
 
     @property
     def monitoring(self) -> bool:
@@ -237,6 +241,7 @@ class LoopWatch:
         )
         self.budget.apply()
         self._find_recorder()
+        self._time_updates()
         self.watchdog.start()
         self.automations.start()
         self.budget.start()
@@ -285,13 +290,33 @@ class LoopWatch:
         watchdog.on_recorder_stopped = self._recorder_stopped
 
     @callback
-    def _recorder_behind(self, behind: float, lasted: float, peak: int, cause: str) -> None:
+    def _recorder_behind(self, behind: float, lasted: float, peak: int, cause: str, step: str) -> None:
         """Keep a time the recorder fell behind (rule LOOP-14): how far
         behind history fell and for how long, to the millisecond, the most
-        writes waiting, and what held the database, if known."""
+        writes waiting, what held the database, and the step the recorder
+        was seen on most, if known."""
         if not self.monitoring:
             return
-        self.happenings.note(RECORDER_BEHIND, cause, f"{round(behind * 1000)}|{round(lasted * 1000)}|{peak}")
+        self.happenings.note(RECORDER_BEHIND, cause, f"{round(behind * 1000)}|{round(lasted * 1000)}|{peak}|{step}")
+
+    def _time_updates(self) -> None:
+        """Put the stopwatch around integrations' updates (rule LOOP-15).
+        A place not as expected is left alone, said once in the log."""
+        self.updates.install()
+        if self.updates.unreadable and not self._updates_unreadable_said:
+            self._updates_unreadable_said = True
+            LOGGER.warning(
+                "Latency Sentinel could not time %s, so slow or failing updates there are not recorded;"
+                " everything else still is. Home Assistant may have changed how integrations update."
+                " Please report this at %s with your Home Assistant version.",
+                " and ".join(self.updates.unreadable), ISSUES_URL,
+            )
+
+    @callback
+    def _update_line(self, kind: str, integration: str, detail: str) -> None:
+        """Keep an integration's updates starting or ending a time of
+        failing or of being slow (rule LOOP-15)."""
+        self.happenings.note(kind, integration, detail)
 
     @callback
     def _recorder_stopped(self) -> None:
@@ -313,6 +338,7 @@ class LoopWatch:
         """Cancel the check and the midnight listener and tell the
         watchdog to stop: nothing is left scheduled, listening or
         running (rule LOOP-06)."""
+        self.updates.uninstall()
         self.budget.stop()
         self.watchdog.stop()
         self.automations.stop()
@@ -516,6 +542,7 @@ class LoopWatch:
         self.last_stall = None
         self.automations.new_day()
         self.budget.new_day()
+        self.updates.new_day()
         self._today_processor_base = 0.0
         self._today_processor_mark = self.own_processor_seconds()
 
@@ -766,10 +793,13 @@ class LoopWatch:
             runs = list(self.automations.unwritten)
             steps = list(self.budget.unwritten)
             happenings = list(self.happenings.unwritten)
+            update_days = self.updates.snapshot()
+            finished = len(self.updates.finished)
             written = await database.async_write(
-                Batch([stall.stored() for stall in stalls], days, runs, steps, happenings)
+                Batch([stall.stored() for stall in stalls], days, runs, steps, happenings, update_days)
             )
             if written:
+                self.updates.written(finished)
                 del self.happenings.unwritten[: len(happenings)]
                 del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]

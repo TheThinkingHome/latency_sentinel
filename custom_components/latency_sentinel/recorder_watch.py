@@ -16,13 +16,20 @@ writes nothing and notes when the recorder reached it. How long each
 marker waited is exactly how far behind the recorder was then. While
 writes wait, when one look ends and the next begins, the longest wait
 of any marker is how far behind history fell.
+
+What the recorder was doing is read from its thread's stack when the
+oldest write still waiting has waited five seconds, and again each time
+that wait doubles; the step seen most is told with the line.
 """
 
 from __future__ import annotations
 
+import sys
 import time
-from collections import deque
+from collections import Counter, deque
 from typing import Any
+
+from .cause import integration_of_file
 
 # A wait for the recorder of this long or longer is told (rule LOOP-14):
 # the recorder's own write cycle is five seconds.
@@ -39,7 +46,73 @@ UPGRADE = "upgrade"
 # A time behind that has ended: how far behind history fell at most, in
 # seconds; how long writes waited, in seconds; the most writes seen
 # waiting; and what was holding the database, or "".
-type RecorderBehind = tuple[float, float, int, str]
+# waiting; what was holding the database, or ""; and the step the
+# recorder was seen on most, or "".
+type RecorderBehind = tuple[float, float, int, str, str]
+
+RECORDER = "recorder"
+# A step that is an integration's work, not the recorder's own: this
+# prefix and the integration's domain.
+INTEGRATION_STEP = "i:"
+# How deep the recorder's stack is read, past the database library's
+# own frames.
+STACK_DEPTH = 200
+# The recorder's own steps, by the name of its code, kept as a short key
+# and told in words on the dashboard (rule LOOP-14). The outermost one
+# found on the recorder's stack is the step it is on.
+STEPS: dict[str, str] = {
+    "Recorder._commit_event_session_or_retry": "saving",
+    "Recorder._commit_event_session": "saving",
+    "CommitTask.run": "saving",
+    "Recorder._process_one_event": "preparing",
+    "Recorder._process_state_changed_event_into_session": "preparing",
+    "Recorder._process_non_state_changed_event_into_session": "preparing",
+    "Recorder._pre_process_startup_events": "preparing",
+    "StatisticsTask.run": "statistics",
+    "CompileMissingStatisticsTask.run": "statistics",
+    "ImportStatisticsTask.run": "statistics",
+    "AdjustStatisticsTask.run": "statistics",
+    "ClearStatisticsTask.run": "statistics",
+    "UpdateStatisticsMetadataTask.run": "statistics",
+    "ChangeStatisticsUnitTask.run": "statistics",
+    "PurgeTask.run": "purging",
+    "PurgeEntitiesTask.run": "purging",
+    "PerodicCleanupTask.run": "cleanup",
+    "KeepAliveTask.run": "checking",
+    "Recorder._setup_recorder": "connecting",
+    "Recorder._setup_connection": "connecting",
+    "Recorder._setup_run": "connecting",
+    "Recorder._migrate_schema": UPGRADE,
+    "Recorder._migrate_schema_live": UPGRADE,
+    "Recorder._migrate_schema_offline": UPGRADE,
+    "Recorder._migrate_data_offline": UPGRADE,
+    "Recorder._lock_database": BACKUP,
+}
+
+
+def recorder_step(instance: Any) -> str:
+    """The step the recorder's thread is on now: one of STEPS, else the
+    integration whose work it runs, else "" (rule LOOP-14). Read from the
+    watchdog's thread."""
+    try:
+        frame = sys._current_frames().get(instance.ident)
+    except (AttributeError, RuntimeError):
+        return ""
+    step = ""
+    other = ""
+    depth = 0
+    while frame is not None and depth < STACK_DEPTH:
+        code = frame.f_code
+        integration = integration_of_file(code.co_filename)
+        if integration == RECORDER:
+            step = STEPS.get(code.co_qualname, step)
+        elif integration and not other:
+            other = integration
+        frame = frame.f_back
+        depth += 1
+    if step:
+        return step
+    return INTEGRATION_STEP + other if other else ""
 
 
 def marker_class() -> type | None:
@@ -92,6 +165,9 @@ class RecorderWatch:
         self.instance = instance
         self.marker = marker
         self.arrived: deque = deque()
+        # When each marker still in the line was sent, oldest first: the
+        # recorder reaches them in that order.
+        self.sent: deque[float] = deque()
         self.in_line = 0
         self._clear()
 
@@ -102,6 +178,8 @@ class RecorderWatch:
         self.peak = 0
         self.cause = ""
         self.going = False
+        self.steps: Counter[str] = Counter()
+        self.read_at = BEHIND_SECONDS
 
     def look(self, now: float, held_all: bool) -> RecorderBehind | None:
         """One look at the recorder's line: a time behind that has just
@@ -115,7 +193,10 @@ class RecorderWatch:
         while self.arrived:
             sent, reached = self.arrived.popleft()
             self.in_line -= 1
+            if self.sent:
+                self.sent.popleft()
             self.behind = max(self.behind, reached - sent)
+        self._read_step(now, held_all)
         if waiting:
             if not self.going:
                 self.going = True
@@ -127,7 +208,9 @@ class RecorderWatch:
             elif getattr(instance, "migration_in_progress", False) and not self.cause:
                 self.cause = UPGRADE
             if self.in_line < MARKERS_AT_MOST and not held_all:
-                instance.queue_task(self.marker(time.monotonic(), self.arrived))
+                sent = time.monotonic()
+                instance.queue_task(self.marker(sent, self.arrived))
+                self.sent.append(sent)
                 self.in_line += 1
             return None
         if not self.going or self.in_line:
@@ -135,6 +218,19 @@ class RecorderWatch:
             return None
         ended: RecorderBehind | None = None
         if self.behind >= BEHIND_SECONDS:
-            ended = (self.behind, self.last_waiting - self.started, self.peak, self.cause)
+            step = self.steps.most_common(1)[0][0] if self.steps else ""
+            ended = (self.behind, self.last_waiting - self.started, self.peak, self.cause, step)
         self._clear()
         return ended
+
+    def _read_step(self, now: float, held_all: bool) -> None:
+        """Read what the recorder is doing once the oldest write still
+        waiting has waited five seconds, and again each time that wait
+        doubles (rule LOOP-14). Never while all of Python is held: the
+        recorder is held too, by something else."""
+        if held_all or not self.sent or now - self.sent[0] < self.read_at:
+            return
+        step = recorder_step(self.instance)
+        if step:
+            self.steps[step] += 1
+        self.read_at *= 2

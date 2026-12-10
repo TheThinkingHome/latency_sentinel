@@ -24,7 +24,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import events
+from . import events, updates
 from .automations import AutomationRun
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
 from .budget import HAPPENED_STARTED, BudgetStep
@@ -132,6 +132,8 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return "Backup finished"
     if kind == events.RECORDER_BEHIND:
         return _recorder_words(name, detail)
+    if kind in updates.KINDS:
+        return _update_words(kind, name, detail)
     if kind == events.RECORDER_STOPPED:
         return "The recorder stopped recording: history is not saved until Home Assistant restarts"
     return kind
@@ -148,22 +150,93 @@ def fmt_length(seconds: float) -> str:
     return f"{minutes} min {rest} s" if rest else f"{minutes} min"
 
 
-def _recorder_words(cause: str, detail: str) -> str:
+# What the recorder was doing, in words, by the key kept (rule LOOP-14).
+RECORDER_STEPS: dict[str, str] = {
+    "saving": "saving to the database",
+    "preparing": "preparing changes to save",
+    "statistics": "working out long-term statistics",
+    "purging": "purging old history",
+    "cleanup": "tidying the database",
+    "checking": "checking its connection to the database",
+    "connecting": "connecting to the database",
+    "upgrade": "upgrading the database",
+    "backup": "held for a backup",
+}
+
+
+def _recorder_words(cause: str, detail: str, names: dict[str, str] | None = None) -> str:
     """How far behind the recorder fell, for how long, and what held the
-    database, if known (rule LOOP-14). Kept to the millisecond as
-    "behind|lasted|most waiting"."""
+    database or what the recorder was doing, if known (rule LOOP-14).
+    Kept to the millisecond as "behind|lasted|most waiting|step"; a line
+    kept before the step was read has three parts."""
+    parts = detail.split("|")
     try:
-        behind_ms, lasted_ms, peak = (int(part) for part in detail.split("|"))
+        behind_ms, lasted_ms, peak = (int(part) for part in parts[:3])
     except ValueError:
         return "History fell behind"
+    step = parts[3] if len(parts) > 3 else ""
     words = (
         f"History {fmt_length(behind_ms / 1000)} behind for {fmt_length(lasted_ms / 1000)}, "
         f"{peak:,} {'write' if peak == 1 else 'writes'} waiting"
     )
-    return words + {
-        "backup": ", while a backup held the database",
-        "upgrade": ", while the database was being upgraded",
-    }.get(cause, "")
+    if cause == "backup":
+        return words + ", while a backup held the database"
+    if cause == "upgrade":
+        return words + ", while the database was being upgraded"
+    if step.startswith("i:"):
+        domain = step[2:]
+        return words + f", while the recorder was running work for {(names or {}).get(domain, domain)}"
+    doing = RECORDER_STEPS.get(step)
+    return words + f", while the recorder was {doing}" if doing else words
+
+
+def _whole(seconds: float) -> str:
+    """An interval or a long span in whole units: "30 s", "5 min",
+    "23 h 50 min"."""
+    seconds = round(seconds)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    if minutes:
+        return f"{minutes} min {secs} s" if secs else f"{minutes} min"
+    return f"{secs} s"
+
+
+def _update_words(kind: str, name: str, detail: str) -> str:
+    """An integration's updates failing or slow, and well again, in words
+    (rule LOOP-15). A polled entity is named; a fetcher is the
+    integration's own."""
+    parts = detail.split("|")
+    entity = parts[0] if parts else ""
+    try:
+        if kind == updates.FAILING:
+            timed_out = parts[1] == updates.TIMED_OUT
+            if entity:
+                return f"{name} {'timed out updating' if timed_out else 'could not update'} {entity}"
+            return f"{name} {'timed out fetching' if timed_out else 'could not fetch'} its data"
+        if kind == updates.WORKING:
+            failures, lasted_ms = int(parts[1]), int(parts[2])
+            what = f"updating {entity}" if entity else "fetching its data"
+            plural = "failure" if failures == 1 else "failures"
+            return f"{name} {what} again, after {failures:,} {plural} over {_whole(lasted_ms / 1000)}"
+        if kind == updates.SLOW:
+            took = int(parts[1]) / 1000
+            what = f"to update {entity}" if entity else "to fetch its data"
+            words = f"{name} took {fmt_length(took)} {what}"
+            if parts[2] and took > int(parts[2]) / 1000:
+                words += f", longer than its {_whole(int(parts[2]) / 1000)} interval"
+            if parts[3]:
+                words += f" (usual {fmt_length(int(parts[3]) / 1000)})"
+            return words
+        if kind == updates.USUAL_PACE:
+            count, longest_ms = int(parts[1]), int(parts[2])
+            what = f"updating {entity}" if entity else "fetching its data"
+            plural = "slow update" if count == 1 else "slow updates"
+            return f"{name} {what} at its usual pace again, after {count:,} {plural}, the longest {fmt_length(longest_ms / 1000)}"
+    except (IndexError, ValueError):
+        pass
+    return f"{name} updates"
 
 
 # The groups each kind of happening is shown in, by the colour of its
@@ -187,6 +260,10 @@ GROUPS: dict[str, str] = {
     events.BACKUP_STARTED: "backups",
     events.BACKUP_FINISHED: "backups",
     events.RECORDER_BEHIND: "database",
+    updates.FAILING: "updates",
+    updates.WORKING: "updates",
+    updates.SLOW: "updates",
+    updates.USUAL_PACE: "updates",
 }
 
 
@@ -587,7 +664,10 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
         # The recorder's subject is what held the database, not an
         # integration to name (rule LOOP-14).
         subject = happening.subject if happening.kind == events.RECORDER_BEHIND else names.get(happening.subject, happening.subject)
-        words = _event_words(happening.kind, subject, happening.detail)
+        if happening.kind == events.RECORDER_BEHIND:
+            words = _recorder_words(subject, happening.detail, names)
+        else:
+            words = _event_words(happening.kind, subject, happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):
             ranked = sorted(slow[happening.at], key=lambda h: -float(h.detail or 0))
             named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])

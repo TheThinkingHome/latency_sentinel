@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-10)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -36,6 +36,7 @@ from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .const import AUTOMATIONS_PAUSED, LOGGER
 from .events import Happening, happenings_from_rows
+from .updates import UpdateDay, update_day_from_row
 
 FOLDER = "latency_sentinel"
 FILE = "latency_sentinel.db"
@@ -49,8 +50,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # with each stall, and the budget's steps; layout 8 keeps how long Python
 # cleared out memory inside a stall; layout 9 keeps whether a run's
 # trigger to start is "at most"; layout 10 keeps how much work was
-# waiting its turn in a pile-up.
-LAYOUT_VERSION = 10
+# waiting its turn in a pile-up; layout 11 keeps each integration's
+# updates for each day.
+LAYOUT_VERSION = 11
 
 T = TypeVar("T")
 
@@ -145,6 +147,17 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_date ON events (local_date);
+CREATE TABLE IF NOT EXISTS update_days (
+    local_date TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    updates INTEGER NOT NULL,
+    failures INTEGER NOT NULL,
+    slow INTEGER NOT NULL,
+    longest_seconds REAL NOT NULL,
+    total_seconds REAL NOT NULL,
+    usual_seconds REAL,
+    PRIMARY KEY (local_date, integration)
+);
 """
 
 
@@ -198,6 +211,7 @@ class Batch:
     runs: list[AutomationRun] = field(default_factory=list)
     steps: list[BudgetStep] = field(default_factory=list)
     happenings: list[Happening] = field(default_factory=list)
+    update_days: list[UpdateDay] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -453,6 +467,19 @@ class StallDatabase:
                     (happening.local_date, happening.at.isoformat(), happening.kind, happening.subject,
                      happening.detail),
                 )
+            for updates in batch.update_days:
+                connection.execute(
+                    "INSERT INTO update_days (local_date, integration, updates, failures, slow, longest_seconds,"
+                    " total_seconds, usual_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (local_date, integration) DO UPDATE SET updates = excluded.updates,"
+                    " failures = excluded.failures, slow = excluded.slow,"
+                    " longest_seconds = excluded.longest_seconds, total_seconds = excluded.total_seconds,"
+                    " usual_seconds = excluded.usual_seconds",
+                    (
+                        updates.local_date, updates.integration, updates.updates, updates.failures, updates.slow,
+                        updates.longest_seconds, updates.total_seconds, updates.usual_seconds,
+                    ),
+                )
             for day in batch.days:
                 connection.execute(
                     "INSERT INTO days (local_date, checks, lateness, processor_seconds) VALUES (?, ?, ?, ?)"
@@ -468,6 +495,7 @@ class StallDatabase:
             connection.execute("DELETE FROM events WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
+            connection.execute("DELETE FROM update_days WHERE local_date < ?", (days_from,))
             # The time of this write, kept in the file so it survives a
             # restart or a power cut (rule STOR-12).
             connection.execute(
@@ -517,6 +545,7 @@ class StallDatabase:
             "automation_runs_kept": connection.execute("SELECT COUNT(*) FROM automation_runs").fetchone()[0],
             "budget_steps_kept": connection.execute("SELECT COUNT(*) FROM budget_steps").fetchone()[0],
             "events_kept": connection.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+            "update_days_kept": connection.execute("SELECT COUNT(*) FROM update_days").fetchone()[0],
         }
 
     def _close_sync(self) -> None:
@@ -535,6 +564,22 @@ class StallDatabase:
         """Read one day back in a worker thread."""
         async with self._lock:
             return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
+
+    async def async_load_update_days(self, local_date: date) -> list[UpdateDay]:
+        """One day's updates for each integration, read back in a worker
+        thread (rules LOOP-15, STOR-08)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_update_days_sync, local_date.isoformat())
+
+    def _load_update_days_sync(self, local_date: str) -> list[UpdateDay]:
+        if self._connection is None:
+            return []
+        rows = self._connection.execute(
+            "SELECT local_date, integration, updates, failures, slow, longest_seconds, total_seconds, usual_seconds"
+            " FROM update_days WHERE local_date = ?",
+            (local_date,),
+        ).fetchall()
+        return [update_day_from_row(row) for row in rows]
 
     async def async_load_period(self, since: datetime, until: datetime) -> PeriodRecord:
         """Read what fell from `since` to `until` in a worker thread, for
