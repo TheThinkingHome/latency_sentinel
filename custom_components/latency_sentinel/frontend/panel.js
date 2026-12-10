@@ -188,6 +188,7 @@ const GROUPS = [
   { key: "problems", label: "Problems" },
   { key: "backups", label: "Backups" },
   { key: "database", label: "Database" },
+  { key: "updates", label: "Updates" },
   { key: "workers", label: "Worker Threads Busy" },
 ];
 const groupOf = (key) => GROUPS.find((g) => g.key === key) || GROUPS[0];
@@ -397,6 +398,7 @@ const STYLE = `
   .g-problems { --line: var(--error-color, #db4437); }
   .g-backups { --line: var(--success-color, #43a047); }
   .g-database { --line: var(--teal-color, #009688); }
+  .g-updates { --line: var(--pink-color, #e91e63); }
   .g-workers { --line: var(--purple-color, #9c27b0); }
   tr.event td.what[class*="g-"] { border-left-color: var(--line); }
   .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; color: var(--secondary-text-color); font-size: 13px; }
