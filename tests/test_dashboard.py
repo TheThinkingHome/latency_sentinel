@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-09)
+# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-10)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -602,11 +602,16 @@ async def test_back_stops_at_the_days_kept(hass: HomeAssistant, loaded_entry, ha
         assert reply["error"]["code"] == "not_kept"
 
 
-async def test_several_days_have_no_steps(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+async def test_several_days_step_back_to_yesterday(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A span runs to now: no day shown, nothing after it, and Back goes
+    to yesterday (rule DASH-14)."""
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
     client = await hass_ws_client(hass)
+    yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
     for period in ("last_24_hours", "last_7_days", "last_14_days"):
         result = (await _period(client, period))["result"]
-        assert (result["day"], result["back"], result["forward"]) == (None, None, None)
+        assert (result["day"], result["back"], result["forward"]) == (None, yesterday, None)
 
 
 # ------------------------------------------------------------- names that open
@@ -793,3 +798,17 @@ def test_a_restart_after_a_step_down_shows_the_step_back() -> None:
     # A restart before any step, or none at all: the steps as they are.
     assert _with_starts(downs[:1], [Happening(at(10), STARTED)]) == downs[:1]
     assert _with_starts([], started) == []
+
+
+def test_back_from_a_span_goes_to_yesterday() -> None:
+    """A span of days runs to now: Forward has nothing after it, and Back
+    goes to yesterday, one day at a time from there (rule DASH-14)."""
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.figures import _steps  # noqa: PLC0415
+
+    now = dt_util.utcnow()
+    yesterday = (dt_util.as_local(now).date() - timedelta(days=1)).isoformat()
+    for span in ("last_24_hours", "last_7_days", "last_14_days"):
+        assert _steps(span, None, now) == {"day": None, "back": yesterday, "forward": None, "is_today": False}, span
+    assert _steps("today", None, now)["back"] == yesterday
