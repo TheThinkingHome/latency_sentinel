@@ -77,3 +77,9 @@ async def waits_for(future) -> None:
 
 async def done_at_once() -> None:
     """A task of this integration's that finishes without waiting."""
+
+
+def busy_worker(release) -> None:
+    """A job of this integration's that keeps a worker thread busy until
+    it is let go."""
+    release.wait(5)
