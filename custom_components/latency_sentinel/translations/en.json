@@ -55,5 +55,11 @@
         "automations": "Automation and script timing"
       }
     }
+  },
+  "issues": {
+    "recorder_stopped": {
+      "title": "The recorder stopped recording",
+      "description": "Home Assistant's recorder stopped writing history and the logbook, usually because its line of writes grew too long for the memory left. Nothing that happens is saved to history until Home Assistant restarts. Restart Home Assistant, and if it happens again, look in the log for the recorder's own message about why. Latency Sentinel clears this card when Home Assistant has restarted."
+    }
   }
 }
