@@ -34,7 +34,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.latency_sentinel import events
+from custom_components.latency_sentinel import events, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.cause import (
     ANOTHER_THREAD,
@@ -183,9 +183,12 @@ def _fill(hass: HomeAssistant, watch) -> None:
     log.note(events.RELOADED, "automation", "reload", at=hue[1].ended + timedelta(milliseconds=1))
     log.note(events.FAILED, "zha", "setup_retry")
     # The recorder behind while a backup held the database, and backups
-    # around it: a line for each group (rules LOOP-14, DASH-18).
+    # around it: a line for each group (rules LOOP-14, DASH-19).
     log.note(events.BACKUP_STARTED, at=hue[2].ended - timedelta(seconds=20))
     log.note(events.RECORDER_BEHIND, "backup", "6617|70250|8400", at=hue[2].ended - timedelta(seconds=10))
+    # An integration's updates failing, then working again (rule LOOP-15).
+    log.note(updates.FAILING, "zha", "switch.bath_main_lights|failed", at=hue[2].ended - timedelta(seconds=8))
+    log.note(updates.WORKING, "zha", "switch.bath_main_lights|144|85800000", at=hue[2].ended - timedelta(seconds=6))
     log.note(events.BACKUP_FINISHED, at=hue[2].ended - timedelta(seconds=5))
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6

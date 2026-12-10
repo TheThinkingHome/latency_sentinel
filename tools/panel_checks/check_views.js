@@ -188,7 +188,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Every line has a group's colour", lineRows.every((r) => [...r.querySelector("td.what").classList].some((c) => c.startsWith("g-"))));
   const keyNames = [...root.querySelectorAll(".key span")].map(text);
   check("The key names each group shown, in its order",
-    keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Worker Threads Busy"
+    keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Updates|Worker Threads Busy"
     && groupsShown.length === keyNames.length, [keyNames, groupsShown]);
   const lineOf = (words) => lineRows.find((r) => text(r.children[2]).startsWith(words));
   const recorder = lineOf("History ");
@@ -199,6 +199,13 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     lineOf("Zigbee Home Automation failed").children[2].classList.contains("g-problems")
     && lineOf("Automation reloaded").children[2].classList.contains("g-integrations")
     && lineOf("Home Assistant updated").children[2].classList.contains("g-home_assistant"));
+  const failing = lineOf("Zigbee Home Automation could not update");
+  const working = lineOf("Zigbee Home Automation updating");
+  check("Updates failing and working again, in words, as Updates lines",
+    failing && text(failing.children[2]) === "Zigbee Home Automation could not update switch.bath_main_lights"
+    && working && text(working.children[2]) === "Zigbee Home Automation updating switch.bath_main_lights again, after 144 failures over 23 h 50 min"
+    && failing.children[2].classList.contains("g-updates") && working.children[2].classList.contains("g-updates"),
+    [failing && text(failing.children[2]), working && text(working.children[2])]);
   await choose(root, "What Was Running", "Lines: Database");
   check("A group chosen: only its lines", rows(root).length === 1 && text(rows(root)[0].children[2]).startsWith("History "),
     rows(root).map((r) => text(r.children[2])));

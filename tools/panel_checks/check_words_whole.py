@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/check_words_whole.py, Version: 0.0.5 (2026-12-08)
+# File: tools/panel_checks/check_words_whole.py, Version: 0.0.6 (2026-12-10)
 """Words stay whole in the dashboard's tables on a phone (rule DASH-12).
 
 jsdom lays nothing out, so this check runs the page in a real browser
@@ -85,7 +85,7 @@ MEASURE = """() => {
       const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const style = getComputedStyle(node.parentElement);
-        probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${style.font};letter-spacing:${style.letterSpacing};text-transform:${style.textTransform}`;
+        probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-family:${style.fontFamily};font-size:${style.fontSize};font-weight:${style.fontWeight};font-style:${style.fontStyle};letter-spacing:${style.letterSpacing};text-transform:${style.textTransform}`;
         for (const word of node.textContent.split(/\\s+/)) {
           if (!word || word.length > 24) continue;
           probe.textContent = word;

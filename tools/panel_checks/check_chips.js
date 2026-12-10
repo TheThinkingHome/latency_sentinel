@@ -70,7 +70,7 @@ const count = (test) => list.filter(test).length;
   const groups = items.filter((item) => item.label.startsWith("Lines: "));
   check("After the causes, each group of lines there is, in the key's order",
     groups.map((item) => item.label).join("|")
-      === "Lines: Home Assistant|Lines: Integrations|Lines: Problems|Lines: Backups|Lines: Database|Lines: Worker Threads Busy",
+      === "Lines: Home Assistant|Lines: Integrations|Lines: Problems|Lines: Backups|Lines: Database|Lines: Updates|Lines: Worker Threads Busy",
     groups.map((item) => [item.label, item.count]));
   check("A wait for the workers is no cause's", !causes.some((item) => item.label === "Zigbee Home Automation" && item.count > 1),
     causes.map((item) => [item.label, item.count]));
