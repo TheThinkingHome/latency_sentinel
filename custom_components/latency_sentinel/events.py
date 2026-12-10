@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/events.py, Version: 0.0.5 (2026-12-07)
+# File: custom_components/latency_sentinel/events.py, Version: 0.0.6 (2026-12-10)
 
 """What happened in Home Assistant, kept beside the stalls so the two can
 be lined up (rules EVT-01 to EVT-06).
@@ -63,10 +63,13 @@ MONITORING_ON = "monitoring_on"
 MONITORING_OFF = "monitoring_off"
 BACKUP_STARTED = "backup_started"
 BACKUP_FINISHED = "backup_finished"
+# The recorder fell behind writing history, or stopped (rule LOOP-14).
+RECORDER_BEHIND = "recorder_behind"
+RECORDER_STOPPED = "recorder_stopped"
 KINDS = (
     STARTED, STOPPING, RESTART_ASKED, SLOW_SET_UP, LOADED, UNLOADED, FAILED, RELOADED, UPDATED, ROLLED_BACK,
     INSTALLED,
-    REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED,
+    REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED, RECORDER_BEHIND, RECORDER_STOPPED,
 )
 
 # An integration whose set-up took this long or longer is kept when

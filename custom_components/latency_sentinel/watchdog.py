@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.6 (2026-12-10)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -53,6 +53,8 @@ from typing import Any
 
 from .cause import Frame, owners_of, snapshot_of, take_snapshot
 from .const import ISSUES_URL, LOGGER
+from .recorder_watch import RecorderWatch
+from .recorder_watch import stopped as recorder_stopped
 from .workers import POOL_ATTRIBUTE, WorkersBusy, WorkerWatch, readable
 
 # One look each 0.1 seconds, the finest look (rule LOOP-09). A stall
@@ -104,6 +106,9 @@ CLEANUPS_KEPT = 16
 OWNERS_READ = 200
 # Where asyncio's event loop keeps the work waiting its turn; a test
 # checks it against the Python each harness runs (rule LOOP-12).
+# Whether the recorder has stopped is asked once every so many looks,
+# about once a second (rule LOOP-14).
+STOPPED_CHECK_LOOKS = 10
 QUEUE_ATTRIBUTE = "_ready"
 
 type PileUp = tuple[float, int, list[tuple[str, int]]]
@@ -238,6 +243,13 @@ class Watchdog:
         # loop has a pool or when it cannot be read (rule LOOP-13).
         self.workers: WorkerWatch | None = None
         self.workers_unreadable_said = False
+        # The recorder's line, set by the loop once the recorder is found
+        # (rule LOOP-14), with what to tell when it falls behind or stops.
+        self.recorder: RecorderWatch | None = None
+        self.on_recorder_behind: Callable[..., None] | None = None
+        self.on_recorder_stopped: Callable[[], None] | None = None
+        self.recorder_stopped_said = False
+        self._stopped_check_in = 0
         # Home Assistant's queue of work waiting its turn, None when it
         # cannot be read; then pile-ups are not watched (rule LOOP-12).
         self.queue: QueueWatch | None = None
@@ -470,6 +482,9 @@ class Watchdog:
                 busy = workers.look(now, previous_look, gap >= held_after)
                 if busy is not None and not self._report_workers(busy):
                     return
+            recorder = self.recorder
+            if recorder is not None and not self._watch_recorder(recorder, gap >= held_after):
+                return
             callback_seen = callback is not None
             del loop_frame, callback
             parts.loop_clock += clocked - woke
@@ -504,6 +519,24 @@ class Watchdog:
             return True
         try:
             self._loop.call_soon_threadsafe(self._on_piled, *piled)
+        except RuntimeError:
+            return False
+        return True
+
+    def _watch_recorder(self, recorder: RecorderWatch, held_all: bool) -> bool:
+        """One look at the recorder's line (rule LOOP-14), and once a
+        second whether it has stopped recording; False once the loop has
+        closed."""
+        try:
+            behind = recorder.look(time.monotonic(), held_all)
+            if behind is not None and self.on_recorder_behind is not None:
+                self._loop.call_soon_threadsafe(self.on_recorder_behind, *behind)
+            self._stopped_check_in -= 1
+            if self._stopped_check_in <= 0 and not self.recorder_stopped_said:
+                self._stopped_check_in = STOPPED_CHECK_LOOKS
+                if recorder_stopped(recorder.instance) and self.on_recorder_stopped is not None:
+                    self.recorder_stopped_said = True
+                    self._loop.call_soon_threadsafe(self.on_recorder_stopped)
         except RuntimeError:
             return False
         return True

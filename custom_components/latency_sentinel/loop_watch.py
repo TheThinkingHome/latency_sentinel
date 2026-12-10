@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-10)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -27,6 +27,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, TypeVar
 
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_time_change,
@@ -55,15 +56,21 @@ from .const import (
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
     DEFAULT_STORAGE_WRITE_MINUTES,
+    DOMAIN,
+    ISSUES_URL,
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
     LOGGER,
+    RECORDER_DOCS_URL,
+    RECORDER_STOPPED_ISSUE,
     SIGNAL_UPDATED,
     STALL_FLOOR_SECONDS,
     STALLS_KEPT_PER_DAY,
 )
 from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
-from .events import HappeningLog
+from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
+from .recorder_watch import RecorderWatch, marker_class
+from .recorder_watch import readable as recorder_readable
 from .watchdog import LOOK_SECONDS, Watchdog
 
 T = TypeVar("T")
@@ -173,6 +180,7 @@ class LoopWatch:
         # reported just after a late check must not hide one reported
         # just before it (rule LOOP-03).
         self._watchdog_stalls_at: deque[float] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
+        self._recorder_unreadable_said = False
         # Each pile-up recorded, from before it began to when it was
         # reported, in the loop's time: a late check inside one is it.
         self._piled_spans: deque[tuple[float, float]] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
@@ -228,6 +236,7 @@ class LoopWatch:
             self.hass, self._midnight, hour=0, minute=0, second=0
         )
         self.budget.apply()
+        self._find_recorder()
         self.watchdog.start()
         self.automations.start()
         self.budget.start()
@@ -242,6 +251,62 @@ class LoopWatch:
             )
         LOGGER.debug("Monitoring started, one check each %s s", self.interval)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    def _find_recorder(self) -> None:
+        """Give the watchdog the recorder's line to watch (rule LOOP-14):
+        none when the recorder is not set up; said once in the log when it
+        cannot be read. A card left from before Home Assistant restarted
+        is cleared: the recorder is recording again."""
+        watchdog = self.watchdog
+        watchdog.recorder = None
+        watchdog.recorder_stopped_said = False
+        ir.async_delete_issue(self.hass, DOMAIN, RECORDER_STOPPED_ISSUE)
+        if "recorder" not in self.hass.config.components:
+            return
+        try:
+            from homeassistant.helpers.recorder import get_instance  # noqa: PLC0415
+
+            instance = get_instance(self.hass)
+        except (ImportError, KeyError):
+            instance = None
+        marker = marker_class()
+        if instance is None or marker is None or not recorder_readable(instance):
+            if not self._recorder_unreadable_said:
+                self._recorder_unreadable_said = True
+                LOGGER.warning(
+                    "Latency Sentinel could not read the recorder's line of writes, so the recorder falling "
+                    "behind is not recorded; every stall still is. Home Assistant may have changed how the "
+                    "recorder keeps them. Please report this at %s with your Home Assistant version.",
+                    ISSUES_URL,
+                )
+            return
+        watchdog.recorder = RecorderWatch(instance, marker)
+        watchdog.on_recorder_behind = self._recorder_behind
+        watchdog.on_recorder_stopped = self._recorder_stopped
+
+    @callback
+    def _recorder_behind(self, behind: float, lasted: float, peak: int, cause: str) -> None:
+        """Keep a time the recorder fell behind (rule LOOP-14): how far
+        behind history fell and for how long, to the millisecond, the most
+        writes waiting, and what held the database, if known."""
+        if not self.monitoring:
+            return
+        self.happenings.note(RECORDER_BEHIND, cause, f"{round(behind * 1000)}|{round(lasted * 1000)}|{peak}")
+
+    @callback
+    def _recorder_stopped(self) -> None:
+        """The recorder stopped recording while Home Assistant runs: kept,
+        and a card in Settings until Home Assistant restarts (rule
+        LOOP-14). Stopping as Home Assistant stops is not told."""
+        if not self.monitoring or self.hass.state is not CoreState.running:
+            self.watchdog.recorder_stopped_said = False
+            return
+        self.happenings.note(RECORDER_STOPPED)
+        ir.async_create_issue(
+            self.hass, DOMAIN, RECORDER_STOPPED_ISSUE, is_fixable=False, is_persistent=False,
+            severity=ir.IssueSeverity.ERROR, translation_key=RECORDER_STOPPED_ISSUE,
+            learn_more_url=RECORDER_DOCS_URL,
+        )
 
     @callback
     def stop(self) -> None:

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-10)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -130,7 +130,72 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return "Backup started"
     if kind == events.BACKUP_FINISHED:
         return "Backup finished"
+    if kind == events.RECORDER_BEHIND:
+        return _recorder_words(name, detail)
+    if kind == events.RECORDER_STOPPED:
+        return "The recorder stopped recording: history is not saved until Home Assistant restarts"
     return kind
+
+
+def fmt_length(seconds: float) -> str:
+    """A length as the stalls show it: two decimals under 10 s, one under
+    a minute, then minutes and seconds (rule DASH-05)."""
+    if seconds < 10:
+        return f"{seconds:.2f} s"
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+
+
+def _recorder_words(cause: str, detail: str) -> str:
+    """How far behind the recorder fell, for how long, and what held the
+    database, if known (rule LOOP-14). Kept to the millisecond as
+    "behind|lasted|most waiting"."""
+    try:
+        behind_ms, lasted_ms, peak = (int(part) for part in detail.split("|"))
+    except ValueError:
+        return "History fell behind"
+    words = (
+        f"History {fmt_length(behind_ms / 1000)} behind for {fmt_length(lasted_ms / 1000)}, "
+        f"{peak:,} {'write' if peak == 1 else 'writes'} waiting"
+    )
+    return words + {
+        "backup": ", while a backup held the database",
+        "upgrade": ", while the database was being upgraded",
+    }.get(cause, "")
+
+
+# The groups each kind of happening is shown in, by the colour of its
+# line and the key above the list (rule DASH-19).
+GROUPS: dict[str, str] = {
+    events.STARTED: "home_assistant",
+    events.STOPPING: "home_assistant",
+    events.RESTART_ASKED: "home_assistant",
+    events.MONITORING_ON: "home_assistant",
+    events.MONITORING_OFF: "home_assistant",
+    events.SLOW_SET_UP: "integrations",
+    events.LOADED: "integrations",
+    events.UNLOADED: "integrations",
+    events.RELOADED: "integrations",
+    events.UPDATED: "integrations",
+    events.ROLLED_BACK: "integrations",
+    events.INSTALLED: "integrations",
+    events.REMOVED: "integrations",
+    events.FAILED: "problems",
+    events.RECORDER_STOPPED: "problems",
+    events.BACKUP_STARTED: "backups",
+    events.BACKUP_FINISHED: "backups",
+    events.RECORDER_BEHIND: "database",
+}
+
+
+def group_of(kind: str, subject: str) -> str:
+    """The group a happening is shown in: Home Assistant's own update is
+    Home Assistant's (rule DASH-19)."""
+    if kind in (events.UPDATED, events.ROLLED_BACK) and subject == "homeassistant":
+        return "home_assistant"
+    return GROUPS.get(kind, "home_assistant")
 
 
 class _RunIndex:
@@ -210,11 +275,13 @@ def period_window(period: str, now: datetime, day: date | None = None) -> tuple[
 
 def _steps(period: str, day: date | None, now: datetime) -> dict[str, Any]:
     """The day shown and the days Back and Forward go to, for a period
-    of one day; none for a period of several (rule DASH-14)."""
+    of one day. A span of days runs to now, so there is nothing after
+    it; Back goes to yesterday, one day at a time from there (rule
+    DASH-14)."""
     today = dt_util.as_local(now).date()
     shown = {"today": today, "yesterday": today - timedelta(days=1), "day": day}.get(period)
     if shown is None:
-        return {"day": None, "back": None, "forward": None, "is_today": False}
+        return {"day": None, "back": (today - timedelta(days=1)).isoformat(), "forward": None, "is_today": False}
     first = today - timedelta(days=DAYS_KEPT - 1)
     back = shown - timedelta(days=1)
     forward = shown + timedelta(days=1)
@@ -517,13 +584,19 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
             group[2][0] += 1
             group[1]["words"] = f"{group[1]['base']} ({group[2][0]})"
             continue
-        words = _event_words(happening.kind, names.get(happening.subject, happening.subject), happening.detail)
+        # The recorder's subject is what held the database, not an
+        # integration to name (rule LOOP-14).
+        subject = happening.subject if happening.kind == events.RECORDER_BEHIND else names.get(happening.subject, happening.subject)
+        words = _event_words(happening.kind, subject, happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):
             ranked = sorted(slow[happening.at], key=lambda h: -float(h.detail or 0))
             named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
             more = len(ranked) - SLOWEST_NAMED
             words += f". Slowest to set up: {named}" + (f", and {more} more" if more > 0 else "")
-        line = {"at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words}
+        line = {
+            "at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words,
+            "group": group_of(happening.kind, happening.subject),
+        }
         told.append(line)
         groups[key] = (happening.at, line, [1])
     for event in told:

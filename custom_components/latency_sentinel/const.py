@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-10)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -96,3 +96,8 @@ RELEASE_NOTES_URL: Final = "https://github.com/TheThinkingHome/latency_sentinel/
 # Where a user reports something Latency Sentinel could not read inside
 # Home Assistant (rules AUTO-10, LOOP-12).
 ISSUES_URL: Final = "https://github.com/TheThinkingHome/latency_sentinel/issues"
+
+# The card in Settings when the recorder stops recording (rule LOOP-14),
+# and Home Assistant's page about the recorder.
+RECORDER_STOPPED_ISSUE: Final = "recorder_stopped"
+RECORDER_DOCS_URL: Final = "https://www.home-assistant.io/integrations/recorder/"
