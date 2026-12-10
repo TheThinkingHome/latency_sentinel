@@ -155,7 +155,8 @@ const KINDS = [
   { key: "python", label: "Python, Clearing Out Memory", test: (s) => s.kind === "python" },
   { key: "homeassistant", label: "Home Assistant", test: (s) => s.kind === "homeassistant" },
   { key: "another_thread", label: "Code Outside the Event Loop", test: (s) => s.kind === "another_thread" },
-  { key: "piled_up", label: "Work Piling Up", test: (s) => s.waiting > 0 },
+  { key: "piled_up", label: "Work Piling Up", test: (s) => s.waiting > 0 && !s.workers },
+  { key: "workers", label: "Workers Busy", test: (s) => s.workers },
   { key: "unknown", label: "Not Known", test: (s) => s.kind === "unknown" },
   { key: "start_up", label: "While Starting", test: (s) => s.during_start_up },
   { key: "automation", label: "During an Automation", test: (s) => s.automations.length > 0 },
@@ -215,6 +216,8 @@ function expand(reply) {
     traces: row[5].map((i) => traces[i] || null),
     cleared: row[6] || 0,
     waiting: row[7] || 0,
+    // A wait for the worker threads: listed, but not a stall (rule LOOP-13).
+    workers: row[8] === 1,
   }));
   return reply;
 }
@@ -782,6 +785,8 @@ class LatencySentinelPanel extends HTMLElement {
     const parts = clockFormatter("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
     const hours = new Map();
     for (const stall of today.list) {
+      // A wait for the workers did not hold Home Assistant (rule LOOP-13).
+      if (stall.workers) continue;
       const bits = Object.fromEntries(parts.formatToParts(new Date(stall.ended)).map((p) => [p.type, p.value]));
       const key = `${bits.year}-${bits.month}-${bits.day}|${Number(bits.hour)}`;
       const hour = hours.get(key) || { held: 0, starting: 0, stalls: 0, longest: 0 };
@@ -1071,14 +1076,18 @@ class LatencySentinelPanel extends HTMLElement {
       held: "All of Python was held: the watchdog itself woke late.",
       check: "The check once a second ran late, between two of the watchdog's looks.",
       queue: "The watchdog found work still waiting its turn at two looks or more, with no one piece holding the loop.",
+      workers: "The watchdog found jobs waiting for a worker thread at two looks or more, with every worker busy.",
     }[stall.seen_by] || stall.seen_by;
-    const piled = stall.waiting_peak > 0;
+    const workers = stall.seen_by === "workers";
+    const piled = stall.waiting_peak > 0 && !workers;
     const row = (label, ...value) => el("tr", {}, el("th", {}, label), el("td", {}, ...value));
     const length = el("tr", {}, el("th", {}, "Length"), el("td", { class: lengthBand(stall.seconds) }, fmtSeconds(stall.seconds)));
     const rows = [
       length,
-      row(piled ? "Most Work Waiting From" : "What Was Running", stall.link ? this._link(stall.cause, stall.link) : stall.cause),
+      row(workers ? "Most Workers Busy With" : piled ? "Most Work Waiting From" : "What Was Running",
+        stall.link ? this._link(stall.cause, stall.link) : stall.cause),
       piled ? row("Work Piling Up", `${stall.waiting_peak} pieces of work waiting their turn at most`) : null,
+      workers ? row("Jobs Waiting", `${stall.waiting_peak} jobs waiting for a worker at most`) : null,
       stall.library ? row("Library", stall.library) : null,
       stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
       stall.cleared_seconds ? row("Memory Cleared Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python cleared out memory while this code ran`) : null,
@@ -1086,6 +1095,20 @@ class LatencySentinelPanel extends HTMLElement {
       stall.look_seconds ? row("Watchdog's Look", `every ${stall.look_seconds} s`) : null,
       stall.snapshots ? row("Snapshots", String(stall.snapshots)) : null,
     ].filter(Boolean);
+    if (workers) {
+      // Whose jobs held the busy workers, most first (rule LOOP-13).
+      const owners = stall.waiting_owners || [];
+      return [
+        el("h2", {}, `Workers Busy at ${fmtWhen(at, true)}`),
+        el("p", { class: "summary" }, why),
+        el("table", { class: "kv" }, el("tbody", {}, rows)),
+        el("h3", { class: "section" }, "Whose Jobs Held the Workers"),
+        el("p", { class: "note" }, "Home Assistant still responded, so this is not counted as a stall or as time held up. Every worker thread was busy and other jobs waited for one, so the integrations that asked for them ran late. Counted from the busy workers when the wait was first seen, and again whenever the line of waiting jobs had doubled, most first."),
+        owners.length
+          ? el("ol", { class: "owners" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
+          : el("p", { class: "muted" }, "Whose jobs they were could not be read."),
+      ];
+    }
     if (piled) {
       // Whose work was waiting, most first (rule LOOP-12).
       const owners = stall.waiting_owners || [];
@@ -1094,7 +1117,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("p", { class: "summary" }, why),
         el("table", { class: "kv" }, el("tbody", {}, rows)),
         el("h3", { class: "section" }, "Whose Work Was Waiting"),
-        el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, most first."),
+        el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, and again whenever the queue had doubled, most first."),
         owners.length
           ? el("ol", { class: "owners" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
           : el("p", { class: "muted" }, "Whose work it was could not be read."),
@@ -1539,7 +1562,7 @@ class LatencySentinelPanel extends HTMLElement {
     if (!today) return;
     const period = periodFor(today);
     const withDay = !["today", "yesterday", "day"].includes(period.key);
-    const total = today.stalls + today.start_up_stalls;
+    const total = today.stalls + today.start_up_stalls + (today.workers_busy || 0);
     const title = el("h2", {}, total > today.list.length
       ? `${period.title}: the newest ${thousands(today.list.length)} of ${thousands(total)}` : period.title);
     if (!today.list.length && !today.events.length) {
@@ -1602,7 +1625,8 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
-          row.stall.waiting ? el("span", { class: "tag" }, `work piling up, ${row.stall.waiting} waiting`) : null,
+          row.stall.workers ? el("span", { class: "tag" }, `workers busy, ${row.stall.waiting} jobs waiting`)
+            : row.stall.waiting ? el("span", { class: "tag" }, `work piling up, ${row.stall.waiting} waiting`) : null,
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
             ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
               this._traceLink(name, row.stall.traces[i])])) : null)));
@@ -1632,9 +1656,14 @@ class LatencySentinelPanel extends HTMLElement {
     const order = { ended: { desc: "newest first", asc: "oldest first" }, seconds: { desc: "longest first", asc: "shortest first" } };
     // The stalls while Home Assistant started are counted in the list, so
     // the line says how many, beside the card that counts them apart.
-    const starting = (filtering ? shown : today.list).filter((s) => s.during_start_up).length;
-    const summary = el("p", { class: "summary" }, `${filtering ? `${thousands(shown.length)} of ` : ""}`
-      + `${thousands(today.list.length)} ${today.list.length === 1 ? "stall" : "stalls"}, `
+    const starting = (filtering ? shown : today.list).filter((s) => s.during_start_up && !s.workers).length;
+    // Waits for the workers are listed but are not stalls (rule LOOP-13).
+    const busy = (filtering ? shown : today.list).filter((s) => s.workers).length;
+    const stallsListed = today.list.length - today.list.filter((s) => s.workers).length;
+    const listed = busy || today.list.length !== stallsListed
+      ? `${thousands(today.list.length)} listed` : `${thousands(stallsListed)} ${stallsListed === 1 ? "stall" : "stalls"}`;
+    const summary = el("p", { class: "summary" }, `${filtering ? `${thousands(shown.length)} of ` : ""}${listed}, `
+      + `${busy ? `${plural(busy, "wait", "waits")} for busy workers, ` : ""}`
       + `${starting ? `${thousands(starting)} while Home Assistant started, ` : ""}${order[this._sort.by][this._sort.dir]}.`);
     this._list.replaceChildren(title, chips, summary, ...notes, table, ...more);
     this._keepMenusOnScreen();
