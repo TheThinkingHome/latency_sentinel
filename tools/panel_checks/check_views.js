@@ -158,6 +158,23 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     root.querySelectorAll(".details ol.where").length === 0 && ownersRule && !/font-family/.test(ownersRule[1]),
     ownersRule && ownersRule[1]);
   check("A pile-up does not claim a place Home Assistant was held", !text(root.querySelector(".details")).includes("Where Home Assistant Was Held"));
+  // A wait for the workers on Details: whose jobs held the workers, said
+  // not to be a stall (rule LOOP-13).
+  opened = await open("full");
+  ({ root } = opened);
+  const busyRow = stallRows(root).find((r) => text(r).includes("workers busy"));
+  check("A wait for the workers is tagged in the list", Boolean(busyRow));
+  if (busyRow) busyRow.querySelector("td.time a").click();
+  await settle();
+  await settle();
+  const busyKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("A wait for the workers is titled as one", text(root.querySelector(".details h2")).startsWith("Workers Busy at"), text(root.querySelector(".details h2")));
+  check("It names the integration with most busy workers, and how many jobs waited",
+    busyKv["Most Workers Busy With"] === "Zigbee Home Automation" && busyKv["Jobs Waiting"] === "12 jobs waiting for a worker at most", busyKv);
+  check("It lists whose jobs held the workers, in ordinary type",
+    [...root.querySelectorAll(".details ol.owners li")].map(text).join("|") === "Zigbee Home Automation: 40|Google Drive: 20|Not known: 4",
+    [...root.querySelectorAll(".details ol.owners li")].map(text));
+  check("It says it is not counted as a stall", text(root.querySelector(".details .note")).includes("not counted as a stall or as time held up"));
   ({ root } = await open("full", { route: at("/details"), change: { stall: () => { throw Object.assign(new Error("gone"), { code: "not_found" }); } } }));
   await settle();
   check("A stall no longer kept: said", text(root.querySelector(".details")).includes("That stall is no longer kept."));

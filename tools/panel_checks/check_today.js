@@ -49,8 +49,18 @@ function figure(root, label) {
   check("A stall during an automation names it", stallRows(root).some((row) => text(row.children[2]).includes("during Porch lights")));
   check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
+  // A wait for the workers is listed with its own tag, and is in none of
+  // the figures: Home Assistant still responded (rule LOOP-13).
+  const busyRow = stallRows(root).find((row) => text(row.children[2]).includes("workers busy, 12 jobs waiting"));
+  check("A wait for the workers is listed with its tag, named for the integration with most busy workers",
+    busyRow && text(busyRow.children[2]).startsWith("Zigbee Home Automation"), busyRow && text(busyRow.children[2]));
+  const listedAfterStart = full.list.filter((s) => !s.during_start_up).length;
+  check("Not counted as a stall: the figure is one fewer than listed after starting",
+    full.stalls === listedAfterStart - 1, [full.stalls, listedAfterStart]);
   ({ root } = await open("full", { change: { today: (reply) => { reply.stalls = 900; } } }));
-  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 14 of 903", text(root.querySelector("h2")));
+  // The title's total holds the waits for the workers listed with the
+  // stalls (rule LOOP-13).
+  check("More stalls than listed: the title says so", text(root.querySelector("h2")) === "Today's Stalls: the newest 15 of 904", text(root.querySelector("h2")));
 
   console.log("An empty day, Monitoring off, and no figures");
   ({ root, errors } = await open("empty"));

@@ -160,6 +160,8 @@ function periodOf(house, period = "today") {
     kind: reply.causes[row[3]].kind,
     library: row[4] >= 0 ? reply.libraries[row[4]] : null,
     automations: row[5].map((i) => reply.automations[i]),
+    waiting: row[7] || 0,
+    workers: row[8] === 1,
   }));
   return reply;
 }

@@ -30,9 +30,12 @@ const count = (test) => list.filter(test).length;
   check("The chip names the choice", text(chip(root, "Longer Than")).startsWith("Longer Than 0.5 s"));
   check("The chip shows it is set", chip(root, "Longer Than").classList.contains("set"));
   check("The list keeps only those", stallRows(root).length === count((s) => s.seconds >= 0.5), stallRows(root).length);
-  const startingKept = count((s) => s.seconds >= 0.5 && s.during_start_up);
-  check("The count line, with those while starting", text(root.querySelector(".list .summary"))
-    === `${count((s) => s.seconds >= 0.5)} of ${list.length} stalls, ${startingKept ? `${startingKept} while Home Assistant started, ` : ""}newest first.`,
+  const startingKept = count((s) => s.seconds >= 0.5 && s.during_start_up && !s.workers);
+  const busyKept = count((s) => s.seconds >= 0.5 && s.workers);
+  check("The house's list has a wait for the workers over 0.5 s", busyKept === 1, busyKept);
+  // A wait for the workers is listed, but is not a stall (rule LOOP-13).
+  check("The count line, with the waits for the workers and those while starting", text(root.querySelector(".list .summary"))
+    === `${count((s) => s.seconds >= 0.5)} of ${list.length} listed, ${busyKept} wait for busy workers, ${startingKept ? `${startingKept} while Home Assistant started, ` : ""}newest first.`,
   text(root.querySelector(".list .summary")));
 
   console.log("Kind, counted with Longer Than set");
@@ -40,7 +43,9 @@ const count = (test) => list.filter(test).length;
   await settle();
   items = menuItems(root);
   const kinds = Object.fromEntries(items.map((item) => [item.label, item]));
-  check("Eight kinds and All", items.length === 9, items.map((item) => item.label));
+  check("Nine kinds and All, Workers Busy among them", items.length === 10 && items.some((item) => item.label === "Workers Busy"), items.map((item) => item.label));
+  check("Workers Busy counted over 0.5 s, and not as work piling up", kinds["Workers Busy"].count === busyKept
+    && kinds["Work Piling Up"].count === count((s) => s.seconds >= 0.5 && s.waiting > 0 && !s.workers), [kinds["Workers Busy"].count, kinds["Work Piling Up"].count]);
   check("Integration counted over 0.5 s", kinds.Integration.count === count((s) => s.seconds >= 0.5 && s.kind === "integration"), kinds.Integration.count);
   check("While starting counted over 0.5 s", kinds["While Starting"].count === count((s) => s.seconds >= 0.5 && s.during_start_up), kinds["While Starting"].count);
   check("A kind with none over 0.5 s is greyed", kinds["Not Known"].count === 0 && kinds["Not Known"].disabled, kinds["Not Known"]);

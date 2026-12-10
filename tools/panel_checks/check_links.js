@@ -49,10 +49,16 @@ const nameLink = (row) => { const first = causeCell(row).firstElementChild; retu
   console.log("The count line");
   ({ root } = await open("full"));
   const all = periodOf("full").list.length;
-  const startingAll = periodOf("full").list.filter((s) => s.during_start_up).length;
+  const startingAll = periodOf("full").list.filter((s) => s.during_start_up && !s.workers).length;
+  const busyAll = periodOf("full").list.filter((s) => s.workers).length;
   check("The house's list has stalls while starting", startingAll > 0);
-  check("How many, how many while starting, and in what order", text(root.querySelector(".list .summary"))
-    === `${all} stalls, ${startingAll} while Home Assistant started, newest first.`, text(root.querySelector(".list .summary")));
+  check("How many, the waits for the workers, how many while starting, and in what order", text(root.querySelector(".list .summary"))
+    === `${all} listed, ${busyAll} wait for busy workers, ${startingAll} while Home Assistant started, newest first.`, text(root.querySelector(".list .summary")));
+  ({ root } = await open("full", { change: { today: (reply) => {
+    reply.rows = reply.rows.filter((row) => row[8] !== 1); reply.workers_busy = 0;
+  } } }));
+  check("With no waits for the workers, the line counts stalls", text(root.querySelector(".list .summary"))
+    === `${all - busyAll} stalls, ${startingAll} while Home Assistant started, newest first.`, text(root.querySelector(".list .summary")));
   const sort = (words) => [...root.querySelectorAll("button.sort")].find((b) => text(b).startsWith(words));
   sort("Length").click();
   await settle();

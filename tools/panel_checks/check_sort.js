@@ -52,7 +52,7 @@ const kinds = (root) => rows(root).map((row) => (row.classList.contains("event")
   await choose(root, "Any Length", "Longer Than 0.5 s");
   heading(root, "Length").click();
   await settle();
-  check("Only the chosen, longest first", seconds(root).join("|") === "1.42 s|1.00 s|0.71 s|0.62 s|0.50 s", seconds(root));
+  check("Only the chosen, longest first", seconds(root).join("|") === "1.42 s|1.00 s|0.80 s|0.71 s|0.62 s|0.50 s", seconds(root));
 
   finish();
 })();
