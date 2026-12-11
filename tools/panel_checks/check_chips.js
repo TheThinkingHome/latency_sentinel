@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_chips.js, Version: 0.0.6 (2026-12-10)
+// File: tools/panel_checks/check_chips.js, Version: 0.0.6 (2026-12-11)
 // Panel checks: the three chips above today's list (rule DASH-06). Each
 // choice counts the stalls it would list with the other chips as they
 // are set; a choice with none is greyed; the list then says how many it
@@ -70,7 +70,7 @@ const count = (test) => list.filter(test).length;
   const groups = items.filter((item) => item.label.startsWith("Lines: "));
   check("After the causes, each group of lines there is, in the key's order",
     groups.map((item) => item.label).join("|")
-      === "Lines: Home Assistant|Lines: Integrations|Lines: Problems|Lines: Backups|Lines: Database|Lines: Updates|Lines: Worker Threads Busy",
+      === "Lines: Home Assistant|Lines: Integrations|Lines: Problems|Lines: Backups|Lines: Database|Lines: Updates|Lines: Commands|Lines: Worker Threads Busy",
     groups.map((item) => [item.label, item.count]));
   check("A wait for the workers is no cause's", !causes.some((item) => item.label === "Zigbee Home Automation" && item.count > 1),
     causes.map((item) => [item.label, item.count]));

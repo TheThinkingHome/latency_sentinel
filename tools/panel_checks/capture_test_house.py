@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-10)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-11)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -34,7 +34,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.latency_sentinel import events, updates
+from custom_components.latency_sentinel import commands, events, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.cause import (
     ANOTHER_THREAD,
@@ -190,6 +190,10 @@ def _fill(hass: HomeAssistant, watch) -> None:
     log.note(updates.FAILING, "zha", "switch.bath_main_lights|failed", at=hue[2].ended - timedelta(seconds=8))
     log.note(updates.WORKING, "zha", "switch.bath_main_lights|144|85800000", at=hue[2].ended - timedelta(seconds=6))
     log.note(events.BACKUP_FINISHED, at=hue[2].ended - timedelta(seconds=5))
+    log.note(
+        commands.HELD, "zha", "light.porch|device-1|automation.porch_lights|2300|0|100|400|hue|2200|0|0",
+        at=hue[2].ended - timedelta(seconds=4),
+    )
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6
     watch.budget.measured_seconds = 900

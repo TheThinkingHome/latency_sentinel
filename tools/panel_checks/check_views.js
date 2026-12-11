@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-10)
+// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-11)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
 // a stall said beside it (rule CAUSE-08), and events left out while a chip
@@ -188,7 +188,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Every line has a group's colour", lineRows.every((r) => [...r.querySelector("td.what").classList].some((c) => c.startsWith("g-"))));
   const keyNames = [...root.querySelectorAll(".key span")].map(text);
   check("The key names each group shown, in its order",
-    keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Updates|Worker Threads Busy"
+    keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Updates|Commands|Worker Threads Busy"
     && groupsShown.length === keyNames.length, [keyNames, groupsShown]);
   const lineOf = (words) => lineRows.find((r) => text(r.children[2]).startsWith(words));
   const recorder = lineOf("History ");
@@ -206,6 +206,23 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     && working && text(working.children[2]) === "Zigbee Home Automation updating switch.bath_main_lights again, after 144 failures over 23 h 50 min"
     && failing.children[2].classList.contains("g-updates") && working.children[2].classList.contains("g-updates"),
     [failing && text(failing.children[2]), working && text(working.children[2])]);
+  const command = lineOf("Command to ");
+  check("A command Home Assistant held, in words, as a Commands line",
+    command && text(command.children[2]) === "Command to light.porch from automation.porch_lights took 2.30 s: "
+      + "0.10 s in Home Assistant, 2.20 s waiting for Zigbee Home Automation, up to 0.40 s of it held by Philips Hue"
+    && command.children[2].classList.contains("g-commands"), command && text(command.children[2]));
+  // Each group keeps its own colour, told apart side by side
+  // (rule DASH-19).
+  const styles = [...root.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+  const lineColour = (group) => (styles.match(new RegExp(`\\.g-${group}\\s*\\{\\s*--line:\\s*([^;]+);`)) || [])[1];
+  const colours = Object.fromEntries(["home_assistant", "integrations", "problems", "backups", "database", "updates", "commands", "workers"]
+    .map((g) => [g, lineColour(g)]));
+  check("Each group's colour: Problems brown, Integrations deep orange, Updates pink, Commands amber",
+    colours.problems === "#795548" && colours.integrations === "#ff5722" && colours.commands === "#ffc107"
+    && colours.updates === "var(--pink-color, #e91e63)" && colours.home_assistant === "var(--info-color, #039be5)"
+    && colours.backups === "var(--success-color, #43a047)" && colours.database === "var(--teal-color, #009688)"
+    && colours.workers === "var(--purple-color, #9c27b0)", colours);
+  check("No two groups share a colour", new Set(Object.values(colours)).size === 8, colours);
   await choose(root, "What Was Running", "Lines: Database");
   check("A group chosen: only its lines", rows(root).length === 1 && text(rows(root)[0].children[2]).startsWith("History "),
     rows(root).map((r) => text(r.children[2])));
