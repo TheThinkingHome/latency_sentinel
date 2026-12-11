@@ -1,0 +1,307 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_commands.py, Version: 0.0.6 (2026-12-11)
+
+"""Commands Home Assistant held: each command timed in three parts, its
+turn, Home Assistant's own code and the wait outside; listed only when
+Home Assistant held it; never in the way of a command (rule LOOP-16)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from homeassistant.core import Context, HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import service as service_helper
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from custom_components.latency_sentinel import commands
+from custom_components.latency_sentinel.automations import _Waiting
+from custom_components.latency_sentinel.cause import Cause
+from custom_components.latency_sentinel.figures import _command_words, _event_words
+
+ORIGINAL = Entity.__dict__["async_request_call"]
+HUE = Cause("hue", "aiohue", ("hue/light.py:10 update",), 3)
+ZHA = Cause("zha", "zigpy", ("zha/light.py:10 turn_on",), 3)
+
+
+def _burn(seconds: float) -> None:
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        pass
+
+
+class _Device(Entity):
+    """A device's entity: its command runs Home Assistant's code for so
+    long, waits outside so long, then fails or not."""
+
+    _attr_should_poll = False
+
+    def __init__(self, hass: HomeAssistant, entity_id: str = "light.porch") -> None:
+        self.hass = hass
+        self.entity_id = entity_id
+        self.platform = SimpleNamespace(platform_name="zha")
+        self.device_entry = SimpleNamespace(id="device-1")
+        self.work = 0.0
+        self.wait = 0.0
+        self.fail = False
+        self.on_worked = None
+
+    async def async_turn_on(self, **kwargs) -> None:
+        _burn(self.work)
+        if self.on_worked is not None:
+            self.on_worked()
+        await asyncio.sleep(self.wait)
+        if self.fail:
+            raise HomeAssistantError("the device refused")
+
+
+@pytest.fixture
+def device(hass: HomeAssistant) -> _Device:
+    """One entity, reached by the action test.turn_on as any entity is."""
+    entity = _Device(hass)
+    entities = {entity.entity_id: entity}
+
+    async def turn_on(call: ServiceCall) -> None:
+        await service_helper.entity_service_call(hass, entities, "async_turn_on", call)
+
+    hass.services.async_register("test", "turn_on", turn_on)
+    return entity
+
+
+async def _send(hass: HomeAssistant, entity: Entity, context: Context | None = None) -> None:
+    await hass.services.async_call("test", "turn_on", {"entity_id": entity.entity_id}, blocking=True, context=context)
+
+
+async def _settle(hass: HomeAssistant) -> None:
+    """Past the second a command waits to be judged."""
+    await asyncio.sleep(commands.SETTLED_SECONDS + 0.3)
+    await hass.async_block_till_done()
+
+
+def _told(loaded_entry) -> list[tuple[str, list[str]]]:
+    return [
+        (h.subject, h.detail.split("|"))
+        for h in loaded_entry.runtime_data.happenings.unwritten
+        if h.kind == commands.HELD
+    ]
+
+
+async def test_commands_are_timed_while_monitoring_and_given_back_after(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    assert watch.commands.installed
+    assert Entity.__dict__["async_request_call"] is not ORIGINAL
+    watch.stop()
+    assert Entity.__dict__["async_request_call"] is ORIGINAL
+    watch.start()
+    await hass.config_entries.async_unload(loaded_entry.entry_id)
+    assert Entity.__dict__["async_request_call"] is ORIGINAL
+
+
+async def test_home_assistants_own_code_is_what_holds_it(hass: HomeAssistant, loaded_entry, device, hass_admin_user) -> None:
+    device.work = 0.6
+    device.wait = 0.3
+    # The watchdog sees the command's own code as a stall in ZHA; the
+    # same moment kept twice is counted once.
+    device.on_worked = lambda: [loaded_entry.runtime_data.record_stall(0.6, ZHA) for _ in range(2)]
+    await _send(hass, device, Context(user_id=hass_admin_user.id))
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1, told
+    integration, (entity, device_id, who, total, turn, running, held, stall, waiting, update, failed) = told[0]
+    assert (integration, entity, device_id, who) == ("zha", "light.porch", "device-1", commands.PERSON)
+    assert 600 <= int(running) < 900, told
+    assert int(turn) < 100 and 300 <= int(waiting) < 450
+    # A stall inside its own running time is its own, not one that held it.
+    assert int(held) < 100, told
+    assert (update, failed) == ("0", "0")
+    assert abs(int(total) - int(turn) - int(running) - int(waiting)) <= 2
+
+
+async def test_a_long_wait_outside_is_counted_not_listed(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.wait = 0.7
+    await _send(hass, device)
+    await _settle(hass)
+    assert _told(loaded_entry) == []
+    day = loaded_entry.runtime_data.commands.today["zha"]
+    assert (day.commands, day.held) == (1, 0)
+    assert day.longest_seconds >= 0.7
+
+
+async def test_a_stall_overlapping_the_wait_is_told_as_at_most(hass: HomeAssistant, loaded_entry, device) -> None:
+    watch = loaded_entry.runtime_data
+    device.wait = 0.8
+
+    async def stall_while_it_waits() -> None:
+        await asyncio.sleep(0.7)
+        watch.record_stall(0.6, HUE)
+
+    side = hass.async_create_task(stall_while_it_waits())
+    await _send(hass, device)
+    await side
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1, told
+    _, (_, _, _, _, _, running, held, stall, waiting, _, _) = told[0]
+    assert stall == "hue"
+    assert 550 <= int(held) <= 650, told
+    assert int(held) <= int(waiting)
+    assert int(running) < 100
+
+
+async def test_a_stall_after_the_answer_held_nothing(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.wait = 0.6
+    await _send(hass, device)
+    await asyncio.sleep(0.5)
+    loaded_entry.runtime_data.record_stall(0.4, HUE)
+    await _settle(hass)
+    assert _told(loaded_entry) == []
+
+
+async def test_the_wait_for_its_turn_is_home_assistants(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.parallel_updates = asyncio.Semaphore(1)
+    device.wait = 0.6
+    await asyncio.gather(_send(hass, device), _send(hass, device))
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1, told
+    _, (_, _, _, total, turn, _, _, _, waiting, _, _) = told[0]
+    assert 550 <= int(turn) < 900, told
+    assert int(waiting) >= 550
+    assert loaded_entry.runtime_data.commands.today["zha"].commands == 2
+
+
+async def test_a_command_sent_while_its_update_runs_says_so(hass: HomeAssistant, loaded_entry, device) -> None:
+    async def slow_fetch() -> int:
+        await asyncio.sleep(1.0)
+        return 1
+
+    coordinator = DataUpdateCoordinator(
+        hass, logging.getLogger("test"), config_entry=None, name="Test fetcher",
+        update_method=slow_fetch, update_interval=timedelta(seconds=60),
+    )
+    device.coordinator = coordinator
+    device.work = 0.6
+    refresh = hass.async_create_task(coordinator.async_refresh())
+    await asyncio.sleep(0.1)
+    await _send(hass, device)
+    await refresh
+    await coordinator.async_shutdown()
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][1][9] == "1", told
+
+
+async def test_who_sent_it_is_the_run_with_its_context(hass: HomeAssistant, loaded_entry, device) -> None:
+    watch = loaded_entry.runtime_data
+    context = Context()
+    watch.automations._waiting["porch"] = _Waiting(
+        "automation", "porch", None, context.id, "automation.porch_lights", "Porch lights", dt_util.utcnow(), 0.0
+    )
+    device.work = 0.6
+    await _send(hass, device, context)
+    await _settle(hass)
+    assert _told(loaded_entry)[0][1][2] == "automation.porch_lights"
+
+
+async def test_a_failing_command_still_fails_and_is_told(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.work = 0.6
+    device.fail = True
+    with pytest.raises(HomeAssistantError, match="the device refused"):
+        await _send(hass, device)
+    await _settle(hass)
+    assert _told(loaded_entry)[0][1][10] == "1"
+
+
+async def test_a_cancelled_command_is_cancelled(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.wait = 5.0
+    task = hass.async_create_task(_send(hass, device))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_a_fault_in_the_stopwatch_never_stops_a_command(hass: HomeAssistant, loaded_entry, device, monkeypatch) -> None:
+    def broken(*args, **kwargs) -> None:
+        raise RuntimeError("bookkeeping fault")
+
+    monkeypatch.setattr(loaded_entry.runtime_data.commands, "_command_ended", broken)
+    monkeypatch.setattr(loaded_entry.runtime_data.commands, "_updating", broken)
+    device.wait = 0.01
+    await _send(hass, device)
+
+
+async def test_a_place_not_as_expected_is_left_alone_and_said_once(
+    hass: HomeAssistant, loaded_entry, monkeypatch, caplog
+) -> None:
+    watch = loaded_entry.runtime_data
+    watch.stop()
+    monkeypatch.setattr(commands, "PLACE", ("homeassistant.helpers.entity", "Entity", "no_such_place"))
+    watch.start()
+    watch.stop()
+    watch.start()
+    assert Entity.__dict__["async_request_call"] is ORIGINAL
+    assert not watch.commands.installed
+    assert caplog.text.count("could not time Entity.no_such_place") == 1
+
+
+async def test_past_the_days_lines_a_held_command_is_counted_not_listed(hass: HomeAssistant, loaded_entry, device) -> None:
+    watch = loaded_entry.runtime_data
+    watch.commands.lines_today = commands.LINES_PER_DAY
+    device.work = 0.6
+    await _send(hass, device)
+    await _settle(hass)
+    assert _told(loaded_entry) == []
+    assert watch.commands.today["zha"].held == 1
+    watch.commands.new_day()
+    assert watch.commands.today == {} and watch.commands.lines_today == 0
+
+
+async def test_the_diagnostics_carry_todays_commands(hass: HomeAssistant, loaded_entry, device) -> None:
+    from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+    device.wait = 0.01
+    await _send(hass, device)
+    diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert diagnostics["commands_today"]["timing_commands"] is True
+    assert diagnostics["commands_today"]["integrations"]["zha"]["commands"] == 1
+
+
+def test_commands_are_told_in_plain_words() -> None:
+    names = {"hue": "Philips Hue"}
+    assert _command_words("ZHA", "light.porch|d|automation.porch_lights|2300|0|100|400|hue|2200|0|0", names) == (
+        "Command to light.porch from automation.porch_lights took 2.30 s: 0.10 s in Home Assistant, "
+        "2.20 s waiting for ZHA, up to 0.40 s of it held by Philips Hue"
+    )
+    assert _command_words("ZHA", "light.porch|d|person|1300|600|100|0||600|1|1") == (
+        "Command to light.porch from a person failed after 1.30 s: 0.70 s in Home Assistant "
+        "(0.60 s waiting its turn), 0.60 s waiting for ZHA, sent while its update was running"
+    )
+    assert _command_words("TP-Link", "switch.kettle|||800|0|700|0||100|0|0") == (
+        "Command to switch.kettle took 0.80 s: 0.70 s in Home Assistant, 0.10 s waiting for TP-Link"
+    )
+    assert _event_words(commands.HELD, "ZHA", "x") == "A command to ZHA held"
+
+
+def test_stalls_overlapping_each_other_are_counted_once() -> None:
+    from custom_components.latency_sentinel.loop_watch import Stall
+
+    began = dt_util.utcnow()
+    ended = began + timedelta(seconds=2)
+    stalls = [
+        Stall(began + timedelta(seconds=1.0), 0.5, False, HUE),
+        Stall(began + timedelta(seconds=1.2), 0.5, False, ZHA),
+        Stall(began + timedelta(seconds=3.0), 0.5, False, HUE),
+    ]
+    named, seconds = commands.stall_overlap(stalls, began, ended)
+    assert named in ("hue", "zha") and seconds == pytest.approx(0.7)
