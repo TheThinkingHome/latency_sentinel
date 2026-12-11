@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 11 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -159,14 +159,16 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-19 Coloured Lines and Their Key
 
 **Each line in the Stalls list that is not a stall has a coloured bar at its left, by group, and a key above the list names the groups shown.** James, 10 December 2026: "I think that we should colorcode the vertical lines and put a key on the page for what each color means."
-- **The groups and their colours,** each the theme's own, so they suit a dark theme and a light one:
+- **The groups and their colours,** each the theme's own, so they suit a dark theme and a light one, except Problems, Integrations and Commands, chosen by James to tell apart side by side (11 December 2026):
   - Home Assistant (blue): started, stopping, a restart or stop asked for, Monitoring switched on or off, an update or step back of Home Assistant itself.
-  - Integrations (grey): loaded, slow to set up, unloaded, reloaded, updated, installed or removed.
-  - Problems (red): an integration failing to load or unload, the recorder stopping.
+  - Integrations (deep orange, #ff5722): loaded, slow to set up, unloaded, reloaded, updated, installed or removed. Grey read like the brown of Problems on a light theme, and material orange like the theme's warning colour (James, 11 December 2026: "not material orange. that is too similar").
+  - Problems (material brown, #795548): an integration failing to load or unload, the recorder stopping. The theme's error colour read as orange beside the pink of Updates (James, 11 December 2026: "I'd only change the bar"); the bar alone carries it, so it need not be readable as text.
   - Backups (green): a backup starting and finishing.
   - Database (teal): history falling behind (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)).
   - Updates (pink): an integration's updates failing or slow, and well again (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
+  - Commands (amber, #ffc107): a command Home Assistant held (rule [LOOP-16](Rulebook__02_LOOP_Main_Loop.md#loop-16-commands-home-assistant-held)).
   - Worker Threads Busy (purple): a wait for the workers (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)).
+- **The next colours,** if another group is needed: cyan, then indigo 300 (James, 11 December 2026).
 - **The key shows only the groups on the page,** in that order, and none when the list has no such line.
 - **Worked out in the page,** from the kind of each line: it costs Home Assistant nothing.
 

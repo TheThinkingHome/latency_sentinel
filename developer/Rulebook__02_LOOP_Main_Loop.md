@@ -1,8 +1,8 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 11 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
+This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates and commands Home Assistant held, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
 ### LOOP-01 The Once-a-Second Check
 
@@ -146,3 +146,21 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Its own cost, measured on the build machine:** about 6.5 millionths of a second for each update, nothing between updates; 10,000 updates an hour cost about 0.065 s an hour. Too small to take a place on the budget's ladder (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
 
 *Proof:* [`test_updates.py`](../tests/test_updates.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### LOOP-16 Commands Home Assistant Held
+
+**A command sent to a device, such as turning on a light, passes through one place in Home Assistant on its way to the device's integration. While monitoring is on, Latency Sentinel times each command there in three parts: the wait for its turn, Home Assistant's own code running for it, and the wait for an answer from outside Home Assistant (the device, its hub, its server or the network). A command is listed when Home Assistant held it for half a second or more: its turn, its own code, and any stall that overlapped its wait, together. Time alone never lists a command: a slow device is Device Sentinel's to judge.** Ruled by James, 30 November 2026 (Latency Sentinel times Home Assistant's side of a command and names the rest, with a pointer to Device Sentinel), and 11 December 2026, 09:50 and 10:14 (the three parts, and Latency Sentinel's own update timing beside them).
+- **Its turn:** some integrations take only a few commands at once; a command waits for a free place before its integration starts it.
+- **Home Assistant's own code:** each stretch the command's code runs on the event loop is timed, from when Home Assistant resumes it to when it next waits. A stall inside one of those stretches is the command's own.
+- **Waiting outside:** what is left. A stall that overlapped the wait may have held the answer back once it arrived. Home Assistant cannot see when an answer reached the computer, so the most it can have held is told, "up to 0.40 s held by Earthquake", from the overlap less the command's own running time.
+- **Queues inside an integration:** an integration can keep its own line of commands, such as ZHA's for the Zigbee radio, or a lock it shares with its updates, such as TP-Link's. Time spent there is counted as waiting, since Latency Sentinel cannot see inside. When the entity's own update was running as the command was sent (rule [LOOP-15](#loop-15-slow-and-failing-updates)), the line says so: for an integration with such a lock, that is the wait.
+- **Who sent it:** the automation or script whose run sent it, when Latency Sentinel is timing that run (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-heard-as-it-starts-read-once-finished)), or a person, from Home Assistant's own record of who asked.
+- **What a line keeps:** the entity, its device, who sent it, the three parts, the stall's integration, whether its update was running, and whether the command failed. These are what Device Sentinel will be able to show on the device's page from 0.0.7.
+- **Judged a second after it ends,** so a stall that ended with it has been recorded first, as an automation run is (rule [AUTO-08](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-08-delayed-or-delaying)). A command shorter than half a second is only counted.
+- **At most 500 lines a day:** a long stall can hold every command sent during it; past 500, commands are still counted, not listed.
+- **Counted for the day:** each integration's commands, those held, and the longest, in the diagnostics download. Not kept in the database: the lines are.
+- **Never in the way:** the stopwatch changes nothing a command does; errors and a cancelled command pass through unchanged, and its own bookkeeping never raises. It is put in place when monitoring starts and taken away when monitoring stops or Latency Sentinel unloads.
+- **Exact, with a safe fallback:** if the place is not as expected, it is left alone, one message in the log asks the user to report it at the issues page, and everything else is still recorded.
+- **Its own cost, measured on the build machine:** about 2 millionths of a second for each command (1.0 to 2.2 measured on the three Home Assistant versions), nothing between commands; 1,000 commands an hour cost about 0.002 s an hour. Seeing whether a command's own update is running adds nothing measurable to an update. Too small to take a place on the budget's ladder (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
+
+*Proof:* [`test_commands.py`](../tests/test_commands.py), [`check_views.js`](../tools/panel_checks/check_views.js).

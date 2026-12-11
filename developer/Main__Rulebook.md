@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook
 
-*Version: rulebook, 10 December 2026, on Latency Sentinel 0.0.6.*
+*Version: rulebook, 11 December 2026, on Latency Sentinel 0.0.6.*
 
 **What this is.** Each rule Latency Sentinel follows, in plain words, grouped by subject, one file per section. A rule says what holds today. Under it, a Proof line names the tests that check it. The rulebook is the contract the code is written to: code comments and docstrings give the reason in plain words, then cite the rule by its ID, written "(rule [CODE-07](Rulebook__11_CODE_Code_and_Tests.md#code-07-timing-tests-use-real-clocks))".
 
@@ -16,12 +16,12 @@
 
 ## Sections
 
-107 rules in all.
+108 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
 | 01 | GEN | General | not yet written | |
-| 02 | LOOP | Main Loop | 15 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
+| 02 | LOOP | Main Loop | 16 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
 | 03 | AUTO | Automations and Scripts | 10 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
 | 05 | CAUSE | Causes | 8 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
