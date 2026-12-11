@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-10)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-11)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -189,6 +189,7 @@ const GROUPS = [
   { key: "backups", label: "Backups" },
   { key: "database", label: "Database" },
   { key: "updates", label: "Updates" },
+  { key: "commands", label: "Commands" },
   { key: "workers", label: "Worker Threads Busy" },
 ];
 const groupOf = (key) => GROUPS.find((g) => g.key === key) || GROUPS[0];
@@ -394,11 +395,12 @@ const STYLE = `
   /* Each group of lines has its own colour, from Home Assistant's theme,
      named in the key above the list (rule DASH-19). */
   .g-home_assistant { --line: var(--info-color, #039be5); }
-  .g-integrations { --line: var(--secondary-text-color, #727272); }
-  .g-problems { --line: var(--error-color, #db4437); }
+  .g-integrations { --line: #ff5722; } /* deep orange: grey read like the brown beside it on a light theme (rule DASH-19) */
+  .g-problems { --line: #795548; } /* material brown: the theme's error colour read as orange beside pink (rule DASH-19) */
   .g-backups { --line: var(--success-color, #43a047); }
   .g-database { --line: var(--teal-color, #009688); }
   .g-updates { --line: var(--pink-color, #e91e63); }
+  .g-commands { --line: #ffc107; } /* amber (rule DASH-19) */
   .g-workers { --line: var(--purple-color, #9c27b0); }
   tr.event td.what[class*="g-"] { border-left-color: var(--line); }
   .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; color: var(--secondary-text-color); font-size: 13px; }
