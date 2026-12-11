@@ -15,8 +15,8 @@ It changes nothing an update does. The stopwatch's own bookkeeping never
 raises: a fault in it is dropped, so it cannot stop another
 integration's update.
 
-An update is listed when it failed or timed out, took longer than its
-own interval, or took 10 seconds or more. A source that keeps failing,
+An update is listed when it failed or timed out, or took longer than
+its own interval (10 seconds or more when it has none). A source that keeps failing,
 or keeps being slow, is told once when it starts and once when it is
 well again, with how many times between.
 """
@@ -38,8 +38,9 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-# An update this long or longer is slow whatever its interval: Home
-# Assistant's own warning point for a polled entity (rule LOOP-15).
+# An update with no interval of its own is slow from this long: Home
+# Assistant's own warning point for a polled entity (rule LOOP-15). One
+# with an interval is slow only when it took longer than it.
 SLOW_SECONDS = 10.0
 # A source's usual time is the middle of its last updates, once it has
 # had enough of them, as an automation's normal is (rule AUTO-05).
@@ -250,7 +251,7 @@ class UpdateWatch:
             lasted = (dt_util.utcnow() - source.failing_since).total_seconds()
             self.on_line(WORKING, source.integration, f"{source.name}|{source.failures}|{round(lasted * 1000)}")
             source.failing_since = None
-        slow = seconds >= SLOW_SECONDS or (interval is not None and seconds > interval)
+        slow = seconds > interval if interval is not None else seconds >= SLOW_SECONDS
         if slow:
             day.slow += 1
             if source.slow_count == 0:

@@ -159,6 +159,7 @@ RECORDER_STEPS: dict[str, str] = {
     "cleanup": "tidying the database",
     "checking": "checking its connection to the database",
     "connecting": "connecting to the database",
+    "starting": "waiting for Home Assistant to finish starting",
     "upgrade": "upgrading the database",
     "backup": "held for a backup",
 }

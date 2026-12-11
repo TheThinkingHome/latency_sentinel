@@ -79,6 +79,7 @@ STEPS: dict[str, str] = {
     "PurgeEntitiesTask.run": "purging",
     "PerodicCleanupTask.run": "cleanup",
     "KeepAliveTask.run": "checking",
+    "Recorder._wait_startup_or_shutdown": "starting",
     "Recorder._setup_recorder": "connecting",
     "Recorder._setup_connection": "connecting",
     "Recorder._setup_run": "connecting",
