@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-11)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -24,7 +24,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import events, updates
+from . import commands, events, updates
 from .automations import AutomationRun
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
 from .budget import HAPPENED_STARTED, BudgetStep
@@ -134,6 +134,8 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return _recorder_words(name, detail)
     if kind in updates.KINDS:
         return _update_words(kind, name, detail)
+    if kind == commands.HELD:
+        return _command_words(name, detail)
     if kind == events.RECORDER_STOPPED:
         return "The recorder stopped recording: history is not saved until Home Assistant restarts"
     return kind
@@ -240,6 +242,35 @@ def _update_words(kind: str, name: str, detail: str) -> str:
     return f"{name} updates"
 
 
+def _command_words(name: str, detail: str, names: dict[str, str] | None = None) -> str:
+    """A command Home Assistant held, in words (rule LOOP-16): who sent
+    it, its time in Home Assistant, its wait for the integration, and how
+    much of that wait a stall can have held. Kept to the millisecond as
+    "entity|device|who|total|turn|running|held|stall|waiting|update|failed"."""
+    parts = detail.split("|")
+    try:
+        entity, _device, who = parts[0], parts[1], parts[2]
+        total, turn, running, held = (int(part) / 1000 for part in parts[3:7])
+        stall, waiting = parts[7], int(parts[8]) / 1000
+        update_running, failed = parts[9] == "1", parts[10] == "1"
+    except (IndexError, ValueError):
+        return f"A command to {name} held"
+    words = f"Command to {entity}"
+    if who == commands.PERSON:
+        words += " from a person"
+    elif who:
+        words += f" from {who}"
+    words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
+    if turn * 1000 >= commands.TURN_NAMED_MS:
+        words += f" ({fmt_length(turn)} waiting its turn)"
+    words += f", {fmt_length(waiting)} waiting for {name}"
+    if held > 0:
+        words += f", up to {fmt_length(held)} of it held by {(names or {}).get(stall, stall)}"
+    if update_running:
+        words += ", sent while its update was running"
+    return words
+
+
 # The groups each kind of happening is shown in, by the colour of its
 # line and the key above the list (rule DASH-19).
 GROUPS: dict[str, str] = {
@@ -265,7 +296,14 @@ GROUPS: dict[str, str] = {
     updates.WORKING: "updates",
     updates.SLOW: "updates",
     updates.USUAL_PACE: "updates",
+    commands.HELD: "commands",
 }
+
+
+def _held_by(detail: str) -> str:
+    """The integration whose stall held a command, from its kept line."""
+    parts = detail.split("|")
+    return parts[7] if len(parts) > 7 else ""
 
 
 def group_of(kind: str, subject: str) -> str:
@@ -386,6 +424,8 @@ async def async_period(
     record = await watch.async_period_record(since, until)
     domains = {stall.integration or "unknown" for stall in record.stalls}
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
+    # The integration whose stall held a command (rule LOOP-16).
+    domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
     budget = watch.budget
@@ -667,6 +707,8 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
         subject = happening.subject if happening.kind == events.RECORDER_BEHIND else names.get(happening.subject, happening.subject)
         if happening.kind == events.RECORDER_BEHIND:
             words = _recorder_words(subject, happening.detail, names)
+        elif happening.kind == commands.HELD:
+            words = _command_words(subject, happening.detail, names)
         else:
             words = _event_words(happening.kind, subject, happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):

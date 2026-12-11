@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/updates.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/updates.py, Version: 0.0.6 (2026-12-11)
 
 """Integrations' updates that are slow or fail (rule LOOP-15).
 
@@ -117,6 +117,9 @@ class UpdateWatch:
         self.today_date: str = dt_util.now().date().isoformat()
         self.finished: list[UpdateDay] = []
         self.unreadable: list[str] = []
+        # The fetchers and polled entities updating now, so a command sent
+        # to an entity meanwhile can say so (rule LOOP-16).
+        self.running: set[int] = set()
 
     # ------------------------------------------------------- the stopwatch
 
@@ -136,6 +139,7 @@ class UpdateWatch:
                 setattr(owner, name, original)
             del self._originals[key]
         self.fetchers = self.entities = False
+        self.running.clear()
 
     def _wrap(self, place: tuple[str, str, str], make: Callable[[Any], Any]) -> bool:
         module_name, class_name, name = place
@@ -159,9 +163,11 @@ class UpdateWatch:
 
         async def timed(coordinator: Any, *args: Any, **kwargs: Any) -> Any:
             started = time.monotonic()
+            watch.running.add(id(coordinator))
             try:
                 return await original(coordinator, *args, **kwargs)
             finally:
+                watch.running.discard(id(coordinator))
                 with contextlib.suppress(Exception):
                     watch._fetched(coordinator, time.monotonic() - started, args, kwargs)
 
@@ -175,16 +181,24 @@ class UpdateWatch:
                 return await original(entity, *args, **kwargs)
             started = time.monotonic()
             failed = False
+            watch.running.add(id(entity))
             try:
                 return await original(entity, *args, **kwargs)
             except Exception:
                 failed = True
                 raise
             finally:
+                watch.running.discard(id(entity))
                 with contextlib.suppress(Exception):
                     watch._entity_updated(entity, time.monotonic() - started, failed)
 
         return timed
+
+    def updating(self, entity: Any) -> bool:
+        """Whether this entity's own update, or its fetcher's, is running
+        now (rule LOOP-16)."""
+        running = self.running
+        return id(entity) in running or id(getattr(entity, "coordinator", None)) in running
 
     # --------------------------------------------------- each update, read
 

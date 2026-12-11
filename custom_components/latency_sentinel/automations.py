@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-09)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-11)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -395,6 +395,18 @@ class AutomationWatch:
         self.processor_seconds += time.perf_counter() - started
         if stalled:
             async_dispatcher_send(self.hass, SIGNAL_AUTOMATION_STALLED)
+
+    def started_by(self, context_id: str) -> str | None:
+        """The automation or script whose run has this context, if one is
+        waiting to be read or not yet written: who sent a command
+        (rule LOOP-16)."""
+        for waiting in self._waiting.values():
+            if waiting.context_id == context_id:
+                return waiting.entity_id
+        for run in (*self._pending, *reversed(self.unwritten)):
+            if run.context_id == context_id:
+                return run.entity_id
+        return None
 
     # ------------------------------------------------------------ judging
 
