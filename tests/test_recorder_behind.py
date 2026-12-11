@@ -180,6 +180,9 @@ class Recorder:
     def _commit_event_session(self):
         self.release.wait(10)
 
+    def _wait_startup_or_shutdown(self):
+        self.release.wait(10)
+
 
 class StatisticsTask:
     def run(self, instance):
@@ -213,6 +216,23 @@ def test_the_step_is_read_from_the_recorders_thread() -> None:
     finally:
         release.set()
         thread.join()
+
+
+def test_waiting_for_home_assistant_to_start_is_a_step() -> None:
+    """The recorder saves nothing until Home Assistant has started: the
+    history line after each restart (rule LOOP-14)."""
+    release = threading.Event()
+    recorder = _placed("recorder", RECORDER_CODE, {})
+    thread = _thread_held_in(recorder["Recorder"](release)._wait_startup_or_shutdown)
+    try:
+        assert recorder_step(thread) == "starting"
+    finally:
+        release.set()
+        thread.join()
+    assert _recorder_words("", "18296|18782|3168|starting") == (
+        "History 18.3 s behind for 18.8 s, 3,168 writes waiting,"
+        " while the recorder was waiting for Home Assistant to finish starting"
+    )
 
 
 def test_the_recorders_own_step_outranks_the_integration_it_calls() -> None:

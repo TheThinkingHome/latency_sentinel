@@ -12,14 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
 
 import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.latency_sentinel import events
-from custom_components.latency_sentinel.recorder_watch import marker_class, readable
-from custom_components.latency_sentinel.watchdog import LOOK_SECONDS
+from custom_components.latency_sentinel.recorder_watch import readable
 
 
 @pytest.fixture(autouse=True)
@@ -31,37 +29,38 @@ def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations) -
 async def test_the_recorder_behind_is_measured_and_told(
     recorder_mock, hass: HomeAssistant, loaded_entry
 ) -> None:
-    """A burst of changes the recorder cannot write as fast as they come:
-    how far behind it fell, measured by its markers, told once, and never
-    counted as a stall."""
+    """The recorder held 6 s while a burst of 3,000 changes comes in: how
+    far behind it fell, measured by its markers, told once, and never
+    counted as a stall. Held on purpose, so the test is never left near
+    the 5 s line by how fast the machine happens to write."""
+    from homeassistant.components.recorder.tasks import RecorderTask  # noqa: PLC0415
     from homeassistant.helpers.recorder import get_instance  # noqa: PLC0415
+
+    class HoldTheRecorder(RecorderTask):
+        commit_before = False
+
+        def run(self, instance) -> None:
+            time.sleep(6)
 
     watch = loaded_entry.runtime_data
     recorder = get_instance(hass)
     assert readable(recorder) and watch.watchdog.recorder is not None
     stalls_before = watch.today.stalls
-    sent = time.monotonic()
-    for i in range(6000):
+    held_at = time.monotonic()
+    recorder.queue_task(HoldTheRecorder())
+    for i in range(3000):
         hass.states.async_set(f"sensor.burst_{i % 300}", str(i))
         if i % 200 == 0:
             await asyncio.sleep(0)
-    marker = marker_class()
-    recorder.queue_task(marker(sent, arrived_deque := deque()))
-    for _ in range(600):
-        await asyncio.sleep(0.05)
-        if arrived_deque and not recorder.backlog and not watch.watchdog.recorder.going:
+    for _ in range(300):
+        told = [h for h in watch.happenings.unwritten if h.kind == events.RECORDER_BEHIND]
+        if told:
             break
-    await asyncio.sleep(LOOK_SECONDS * 5)
-    told = [h for h in watch.happenings.unwritten if h.kind == events.RECORDER_BEHIND]
-    waited = arrived_deque[0][1] - arrived_deque[0][0]
-    if waited < 5:
-        # The build machine wrote faster than the floor: nothing to tell.
-        assert told == [], told
-        return
+        await asyncio.sleep(0.05)
     assert len(told) == 1, told
     behind_ms, lasted_ms, peak = (int(p) for p in told[0].detail.split("|")[:3])
-    assert behind_ms / 1000 >= waited - LOOK_SECONDS * 2, (behind_ms, waited)
-    assert peak > 1000
+    assert 5900 <= behind_ms <= (time.monotonic() - held_at) * 1000, behind_ms
+    assert lasted_ms >= 5000 and peak > 1000, told[0].detail
     assert watch.today.stalls == stalls_before
 
 

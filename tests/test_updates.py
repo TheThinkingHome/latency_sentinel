@@ -285,3 +285,27 @@ async def test_yesterdays_counts_are_written_after_midnight(hass: HomeAssistant,
     assert watch.updates.finished == []
     (day,) = await watch.database.async_load_update_days(date.fromisoformat(yesterday))
     assert (day.integration, day.updates, day.failures, day.usual_seconds) == ("met", 10, 1, 0.2)
+
+
+def test_an_update_inside_its_interval_is_not_slow_however_long() -> None:
+    """Ping on a real house: every 30 s, usually 9.3 s, 11 to 19 s when a
+    host does not answer. Its data never fell behind its interval, so it
+    is never slow (rule LOOP-15)."""
+    told: list = []
+    watch = updates.UpdateWatch(lambda *line: told.append(line))
+    source = updates._Source("ping", "")
+    for seconds in (9.3, 19.0, 9.3, 11.4, 9.3, 29.9):
+        watch._judge(source, seconds, None, 30)
+    assert told == [] and watch.today["ping"].slow == 0
+    watch._judge(source, 36.9, None, 30)
+    assert [line[0] for line in told] == [updates.SLOW]
+
+
+def test_an_update_with_no_interval_is_slow_from_ten_seconds() -> None:
+    told: list = []
+    watch = updates.UpdateWatch(lambda *line: told.append(line))
+    source = updates._Source("hue", "light.porch")
+    watch._judge(source, 9.9, None, None)
+    assert told == []
+    watch._judge(source, 10.0, None, None)
+    assert [line[0] for line in told] == [updates.SLOW]
