@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.6 (2026-12-09)
+# File: tests/test_database.py, Version: 0.0.6 (2026-12-12)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -456,9 +456,9 @@ async def test_the_steps_inside_called_scripts_survive_a_restart(hass: HomeAssis
     entry = await _set_up(hass)
     watch = entry.runtime_data
     deepest = Step("sequence/2", "llmvision.image_analyzer", 5.1)
-    middle = Step("sequence/5", "script.llm_snapshot_analyzer", 5.2, False, deepest)
-    first = Step("action/0/parallel/0/sequence/0", "script.llm_process_image", 6.5, False, middle)
-    second = Step("action/5/then/0", "script.llm_video_analyzer", 6.0, True, Step("sequence/2", "llmvision.video_analyzer", 5.9))
+    middle = Step("sequence/5", "script.snapshot_check", 5.2, False, deepest)
+    first = Step("action/0/parallel/0/sequence/0", "script.front_door_snapshot", 6.5, False, middle)
+    second = Step("action/5/then/0", "script.video_check", 6.0, True, Step("sequence/2", "llmvision.video_analyzer", 5.9))
     run = AutomationRun("automation.test", "Test", dt_util.utcnow(), 0.0, 0.0, 9.0, 0.0, 9.0, first)
     run.slowest_steps = [first, second]
     before = [step.as_dict() for step in run.slowest_steps]

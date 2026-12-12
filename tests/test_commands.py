@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.0.6 (2026-12-11)
+# File: tests/test_commands.py, Version: 0.0.6 (2026-12-12)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -213,6 +213,34 @@ async def test_who_sent_it_is_the_run_with_its_context(hass: HomeAssistant, load
     assert _told(loaded_entry)[0][1][2] == "automation.porch_lights"
 
 
+async def test_a_script_an_automation_called_is_who_sent_it(hass: HomeAssistant, loaded_entry, device) -> None:
+    watch = loaded_entry.runtime_data
+    context = Context()
+    now = dt_util.utcnow()
+    watch.automations._waiting["porch"] = _Waiting(
+        "automation", "porch", None, context.id, "automation.porch_lights", "Porch lights", now, 0.0
+    )
+    watch.automations._waiting["lights_on"] = _Waiting(
+        "script", "lights_on", None, context.id, "script.lights_on", "Lights on", now + timedelta(seconds=1), 0.0
+    )
+    device.work = 0.6
+    await _send(hass, device, context)
+    await _settle(hass)
+    assert _told(loaded_entry)[0][1][2] == "script.lights_on"
+
+
+@pytest.mark.parametrize("integration", ["automation", "script"])
+async def test_commands_to_automations_and_scripts_are_left_out(
+    hass: HomeAssistant, loaded_entry, device, integration
+) -> None:
+    device.platform = SimpleNamespace(platform_name=integration)
+    device.work = 0.6
+    await _send(hass, device)
+    await _settle(hass)
+    assert _told(loaded_entry) == []
+    assert integration not in loaded_entry.runtime_data.commands.today
+
+
 async def test_a_failing_command_still_fails_and_is_told(hass: HomeAssistant, loaded_entry, device) -> None:
     device.work = 0.6
     device.fail = True
@@ -289,6 +317,9 @@ def test_commands_are_told_in_plain_words() -> None:
     )
     assert _command_words("TP-Link", "switch.kettle|||800|0|700|0||100|0|0") == (
         "Command to switch.kettle took 0.80 s: 0.70 s in Home Assistant, 0.10 s waiting for TP-Link"
+    )
+    assert _command_words("Template", "switch.porch_light|||1618|0|1618|0||0|0|0") == (
+        "Command to switch.porch_light took 1.62 s: 1.62 s in Home Assistant"
     )
     assert _event_words(commands.HELD, "ZHA", "x") == "A command to ZHA held"
 

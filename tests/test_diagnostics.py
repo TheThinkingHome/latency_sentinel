@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_diagnostics.py, Version: 0.0.5 (2026-12-07)
+# File: tests/test_diagnostics.py, Version: 0.0.6 (2026-12-12)
 
 """The diagnostics download: the record, its own cost, and nothing that
 identifies a household (rules STOR-02, LOOP-08)."""
@@ -69,7 +69,7 @@ async def test_times_are_in_utc(hass: HomeAssistant, loaded_entry) -> None:
 
 
 async def test_it_names_no_place_or_person(hass: HomeAssistant, loaded_entry) -> None:
-    await hass.config.async_update(location_name="The Panorama", latitude=-4.0, longitude=-79.2)
+    await hass.config.async_update(location_name="Hilltop Cottage", latitude=47.37, longitude=8.54)
     text = json.dumps(await _download(hass, loaded_entry))
-    for private in ("Panorama", "-79.2", "latitude", "location", "hostname", "user", "config_dir"):
+    for private in ("Hilltop", "8.54", "latitude", "location", "hostname", "user", "config_dir"):
         assert private not in text

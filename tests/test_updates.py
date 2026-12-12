@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_updates.py, Version: 0.0.6 (2026-12-10)
+# File: tests/test_updates.py, Version: 0.0.6 (2026-12-12)
 
 """Integrations' updates that are slow or fail: timed in both places Home
 Assistant runs them, told once when they start and once when they are
@@ -148,7 +148,7 @@ class _Polled(Entity):
 
     def __init__(self, fail: bool) -> None:
         self.fail = fail
-        self.entity_id = "switch.bath_main_lights"
+        self.entity_id = "switch.porch_light"
 
     async def async_update(self) -> None:
         if self.fail:
@@ -167,8 +167,8 @@ async def test_a_polled_entity_failing_is_named_and_its_error_still_reaches_home
     entity.fail = False
     await entity.async_device_update(warning=False)
     told = _told(loaded_entry)
-    assert told[0] == (updates.FAILING, "tplink", "switch.bath_main_lights|failed")
-    assert told[1][0] == updates.WORKING and told[1][2].startswith("switch.bath_main_lights|2|")
+    assert told[0] == (updates.FAILING, "tplink", "switch.porch_light|failed")
+    assert told[1][0] == updates.WORKING and told[1][2].startswith("switch.porch_light|2|")
 
 
 async def test_an_entity_that_is_not_polled_is_not_timed(hass: HomeAssistant, loaded_entry) -> None:
@@ -234,14 +234,14 @@ async def test_the_diagnostics_carry_todays_updates(hass: HomeAssistant, loaded_
 
 
 def test_updates_are_told_in_plain_words() -> None:
-    assert _update_words(updates.FAILING, "TP-Link", "switch.bath_main_lights|failed") == (
-        "TP-Link could not update switch.bath_main_lights"
+    assert _update_words(updates.FAILING, "TP-Link", "switch.porch_light|failed") == (
+        "TP-Link could not update switch.porch_light"
     )
     assert _update_words(updates.FAILING, "Fully Kiosk Browser", "|timed_out") == (
         "Fully Kiosk Browser timed out fetching its data"
     )
-    assert _update_words(updates.WORKING, "TP-Link", "switch.bath_main_lights|144|85800000") == (
-        "TP-Link updating switch.bath_main_lights again, after 144 failures over 23 h 50 min"
+    assert _update_words(updates.WORKING, "TP-Link", "switch.porch_light|144|85800000") == (
+        "TP-Link updating switch.porch_light again, after 144 failures over 23 h 50 min"
     )
     assert _update_words(updates.WORKING, "Met", "|1|62000") == "Met fetching its data again, after 1 failure over 1 min 2 s"
     assert _update_words(updates.SLOW, "Hue", "|12400|10000|800") == (
