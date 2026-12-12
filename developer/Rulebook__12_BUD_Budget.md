@@ -1,13 +1,13 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 7 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
 ### BUD-01 The Budget
 
 **Latency Sentinel may use at most a set amount of processor time: "Processor Time Budget" on the settings screen, in seconds an hour, from 5 to 120, 20 by default.** 20 seconds an hour is about half of one percent of one processor core, and the settings screen says so once. A change takes effect at once (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
-- **Why 20:** on The Panorama, watching at full detail cost 5.5 to 7.1 seconds an hour (December 2026). 20 leaves room for a busier house before anything gives way.
+- **Why 20:** in the developer's house, watching at full detail cost 5.5 to 7.1 seconds an hour (December 2026). 20 leaves room for a busier house before anything gives way.
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_settings.py`](../tests/test_settings.py).
 

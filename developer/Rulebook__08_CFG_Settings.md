@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -49,7 +49,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-06 A Retired Sensor Is Cleared Away
 
-**When a sensor is renamed, Latency Sentinel removes the old entity at start-up, and once Home Assistant has started, clears its long-term statistics.** Otherwise the old sensor stays "Unavailable" for good, and Home Assistant keeps its statistics with no entity to show them, which Spook reports as orphaned (The Panorama, 6 December 2026).
+**When a sensor is renamed, Latency Sentinel removes the old entity at start-up, and once Home Assistant has started, clears its long-term statistics.** Otherwise the old sensor stays "Unavailable" for good, and Home Assistant keeps its statistics with no entity to show them, which Spook reports as orphaned (the developer's house, 6 December 2026).
 - **Retired so far:** "Late automations today", renamed "Automations delayed or delaying today" within 0.0.3 (rule [CFG-03](#cfg-03-the-sensors)).
 - **The statistics go too** when the entity was already deleted by hand, found by the name Home Assistant gave it.
 - **Nothing that exists again is touched:** statistics are cleared only when no entity and no state carries the old name.
