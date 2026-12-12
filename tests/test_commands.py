@@ -127,6 +127,35 @@ async def test_home_assistants_own_code_is_what_holds_it(hass: HomeAssistant, lo
     assert abs(int(total) - int(turn) - int(running) - int(waiting)) <= 2
 
 
+async def test_the_sender_of_a_long_command_that_writes_its_state_is_kept(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """A live test: a voice satellite's announcement waited 12.8 s and the
+    satellite wrote its state as it spoke; Home Assistant clears the
+    entity's record of the call once it is over 5 s old, so the sender was
+    lost when read at the end (rule LOOP-16)."""
+    watch = loaded_entry.runtime_data
+    context = Context()
+    watch.automations._waiting["speak"] = _Waiting(
+        "automation", "speak", None, context.id, "automation.speak_events", "Speak events",
+        dt_util.utcnow() - timedelta(seconds=1), 0.0,
+    )
+    device.work = 0.6
+    device.wait = 0.4
+
+    def spoke() -> None:
+        # While it waits, the state written over 5 s after the call: what
+        # Home Assistant then does to the record (Entity._async_write_ha_state).
+        device._context = device._context_set = None
+
+    device.on_worked = lambda: hass.loop.call_later(0.2, spoke)
+    await _send(hass, device, context)
+    await _settle(hass)
+    assert device._context is None
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][1][2] == "automation.speak_events", told
+
+
 async def test_a_long_wait_outside_is_counted_not_listed(hass: HomeAssistant, loaded_entry, device) -> None:
     device.wait = 0.7
     await _send(hass, device)
