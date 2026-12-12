@@ -25,7 +25,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from custom_components.latency_sentinel import commands
-from custom_components.latency_sentinel.automations import _Waiting
+from custom_components.latency_sentinel.automations import TRACE_DATA, _Waiting
 from custom_components.latency_sentinel.cause import Cause
 from custom_components.latency_sentinel.figures import _command_words, _event_words
 
@@ -263,6 +263,34 @@ async def test_a_script_started_while_a_command_waits_did_not_send_it(
     assert len(told) == 1 and told[0][1][2] == "script.held_command", told
 
 
+async def test_a_script_that_finished_before_the_command_did_not_send_it(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """A live test: a script the sender called and waited for started
+    later than the sender and shares its context, but had finished
+    before the command was sent."""
+    watch = loaded_entry.runtime_data
+    context = Context()
+    now = dt_util.utcnow()
+    watch.automations._waiting["run"] = _Waiting(
+        "script", "run", "1", context.id, "script.stalls_run", "Stalls run", now - timedelta(seconds=8), 0.0
+    )
+    watch.automations._waiting["hold"] = _Waiting(
+        "script", "hold", "2", context.id, "script.hold_home_assistant", "Hold", now - timedelta(seconds=7), 0.0
+    )
+    finished = SimpleNamespace(
+        context=context,
+        as_short_dict=lambda: {"state": "stopped", "timestamp": {"finish": now - timedelta(seconds=5)}},
+    )
+    running = SimpleNamespace(context=context, as_short_dict=lambda: {"state": "running", "timestamp": {}})
+    hass.data[TRACE_DATA] = {"hold": {"2": finished}, "run": {"1": running}}
+    device.work = 0.6
+    await _send(hass, device, context)
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][1][2] == "script.stalls_run", told
+
+
 @pytest.mark.parametrize("integration", ["automation", "script"])
 async def test_commands_to_automations_and_scripts_are_left_out(
     hass: HomeAssistant, loaded_entry, device, integration
@@ -370,3 +398,23 @@ def test_stalls_overlapping_each_other_are_counted_once() -> None:
     ]
     named, seconds = commands.stall_overlap(stalls, began, ended)
     assert named in ("hue", "zha") and seconds == pytest.approx(0.7)
+
+
+async def test_a_command_late_in_a_busy_day_is_still_judged(hass: HomeAssistant, loaded_entry, device) -> None:
+    """The 200th stall of the day is no limit (rule LOOP-07): a stall
+    after it still holds a command."""
+    watch = loaded_entry.runtime_data
+    for _ in range(250):
+        watch.record_stall(0.2, HUE)
+    device.wait = 0.8
+
+    async def stall_while_it_waits() -> None:
+        await asyncio.sleep(0.7)
+        watch.record_stall(0.6, HUE)
+
+    side = hass.async_create_task(stall_while_it_waits())
+    await _send(hass, device)
+    await side
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][1][7] == "hue", told

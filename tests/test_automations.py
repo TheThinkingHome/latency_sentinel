@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.6 (2026-12-10)
+# File: tests/test_automations.py, Version: 0.0.6 (2026-12-12)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -285,6 +285,22 @@ async def test_a_stall_from_elsewhere_delays_the_run(hass: HomeAssistant, loaded
     assert state.attributes["automation"] == "automation.test_five"
     assert "slow_one" in state.attributes["delayed_by"].split(", ")
     assert state.attributes["delaying"] is None
+
+
+async def test_a_run_late_in_a_busy_day_is_still_delayed(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """Past the day's 200th stall a run is still judged against its
+    stalls (rule LOOP-07)."""
+    from custom_components.latency_sentinel.cause import Cause
+
+    busy = Cause("hue", "aiohue", ("hue/light.py:10 update",), 3)
+    for _ in range(250):
+        loaded_entry.runtime_data.record_stall(0.2, busy)
+    await _automations(hass, _automation("five", [{"action": "test.slow"}]))
+    await asyncio.sleep(0.3)
+    slow_service["seconds"] = 0.8
+    hass.loop.call_later(0.1, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 1.8)
+    assert "slow_one" in loaded_entry.runtime_data.automations.slowest_today.delayed_by
 
 
 async def test_a_stall_in_the_runs_own_step_is_one_it_caused(hass: HomeAssistant, loaded_entry) -> None:

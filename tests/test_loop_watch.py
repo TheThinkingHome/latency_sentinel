@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
+import pytest
 from homeassistant.core import CoreState, HomeAssistant
 
 from custom_components.latency_sentinel.cause import UNKNOWN
 from custom_components.latency_sentinel.watchdog import LOOK_SECONDS
 from custom_components.latency_sentinel.const import STALLS_KEPT_PER_DAY
+from custom_components.latency_sentinel import loop_watch
 from custom_components.latency_sentinel.loop_watch import LoopWatch
 
 from .conftest import QUICK_INTERVAL_SECONDS
@@ -144,12 +146,23 @@ async def test_unloading_leaves_nothing_scheduled(hass: HomeAssistant, loaded_en
     assert watch.monitoring is False
 
 
-async def test_the_list_of_stalls_is_capped(hass: HomeAssistant, loaded_entry) -> None:
+async def test_the_list_of_stalls_is_capped(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    """Today's stalls are held up to the limit, the newest kept, and every
+    stall still counted (rule LOOP-07)."""
+    monkeypatch.setattr(loop_watch, "STALLS_HELD_PER_DAY", STALLS_KEPT_PER_DAY)
+    watch = _watch(loaded_entry)
+    for index in range(STALLS_KEPT_PER_DAY + 25):
+        watch.record_stall(0.2 + index / 10000, UNKNOWN)
+    assert len(watch.today_stalls) == STALLS_KEPT_PER_DAY
+    assert watch.today_stalls[-1].seconds == pytest.approx(0.2 + (STALLS_KEPT_PER_DAY + 24) / 10000)
+    assert watch.today.stalls == STALLS_KEPT_PER_DAY + 25
+
+
+async def test_the_day_holds_more_stalls_than_the_download_lists(hass: HomeAssistant, loaded_entry) -> None:
     watch = _watch(loaded_entry)
     for _ in range(STALLS_KEPT_PER_DAY + 25):
         watch.record_stall(0.2, UNKNOWN)
-    assert len(watch.today_stalls) == STALLS_KEPT_PER_DAY
-    assert watch.today.stalls == STALLS_KEPT_PER_DAY + 25
+    assert len(watch.today_stalls) == STALLS_KEPT_PER_DAY + 25
 
 
 async def test_each_check_counts_its_own_cost(hass: HomeAssistant, loaded_entry) -> None:

@@ -264,17 +264,17 @@ async def test_a_cause_that_is_no_integration_keeps_its_own_name(
 async def test_the_list_reads_past_the_days_limit_held_in_memory(
     hass: HomeAssistant, loaded_entry, hass_ws_client, monkeypatch
 ) -> None:
-    """The record in memory stops at the day's limit (rule LOOP-07); the
-    file does not, so the page counts every stall."""
+    """Memory holds the day's newest stalls up to its limit (rule LOOP-07);
+    the file holds them all, so the page counts every stall."""
     from custom_components.latency_sentinel import loop_watch
 
-    monkeypatch.setattr(loop_watch, "STALLS_KEPT_PER_DAY", 2)
+    monkeypatch.setattr(loop_watch, "STALLS_HELD_PER_DAY", 2)
     watch = loaded_entry.runtime_data
     for seconds in (0.2, 0.3, 0.4):
         watch.record_stall(seconds, HUE)
     await watch.async_write()
     watch.record_stall(0.5, HUE)
-    assert len(watch.today_stalls) == 2
+    assert [stall.seconds for stall in watch.today_stalls] == [0.4, 0.5]
     today = (await _period(await hass_ws_client(hass)))["result"]
     assert today["stalls"] == 4
     assert today["held_seconds"] == pytest.approx(1.4)
