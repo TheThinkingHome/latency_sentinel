@@ -335,6 +335,25 @@ async def test_a_stall_in_the_runs_own_step_is_one_it_caused(hass: HomeAssistant
     assert run.delayed_by == []
 
 
+async def test_a_stall_in_the_integration_behind_the_entity_is_one_it_caused(hass: HomeAssistant, loaded_entry) -> None:
+    """A live test: a `switch.turn_on` step on a template switch whose
+    turn-on renders a heavy template stalls in Template, not Switch; the
+    run caused it (rule AUTO-08)."""
+    heavy = (
+        "{% set ns = namespace(n=0) %}{% for i in range(1000) %}{% for j in range(1000) %}"
+        "{% set ns.n = ns.n + 1 %}{% endfor %}{% endfor %}{{ ns.n }}"
+    )
+    switch = {"name": "Busy", "unique_id": "busy", "turn_on": [{"variables": {"busy": heavy}}], "turn_off": []}
+    assert await async_setup_component(hass, "template", {"template": [{"switch": [switch]}]})
+    await hass.async_block_till_done()
+    await _automations(hass, _automation("nine", [{"action": "switch.turn_on", "target": {"entity_id": "switch.busy"}}]))
+    await asyncio.sleep(0.3)
+    await _run(hass, 2.5)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.delaying == ["template"], (run.delaying, run.delayed_by)
+    assert run.delayed_by == []
+
+
 async def test_a_stall_while_the_run_only_waits_is_not_counted(hass: HomeAssistant, loaded_entry) -> None:
     await _automations(hass, _automation("eight", [{"delay": {"milliseconds": 900}}]))
     await asyncio.sleep(0.3)

@@ -842,3 +842,21 @@ def test_names_that_say_nothing_are_passed_over() -> None:
     assert doing_of("zha", ["custom_components/zha/x.py:1 in update", "custom_components/zha/x.py:2 in <lambda>"]) == "update"
     assert doing_of("zha", ["homeassistant/components/zha/x.py:2 in __call__"]) == ""
     assert doing_of("zha", ["site-packages/zigpy/x.py:2 in request"]) == ""
+
+
+def test_automations_scripts_and_wrappers_say_no_job() -> None:
+    """Live lines: a script's own code reads only "service handler", and a
+    decorator "with marketplace"; the run or the line inside says more
+    (rule DASH-06)."""
+    from custom_components.latency_sentinel.figures import doing_of
+
+    script = ["<template>:25 in root", "homeassistant/components/script/entity.py:440 in _service_handler"]
+    assert doing_of("script", script) == ""
+    assert doing_of("automation", ["homeassistant/components/automation/config.py:452 in async_validate_config"]) == ""
+    marketplace = [
+        "_weakrefset.py:15 in _remove",
+        "homeassistant/components/marketplace/websocket/repositories.py:82 in marketplace_repositories_list",
+        "homeassistant/components/marketplace/websocket/decorators.py:147 in with_marketplace",
+        "homeassistant/components/websocket_api/decorators.py:26 in _handle_async_response",
+    ]
+    assert doing_of("marketplace", marketplace) == "marketplace repositories list"
