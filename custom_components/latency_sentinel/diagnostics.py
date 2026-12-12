@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/diagnostics.py, Version: 0.0.6 (2026-12-12)
 
 """The diagnostics download: any question about a running Latency
 Sentinel. Its own part carries nothing that identifies a household
@@ -50,7 +50,8 @@ async def async_get_config_entry_diagnostics(
         "since_monitoring_started": watch.since_start.as_dict(),
         "today": watch.today.as_dict(),
         "today_stalls": {
-            "listed": len(watch.today_stalls),
+            "held": len(watch.today_stalls),
+            "listed": min(len(watch.today_stalls), STALLS_KEPT_PER_DAY),
             "kept_at_most": STALLS_KEPT_PER_DAY,
             "stalls": [
                 {
@@ -63,7 +64,7 @@ async def async_get_config_entry_diagnostics(
                     # Pieces of work seen waiting, for a pile-up (rule LOOP-12).
                     **({"waiting_peak": stall.waiting_peak} if stall.waiting_peak else {}),
                 }
-                for stall in watch.today_stalls
+                for stall in watch.today_stalls[-STALLS_KEPT_PER_DAY:]
             ],
         },
         # What happened in Home Assistant today (rule EVT-02): kinds,

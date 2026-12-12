@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-12)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -65,7 +65,7 @@ from .const import (
     RECORDER_STOPPED_ISSUE,
     SIGNAL_UPDATED,
     STALL_FLOOR_SECONDS,
-    STALLS_KEPT_PER_DAY,
+    STALLS_HELD_PER_DAY,
 )
 from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
 from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
@@ -542,8 +542,9 @@ class LoopWatch:
             else:
                 tally.stalls += 1
                 tally.worst_seconds = max(tally.worst_seconds, seconds)
-        if len(self.today_stalls) < STALLS_KEPT_PER_DAY:
-            self.today_stalls.append(stall)
+        self.today_stalls.append(stall)
+        if len(self.today_stalls) > STALLS_HELD_PER_DAY:
+            del self.today_stalls[0]
         self._unwritten_stalls.append(stall)
         self.mark_changed()
         if not during_start_up and counted:
@@ -679,7 +680,7 @@ class LoopWatch:
             self.today.worst_seconds = day.worst_seconds
             self._today_processor_base = day.processor_seconds
         restored = [Stall.from_stored(stored) for stored in stalls]
-        self.today_stalls = restored[-STALLS_KEPT_PER_DAY:]
+        self.today_stalls = restored[-STALLS_HELD_PER_DAY:]
         self.last_stall = next((stall for stall in reversed(restored) if not stall.during_start_up), None)
 
     def _day_record(self) -> DayRecord:

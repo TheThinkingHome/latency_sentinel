@@ -397,24 +397,34 @@ class AutomationWatch:
             async_dispatcher_send(self.hass, SIGNAL_AUTOMATION_STALLED)
 
     def started_by(self, context_id: str, sent: datetime) -> str | None:
-        """The automation or script whose run has this context and had
-        started when a command was sent, if one is waiting to be read or
+        """The automation or script whose run has this context and was
+        running when a command was sent, if one is waiting to be read or
         not yet written: who sent it (rule LOOP-16). A script an
-        automation called shares its context; of the runs started by
-        then, the one that started last is the innermost, the one that
-        sent it. A run that started afterwards cannot have."""
+        automation called shares its context; of the runs running then,
+        the one that started last is the innermost, the one that sent it.
+        A run that started afterwards, or had already finished, cannot
+        have."""
         found: tuple[datetime, str] | None = None
+        traces = self.hass.data.get(TRACE_DATA) or {}
         for waiting in self._waiting.values():
             if (
-                waiting.context_id == context_id and waiting.actions_started <= sent
-                and (found is None or waiting.actions_started > found[0])
+                waiting.context_id != context_id or waiting.actions_started > sent
+                or (found is not None and waiting.actions_started <= found[0])
             ):
-                found = (waiting.actions_started, waiting.entity_id)
+                continue
+            trace = _find_trace(traces, waiting)
+            finished = trace.as_short_dict().get("timestamp", {}).get("finish") if trace is not None else None
+            if finished is not None and finished < sent:
+                continue
+            found = (waiting.actions_started, waiting.entity_id)
         if found is not None:
             return found[1]
         for run in (*self._pending, *reversed(self.unwritten)):
-            if run.context_id == context_id and run.started <= sent and (found is None or run.started > found[0]):
-                found = (run.started, run.entity_id)
+            if run.context_id != context_id or run.started > sent or (found is not None and run.started <= found[0]):
+                continue
+            if run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds) < sent:
+                continue
+            found = (run.started, run.entity_id)
         return found[1] if found is not None else None
 
     # ------------------------------------------------------------ judging

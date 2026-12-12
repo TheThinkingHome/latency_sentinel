@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-12)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -40,9 +40,13 @@ LATENESS_RANGE_NAMES: Final = (
     "5 s or more",
 )
 
-# Stalls listed one by one for today; past this they are only counted
-# (rule LOOP-07).
+# Today's stalls listed one by one in the diagnostics download, the
+# newest (rule LOOP-07).
 STALLS_KEPT_PER_DAY: Final = 200
+# Today's stalls held in memory, so a run or a command late in a busy day
+# is still judged against them; past this the oldest go, the newest are
+# held, and every stall is still counted and written (rule LOOP-07).
+STALLS_HELD_PER_DAY: Final = 5000
 
 # The Storage Write Interval: Device Sentinel's name and key, with a
 # shorter range than Device Sentinel's, since a write here is small
