@@ -191,6 +191,9 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     keyNames.join("|") === "Home Assistant|Integrations|Problems|Backups|Database|Updates|Commands|Worker Threads Busy"
     && groupsShown.length === keyNames.length, [keyNames, groupsShown]);
   const lineOf = (words) => lineRows.find((r) => text(r.children[2]).startsWith(words));
+  const zhaStall = rows(root).find((r) => !r.classList.contains("event") && text(r.children[2] || r).startsWith("Zigbee Home Automation"));
+  check("A stall says what the integration was doing, after its name (rule DASH-06)",
+    zhaStall && zhaStall.querySelector(".doing") && text(zhaStall.querySelector(".doing")) === "update data", zhaStall && text(zhaStall));
   const recorder = lineOf("History ");
   check("The recorder behind: how far, how long, how many waiting, and why, as a Database line",
     recorder && text(recorder.children[2]) === "History 6.62 s behind for 1 min 10 s, 8,400 writes waiting, while a backup held the database"

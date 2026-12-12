@@ -55,7 +55,8 @@ OUT = Path(__file__).resolve().parents[1] / "tools" / "panel_checks" / "payloads
 
 
 def _cause(domain: str, library: str | None = None) -> Cause:
-    return Cause(domain, library, (f"{domain}/__init__.py:10 update",), 3)
+    # Its own line nearest the event loop says what it was doing (rule CAUSE-02).
+    return Cause(domain, library, (f"homeassistant/components/{domain}/coordinator.py:10 in _async_update_data",), 3)
 
 
 async def _ask(client, message: dict) -> dict:
