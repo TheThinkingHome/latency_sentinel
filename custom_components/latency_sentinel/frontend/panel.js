@@ -397,14 +397,15 @@ const STYLE = `
   tr.event td.what { border-left: 3px solid var(--primary-color); padding-left: 7px; }
   /* Each group of lines has its own colour, from Home Assistant's theme,
      named in the key above the list (rule DASH-19). */
-  .g-home_assistant { --line: var(--info-color, #039be5); }
-  .g-integrations { --line: #ff5722; } /* deep orange: grey read like the brown beside it on a light theme (rule DASH-19) */
-  .g-problems { --line: #795548; } /* material brown: the theme's error colour read as orange beside pink (rule DASH-19) */
-  .g-backups { --line: var(--success-color, #43a047); }
-  .g-database { --line: var(--teal-color, #009688); }
-  .g-updates { --line: var(--pink-color, #e91e63); }
-  .g-commands { --line: #ffc107; } /* amber (rule DASH-19) */
-  .g-workers { --line: var(--purple-color, #9c27b0); }
+  /* Fixed, never the theme's, so no theme can make two groups alike (rule DASH-19). */
+  .g-home_assistant { --line: #039be5; } /* light blue */
+  .g-integrations { --line: #ff5722; } /* deep orange: grey read like the brown beside it on a light theme */
+  .g-problems { --line: #795548; } /* brown: the theme's error colour read as orange beside pink */
+  .g-backups { --line: #43a047; } /* green */
+  .g-database { --line: #009688; } /* teal */
+  .g-updates { --line: #e91e63; } /* pink */
+  .g-commands { --line: #ffc107; } /* amber */
+  .g-workers { --line: #9c27b0; } /* purple */
   tr.event td.what[class*="g-"] { border-left-color: var(--line); }
   .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; color: var(--secondary-text-color); font-size: 13px; }
   .key span { border-left: 3px solid var(--line); padding-left: 6px; }
