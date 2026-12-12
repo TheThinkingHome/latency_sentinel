@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-11)
+// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-12)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
 // a stall said beside it (rule CAUSE-08), and events left out while a chip
@@ -202,8 +202,8 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   const failing = lineOf("Zigbee Home Automation could not update");
   const working = lineOf("Zigbee Home Automation updating");
   check("Updates failing and working again, in words, as Updates lines",
-    failing && text(failing.children[2]) === "Zigbee Home Automation could not update switch.bath_main_lights"
-    && working && text(working.children[2]) === "Zigbee Home Automation updating switch.bath_main_lights again, after 144 failures over 23 h 50 min"
+    failing && text(failing.children[2]) === "Zigbee Home Automation could not update switch.porch_light"
+    && working && text(working.children[2]) === "Zigbee Home Automation updating switch.porch_light again, after 144 failures over 23 h 50 min"
     && failing.children[2].classList.contains("g-updates") && working.children[2].classList.contains("g-updates"),
     [failing && text(failing.children[2]), working && text(working.children[2])]);
   const command = lineOf("Command to ");

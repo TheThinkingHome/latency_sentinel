@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-11)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-12)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -187,8 +187,8 @@ def _fill(hass: HomeAssistant, watch) -> None:
     log.note(events.BACKUP_STARTED, at=hue[2].ended - timedelta(seconds=20))
     log.note(events.RECORDER_BEHIND, "backup", "6617|70250|8400", at=hue[2].ended - timedelta(seconds=10))
     # An integration's updates failing, then working again (rule LOOP-15).
-    log.note(updates.FAILING, "zha", "switch.bath_main_lights|failed", at=hue[2].ended - timedelta(seconds=8))
-    log.note(updates.WORKING, "zha", "switch.bath_main_lights|144|85800000", at=hue[2].ended - timedelta(seconds=6))
+    log.note(updates.FAILING, "zha", "switch.porch_light|failed", at=hue[2].ended - timedelta(seconds=8))
+    log.note(updates.WORKING, "zha", "switch.porch_light|144|85800000", at=hue[2].ended - timedelta(seconds=6))
     log.note(events.BACKUP_FINISHED, at=hue[2].ended - timedelta(seconds=5))
     log.note(
         commands.HELD, "zha", "light.porch|device-1|automation.porch_lights|2300|0|100|400|hue|2200|0|0",
