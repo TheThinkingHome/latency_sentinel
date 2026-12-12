@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 11 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -54,6 +54,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Every count is true to the whole period,** not only to the stalls shown so far (rule [DASH-09](#dash-09-periods-and-the-list-shown-so-many-at-a-time)).
 - **A line under the chips** says how many stalls are listed and in what order, as Device Sentinel's lists do: "211 stalls, newest first." The list counts stalls while Home Assistant started, which the figures above it count apart, so the line says how many: "450 stalls, 39 while Home Assistant started, newest first." (James's house, 8 December 2026: the figure read 411 and the list 450). While any chip is set it says how many of them it shows, "48 of 409 stalls, newest first.", with "Clear" among the chips.
 - **What happened in Home Assistant** (rule [EVT-02](Rulebook__14_EVT_Events.md#evt-02-what-is-kept)) is shown between the stalls by time, each line coloured by its group (rule [DASH-19](#dash-19-coloured-lines-and-their-key)). Sorted by length, or while a chip is set, it is left out: the list then holds only the stalls asked for. "What Was Running" also offers one choice for each group present, "Lines: Database", which lists that group's lines alone.
+- **What the integration was doing** follows its name, in words: its own line nearest the event loop among those kept (rule [CAUSE-02](Rulebook__05_CAUSE_Causes.md#cause-02-named-by-integration)), the function's name read as words, "async" and underscores left out: "Marketplace get category repositories from catalog". A name that says nothing, such as `<lambda>` or `__call__`, is passed over for the next line in. A stall kept before 0.0.6 says it when one of its five lines is the integration's own. The automations and scripts a stall fell in are named beside it, "during …" (rule AUTO-08). A template checked while automations load, before any runs, cannot be tied to one automation without reading values (rule CAUSE-04).
 - **A stall's time opens it on Details** (rule [DASH-18](#dash-18-details)), and memory cleared inside it is said beside it, "memory cleared 0.58 s" (rule [CAUSE-08](Rulebook__05_CAUSE_Causes.md#cause-08-memory-cleared-inside-a-stall)), as is work piling up, "work piling up, 447 waiting" (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).
 - **The chips and the sort are remembered in that browser,** so the page opens the way it was left.
 - **All of it is worked out in the page,** on the figures already read: a chip or a heading costs Home Assistant nothing.

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 4 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -18,7 +18,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 **A cause is named by the integration whose code was running: the innermost code in a snapshot that belongs to a custom integration (`custom_components/<name>/`) or to one of Home Assistant's own (`homeassistant/components/<name>/`).** When more than one snapshot was taken, the integration seen most often is named.
 - **Home Assistant's core:** when only Home Assistant's own code outside any integration is there, such as its template engine, the cause is named `homeassistant`, Home Assistant's own name for its core.
 - **The library is named too:** walking out from the innermost line, the first library's package under `site-packages` met before any integration's or Home Assistant's own code. Python's own lines, such as `<frozen abc>` or its JSON decoder, are passed over.
-- **Where:** the innermost five lines of the snapshot, as file, line and function, with each file named from its package, never its full path.
+- **Where:** the innermost five lines of the snapshot, as file, line and function, with each file named from its package, never its full path. After them, the named integration's own line nearest the event loop when it is not among the five: the job it was running, such as Marketplace's `async_get_category_repositories_from_catalog` (James, 12 December 2026: "Marketplace, what was being done? Automations: what automation?"). Names only, as every line (rule [CAUSE-04](#cause-04-names-never-values)).
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py), [`test_watchdog.py`](../tests/test_watchdog.py).
 
