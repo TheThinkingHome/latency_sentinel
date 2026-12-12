@@ -48,9 +48,10 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 ### LOOP-07 The Record Is Capped
 
-**At most 200 stalls are kept for today; past that, stalls are still counted and measured, but not listed one by one.** A house that stalls every second cannot grow Latency Sentinel's memory without limit.
+**Today's stalls are held in memory up to 5,000; past that the oldest go and the newest stay, and every stall is still counted, measured and written to the database. The diagnostics download lists the newest 200.** A house that stalls every second cannot grow Latency Sentinel's memory without limit. Ruled by James, 12 December 2026 ("good. build the fix."), replacing a limit of 200 held: past the 200th stall of a day, the automation and command watches, which judge from what is held, saw no later stall. On the developer's house that was every day from about 11:20, with no run flagged after it on 10 and 11 December (0 of 1,315 and 0 of 1,374 runs).
+- **Its memory, measured:** about 1 KB a stall held, so 5,000 hold about 5 MB; about 400 a day hold about 0.4 MB.
 
-*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py).
+*Proof:* [`test_loop_watch.py`](../tests/test_loop_watch.py), [`test_automations.py`](../tests/test_automations.py), [`test_commands.py`](../tests/test_commands.py), [`test_dashboard.py`](../tests/test_dashboard.py).
 
 ### LOOP-08 Its Own Cost Is Counted
 
@@ -154,7 +155,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Home Assistant's own code:** each stretch the command's code runs on the event loop is timed, from when Home Assistant resumes it to when it next waits. A stall inside one of those stretches is the command's own.
 - **Waiting outside:** what is left. A stall that overlapped the wait may have held the answer back once it arrived. Home Assistant cannot see when an answer reached the computer, so the most it can have held is told, "up to 0.40 s held by Earthquake", from the overlap less the command's own running time.
 - **Queues inside an integration:** an integration can keep its own line of commands, such as ZHA's for the Zigbee radio, or a lock it shares with its updates, such as TP-Link's. Time spent there is counted as waiting, since Latency Sentinel cannot see inside. When the entity's own update was running as the command was sent (rule [LOOP-15](#loop-15-slow-and-failing-updates)), the line says so: for an integration with such a lock, that is the wait.
-- **Who sent it:** the automation or script whose run sent it, when Latency Sentinel is timing that run (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-heard-as-it-starts-read-once-finished)), or a person, from Home Assistant's own record of who asked. A script an automation called shares the automation's record, so of the runs that had started when the command was sent, the one that started last, the innermost, is named. A run started while the command waited, such as another branch of a `parallel:`, cannot have sent it (live test, 12 December 2026).
+- **Who sent it:** the automation or script whose run sent it, when Latency Sentinel is timing that run (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-heard-as-it-starts-read-once-finished)), or a person, from Home Assistant's own record of who asked. A script an automation called shares the automation's record, so of the runs that had started when the command was sent, the one that started last, the innermost, is named. A run started while the command waited, such as another branch of a `parallel:`, cannot have sent it (live test, 12 December 2026), nor can a run that had already finished, such as a script the sender called and waited for before sending (test package, 12 December 2026).
 - **Commands to automations and scripts are left out:** running one is Home Assistant's own work, already timed as a run (rule AUTO-02), and its wait would be its own steps.
 - **What a line keeps:** the entity, its device, who sent it, the three parts, the stall's integration, whether its update was running, and whether the command failed. These are what Device Sentinel will be able to show on the device's page from 0.0.7.
 - **A wait under 10 ms is not named** in the line's words; the line ends at the time in Home Assistant.
