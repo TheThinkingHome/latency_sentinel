@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-11)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.6 (2026-12-12)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -219,6 +219,7 @@ const sizeWords = (size) => (size ? `${size} at a Time` : "All at Once");
 function expand(reply) {
   const causes = reply.causes || [];
   const libraries = reply.libraries || [];
+  const doings = reply.doings || [];
   const automations = reply.automations || [];
   const traces = reply.automation_links || [];
   reply.list = (reply.rows || []).map((row) => ({
@@ -235,6 +236,8 @@ function expand(reply) {
     waiting: row[7] || 0,
     // A wait for the worker threads: listed, but not a stall (rule LOOP-13).
     workers: row[8] === 1,
+    // What the integration was doing, in words (rule DASH-06).
+    doing: row[9] >= 0 ? doings[row[9]] || null : null,
   }));
   return reply;
 }
@@ -446,6 +449,7 @@ const STYLE = `
   .steptime { min-width: 6.5em; text-align: right; font-variant-numeric: tabular-nums; }
   table.kv { width: auto; }
   table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; vertical-align: top; }
+  .doing { margin-left: 8px; color: var(--secondary-text-color); } /* what the integration was doing (rule DASH-06) */
   ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
   ol.where li { padding: 2px 0; }
   ol.owners { margin: 0; padding: 0 10px 0 40px; }
@@ -1680,6 +1684,7 @@ class LatencySentinelPanel extends HTMLElement {
           row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
         el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
+          row.stall.doing ? el("span", { class: "doing" }, row.stall.doing) : null,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.workers ? el("span", { class: "tag" }, `workers busy, ${row.stall.waiting} jobs waiting`)
