@@ -287,6 +287,25 @@ async def test_a_stall_from_elsewhere_delays_the_run(hass: HomeAssistant, loaded
     assert state.attributes["delaying"] is None
 
 
+def test_a_script_that_stalled_while_the_run_waited_to_start_delayed_it() -> None:
+    """A live test: runs triggered during another script's stall waited
+    1.72 s to start; that stall delayed them, while the script's own run
+    caused it (rule AUTO-08)."""
+    from custom_components.latency_sentinel.automations import AutomationRun, stalls_during
+    from custom_components.latency_sentinel.cause import Cause
+    from custom_components.latency_sentinel.loop_watch import Stall
+
+    now = dt_util.utcnow()
+    script = Cause("script", "jinja2", ("homeassistant/components/script/entity.py:440 in _service_handler",), 2)
+    stall = Stall(now + timedelta(seconds=1.746), 1.63, False, script)
+    waited = AutomationRun(
+        "automation.burst", "Burst", now + timedelta(seconds=1.7275), 1.724, 0.0, 0.0003, 0.0, 1.725, None
+    )
+    assert stalls_during([stall], waited) == (["script"], [])
+    holder = AutomationRun("script.hold", "Hold", now, None, 0.0, 1.75, 0.0, 1.75, None)
+    assert stalls_during([stall], holder) == ([], ["script"])
+
+
 async def test_a_run_late_in_a_busy_day_is_still_delayed(hass: HomeAssistant, loaded_entry, slow_service) -> None:
     """Past the day's 200th stall a run is still judged against its
     stalls (rule LOOP-07)."""
