@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.1 (2026-12-03)
+# File: tests/test_cause.py, Version: 0.0.6 (2026-12-12)
 
 """Naming what was running: by integration, the library too, where in
 short paths, names never values, unknown said as unknown (rules
@@ -94,3 +94,33 @@ def test_a_snapshot_keeps_names_never_values():
     for filename, line, function in snapshot:
         assert isinstance(filename, str) and isinstance(line, int) and isinstance(function, str)
     assert "front door" not in repr(snapshot)
+
+
+MARKET_INNER = ("/usr/src/homeassistant/homeassistant/components/marketplace/base.py", 354, "is_default")
+MARKET_OUTER = (
+    "/usr/src/homeassistant/homeassistant/components/marketplace/base.py", 1221,
+    "async_get_category_repositories_from_catalog",
+)
+
+
+def test_the_integrations_own_job_is_kept_when_it_lies_beyond_the_five():
+    """What it was doing (rule CAUSE-02): its line nearest the event loop
+    is kept after the innermost five."""
+    deep = [LIBRARY] * 6 + [CUSTOM, ("/config/custom_components/alexa_media/__init__.py", 90, "_async_update_data"), ASYNCIO]
+    cause = name_cause([deep])
+    assert len(cause.where) == 6
+    assert cause.where[-1] == "custom_components/alexa_media/__init__.py:90 in _async_update_data"
+
+
+def test_the_job_is_not_kept_twice_when_it_is_among_the_five():
+    cause = name_cause([[MARKET_INNER, MARKET_OUTER, ASYNCIO]])
+    assert cause.where == (
+        "homeassistant/components/marketplace/base.py:354 in is_default",
+        "homeassistant/components/marketplace/base.py:1221 in async_get_category_repositories_from_catalog",
+        "events.py:94 in _run",
+    )
+
+
+def test_home_assistants_own_core_keeps_only_the_five():
+    core_only = [("/usr/src/homeassistant/homeassistant/core.py", 10, "async_fire")] * 7
+    assert len(name_cause([core_only]).where) == 5

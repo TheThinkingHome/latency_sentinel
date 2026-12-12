@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-10)
+# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-12)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -47,6 +47,7 @@ def _expanded(reply: dict) -> dict:
                 "kind": result["causes"][row[3]]["kind"],
                 "library": result["libraries"][row[4]] if row[4] >= 0 else None,
                 "automations": [result["automations"][i] for i in row[5]],
+                "doing": result["doings"][row[9]] if row[9] >= 0 else None,
             }
             for row in result["rows"]
         ]
@@ -812,3 +813,32 @@ def test_back_from_a_span_goes_to_yesterday() -> None:
     for span in ("last_24_hours", "last_7_days", "last_14_days"):
         assert _steps(span, None, now) == {"day": None, "back": yesterday, "forward": None, "is_today": False}, span
     assert _steps("today", None, now)["back"] == yesterday
+
+
+ZHA_JOB = Cause("zha", None, (
+    "homeassistant/components/zha/helpers.py:354 in is_default",
+    "homeassistant/components/zha/helpers.py:1291 in _async_unregister_stale_devices",
+    "homeassistant/components/zha/helpers.py:1221 in async_get_devices_from_network",
+    "events.py:94 in _run",
+), 1)
+
+
+async def test_a_stall_says_what_the_integration_was_doing(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Its own line nearest the event loop, in words, from memory and
+    again from the file (rule DASH-06)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.3, ZHA_JOB)
+    watch.record_stall(0.3, HUE)
+    client = await hass_ws_client(hass)
+    doings = {row["cause"]: row["doing"] for row in (await _period(client))["result"]["list"]}
+    assert doings == {"Zigbee Home Automation": "get devices from network", "Philips Hue": None}
+    await watch.async_write()
+    assert {row["cause"]: row["doing"] for row in (await _period(client))["result"]["list"]} == doings
+
+
+def test_names_that_say_nothing_are_passed_over() -> None:
+    from custom_components.latency_sentinel.figures import doing_of
+
+    assert doing_of("zha", ["custom_components/zha/x.py:1 in update", "custom_components/zha/x.py:2 in <lambda>"]) == "update"
+    assert doing_of("zha", ["homeassistant/components/zha/x.py:2 in __call__"]) == ""
+    assert doing_of("zha", ["site-packages/zigpy/x.py:2 in request"]) == ""

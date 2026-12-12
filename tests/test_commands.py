@@ -218,15 +218,49 @@ async def test_a_script_an_automation_called_is_who_sent_it(hass: HomeAssistant,
     context = Context()
     now = dt_util.utcnow()
     watch.automations._waiting["porch"] = _Waiting(
-        "automation", "porch", None, context.id, "automation.porch_lights", "Porch lights", now, 0.0
+        "automation", "porch", None, context.id, "automation.porch_lights", "Porch lights",
+        now - timedelta(seconds=2), 0.0,
     )
     watch.automations._waiting["lights_on"] = _Waiting(
-        "script", "lights_on", None, context.id, "script.lights_on", "Lights on", now + timedelta(seconds=1), 0.0
+        "script", "lights_on", None, context.id, "script.lights_on", "Lights on", now - timedelta(seconds=1), 0.0
     )
     device.work = 0.6
     await _send(hass, device, context)
     await _settle(hass)
     assert _told(loaded_entry)[0][1][2] == "script.lights_on"
+
+
+async def test_a_script_started_while_a_command_waits_did_not_send_it(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """A live test: the automation's script sent the
+    command, and a second script it started a second later shares the
+    context but cannot have sent it."""
+    watch = loaded_entry.runtime_data
+    context = Context()
+    watch.automations._waiting["test"] = _Waiting(
+        "script", "test", None, context.id, "script.held_command", "Held command",
+        dt_util.utcnow() - timedelta(seconds=2), 0.0,
+    )
+
+    async def started_meanwhile() -> None:
+        await asyncio.sleep(0.4)
+        watch.automations._waiting["hold"] = _Waiting(
+            "script", "hold", None, context.id, "script.hold_home_assistant", "Hold", dt_util.utcnow(), 0.0
+        )
+
+    device.wait = 0.8
+    side = hass.async_create_task(started_meanwhile())
+    task = hass.async_create_task(_send(hass, device, context))
+
+    async def stall_late() -> None:
+        await asyncio.sleep(0.7)
+        watch.record_stall(0.6, HUE)
+
+    await asyncio.gather(task, side, stall_late())
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][1][2] == "script.held_command", told
 
 
 @pytest.mark.parametrize("integration", ["automation", "script"])
