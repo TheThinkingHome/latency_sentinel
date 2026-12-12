@@ -58,6 +58,9 @@ KINDS = (HELD,)
 PERSON = "person"
 # A turn shorter than this is not named in words.
 TURN_NAMED_MS = 50
+# A run that started this soon after a command was sent can still have
+# sent it: the two clocks are read a moment apart.
+SENT_LEEWAY = 0.05
 # A wait shorter than this is not named in words.
 WAITING_NAMED_MS = 10
 # Commands to these are left out: their runs are Home Assistant's own
@@ -137,7 +140,7 @@ class CommandWatch:
         hass: HomeAssistant,
         on_line: Callable[[str, str, str, datetime], None],
         stalls: Callable[[], Iterable[Stall]],
-        started_by: Callable[[str], str | None],
+        started_by: Callable[[str, datetime], str | None],
         updating: Callable[[Any], bool],
     ) -> None:
         self.hass = hass
@@ -263,6 +266,7 @@ class CommandWatch:
         """Held: its turn, its own code, and the most a stall that
         overlapped its wait can have held it, less its own running time,
         which is its own (rule LOOP-16)."""
+        total = command.turn + command.running + command.waiting
         held_by, overlap = stall_overlap(stalls, command.ended - timedelta(seconds=command.running + command.waiting), command.ended)
         held_by_stall = min(command.waiting, max(0.0, overlap - command.running))
         if command.turn + command.running + held_by_stall < HELD_SECONDS:
@@ -273,10 +277,10 @@ class CommandWatch:
         if self.lines_today >= LINES_PER_DAY:
             return
         self.lines_today += 1
-        total = command.turn + command.running + command.waiting
         detail = "|".join(
             (
-                command.entity_id, command.device_id, self._who(command.context),
+                command.entity_id, command.device_id,
+                self._who(command.context, command.ended - timedelta(seconds=total - SENT_LEEWAY)),
                 *(str(round(seconds * 1000)) for seconds in (total, command.turn, command.running, held_by_stall)),
                 held_by if held_by_stall > 0 else "", str(round(command.waiting * 1000)),
                 "1" if command.update_running else "0", "1" if command.failed else "0",
@@ -284,12 +288,13 @@ class CommandWatch:
         )
         self.on_line(HELD, command.integration, detail, command.ended)
 
-    def _who(self, context: Any) -> str:
+    def _who(self, context: Any, sent: datetime) -> str:
         """The automation or script whose run sent it, a person, or
-        unknown."""
+        unknown. Only a run that had started when the command was sent
+        can have sent it."""
         if context is None:
             return ""
-        started = self._started_by(context.id)
+        started = self._started_by(context.id, sent)
         if started:
             return started
         return PERSON if context.user_id else ""

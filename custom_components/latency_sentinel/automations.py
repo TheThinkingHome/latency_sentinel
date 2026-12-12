@@ -396,19 +396,24 @@ class AutomationWatch:
         if stalled:
             async_dispatcher_send(self.hass, SIGNAL_AUTOMATION_STALLED)
 
-    def started_by(self, context_id: str) -> str | None:
-        """The automation or script whose run has this context, if one is
-        waiting to be read or not yet written: who sent a command
-        (rule LOOP-16). A script an automation called shares its context;
-        the run that started last is the innermost, the one that sent it."""
+    def started_by(self, context_id: str, sent: datetime) -> str | None:
+        """The automation or script whose run has this context and had
+        started when a command was sent, if one is waiting to be read or
+        not yet written: who sent it (rule LOOP-16). A script an
+        automation called shares its context; of the runs started by
+        then, the one that started last is the innermost, the one that
+        sent it. A run that started afterwards cannot have."""
         found: tuple[datetime, str] | None = None
         for waiting in self._waiting.values():
-            if waiting.context_id == context_id and (found is None or waiting.actions_started > found[0]):
+            if (
+                waiting.context_id == context_id and waiting.actions_started <= sent
+                and (found is None or waiting.actions_started > found[0])
+            ):
                 found = (waiting.actions_started, waiting.entity_id)
         if found is not None:
             return found[1]
         for run in (*self._pending, *reversed(self.unwritten)):
-            if run.context_id == context_id and (found is None or run.started > found[0]):
+            if run.context_id == context_id and run.started <= sent and (found is None or run.started > found[0]):
                 found = (run.started, run.entity_id)
         return found[1] if found is not None else None
 

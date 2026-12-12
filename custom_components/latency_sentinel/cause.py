@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.6 (2026-12-12)
 
 """What Home Assistant was running when it stalled.
 
@@ -149,8 +149,29 @@ def name_cause(snapshots: list[list[Frame]]) -> Cause:
     seen = Counter(name for name in (integration_of(s) for s in snapshots) if name)
     integration = seen.most_common(1)[0][0] if seen else None
     first = snapshots[0]
-    where = tuple(f"{short_path(filename)}:{line} in {function}" for filename, line, function in first[:WHERE_LINES])
+    kept = list(first[:WHERE_LINES])
+    # The named integration's own line nearest the event loop says what
+    # it was doing; kept after the innermost five when it is not among
+    # them (rule CAUSE-02).
+    doing = own_outermost(first, integration)
+    if doing is not None and doing not in kept:
+        kept.append(doing)
+    where = tuple(f"{short_path(filename)}:{line} in {function}" for filename, line, function in kept)
     return Cause(integration, library_of(first), where, len(snapshots))
+
+
+def own_outermost(frames: list[Frame], integration: str | None) -> Frame | None:
+    """The integration's own line nearest the event loop in a snapshot,
+    the job it was running (rule CAUSE-02). None for Home Assistant's
+    core, or when none of its lines is there."""
+    if not integration or integration == CORE:
+        return None
+    found = None
+    for frame in frames:
+        match = INTEGRATION_PATH.search(frame[0])
+        if match and match.group(1) == integration:
+            found = frame
+    return found
 
 
 # How a pile-up is recorded as seen (rule LOOP-12).

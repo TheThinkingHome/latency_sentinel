@@ -315,6 +315,30 @@ def group_of(kind: str, subject: str) -> str:
     return GROUPS.get(kind, "home_assistant")
 
 
+# Names that say nothing of the job, passed over for the next line in.
+SAYS_NOTHING = frozenset({"<lambda>", "<module>", "<genexpr>", "<listcomp>", "__call__", "__init__",
+                          "wrapper", "_wrapper", "run", "_run", "inner", "_inner", "func", "callback"})
+
+
+def doing_of(domain: str, where: list[str]) -> str:
+    """What an integration was doing in a stall, in words: the function of
+    its own line nearest the event loop among those kept, its name read
+    as words, "async_" and underscores left out (rule DASH-06). Empty when
+    none of its own lines is kept or the name says nothing."""
+    marks = (f"custom_components/{domain}/", f"homeassistant/components/{domain}/")
+    for line in reversed(where):
+        path, _, function = line.partition(" in ")
+        if not path.startswith(marks) or function in SAYS_NOTHING:
+            continue
+        name = function.strip("_")
+        for prefix in ("async_", "_async_"):
+            name = name.removeprefix(prefix)
+        name = name.strip("_").replace("_", " ").strip()
+        if name:
+            return name
+    return ""
+
+
 class _RunIndex:
     """The runs a stall touched, found by its integration: each stall is
     held only against the runs that recorded its integration (rules
@@ -461,6 +485,7 @@ async def async_period(
         "by_cause": built["by_cause"],
         "causes": built["causes"],
         "libraries": built["libraries"],
+        "doings": built["doings"],
         "automations": built["automations"],
         "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names),
@@ -744,6 +769,8 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
     library_index: dict[str, int] = {}
     automations: list[tuple[str, str]] = []
     automation_index: dict[str, int] = {}
+    doings: list[str] = []
+    doing_index: dict[str, int] = {}
 
     def index(table: list, lookup: dict, key: str, entry: Any) -> int:
         if key not in lookup:
@@ -783,6 +810,10 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             stall.waiting_peak or 0,
             # 1 for a wait for the workers, which is not a stall.
             1 if stall.seen_by == SEEN_BY_WORKERS else 0,
+            # What the integration was doing, or -1 (rule DASH-06).
+            index(doings, doing_index, doing, doing)
+            if stall.seen_by != SEEN_BY_WORKERS and not stall.waiting_peak
+            and (doing := doing_of(domain, stall.where_lines())) else -1,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
@@ -812,6 +843,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
         "rows": rows,
         "causes": causes,
         "libraries": libraries,
+        "doings": doings,
         "automations": [name for name, _ in automations],
         "automation_entities": [entity_id for _, entity_id in automations],
     }

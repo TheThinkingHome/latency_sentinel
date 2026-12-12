@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-12)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -187,6 +187,19 @@ class StoredStall:
     # None for any other stall, or one kept before layout 10
     # (rule LOOP-12).
     waiting_peak: int | None = None
+    # For a period's list, where it was as the file keeps it, read into
+    # lines only for the stalls listed (rule DASH-06).
+    where_kept: str | None = None
+
+    def where_lines(self) -> list[str]:
+        """Where it was: the lines in hand, or those the file keeps."""
+        if self.where or not self.where_kept:
+            return self.where
+        try:
+            lines = json.loads(self.where_kept)
+        except ValueError:
+            return []
+        return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
 
 
 @dataclass(slots=True)
@@ -597,10 +610,10 @@ class StallDatabase:
             return since <= datetime.fromisoformat(at) <= until
 
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10], r[11])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " snapshots, look_seconds, cleared_seconds, waiting_peak FROM stalls"
+                " snapshots, look_seconds, cleared_seconds, waiting_peak, where_lines FROM stalls"
                 " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
