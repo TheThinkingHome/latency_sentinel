@@ -71,14 +71,24 @@ LEFT_OUT = frozenset({"automation", "script"})
 class Stretches:
     """A command's own code, timed each time it runs on the event loop:
     from when Home Assistant resumes it to when it next waits. Whatever
-    the code raises, or is told to raise, passes through unchanged."""
+    the code raises, or is told to raise, passes through unchanged. Who
+    asked is read once the first stretch has run: Home Assistant gives the
+    entity the call's context there, and clears it once the entity writes
+    its state more than 5 s later (rule LOOP-16)."""
 
-    __slots__ = ("_coro", "first", "running")
+    __slots__ = ("_coro", "_entity", "context", "first", "running")
 
-    def __init__(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def __init__(self, coro: Coroutine[Any, Any, Any], entity: Any = None) -> None:
         self._coro = coro
+        self._entity = entity
+        self.context: Any = None
         self.first: float | None = None
         self.running = 0.0
+
+    def _read_context(self) -> None:
+        if self._entity is not None:
+            self.context = getattr(self._entity, "_context", None)
+            self._entity = None
 
     def __await__(self) -> Generator[Any, Any, Any]:
         inner = self._coro.__await__()
@@ -93,11 +103,14 @@ class Stretches:
                 waited_on = inner.throw(error) if error is not None else inner.send(value)
             except StopIteration as done:
                 self.running += clock() - began
+                self._read_context()
                 return done.value
             except BaseException:
                 self.running += clock() - began
+                self._read_context()
                 raise
             self.running += clock() - began
+            self._read_context()
             try:
                 value = yield waited_on
                 error = None
@@ -198,7 +211,7 @@ class CommandWatch:
 
         async def timed(entity: Any, coro: Any) -> Any:
             sent = time.monotonic()
-            stretches = Stretches(coro)
+            stretches = Stretches(coro, entity)
             failed = False
             try:
                 update_running = watch._updating(entity)
@@ -241,7 +254,7 @@ class CommandWatch:
         self._ended.append(
             _Ended(
                 integration, entity.entity_id or "", getattr(device, "id", None) or "",
-                getattr(entity, "_context", None), dt_util.utcnow(), turn, running,
+                stretches.context, dt_util.utcnow(), turn, running,
                 max(0.0, total - turn - running), update_running, failed,
             )
         )
