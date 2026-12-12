@@ -70,6 +70,7 @@ This section covers how Latency Sentinel times each automation and script run, a
 **The purpose of timing automations is to show whether a run was delayed because Home Assistant was busy with something else, or held something else up (James, 4 December 2026). Each stall of the whole of Home Assistant during a run's own time, from its trigger to its end, is named by its cause, in one of two lists.**
 - **Delaying:** the stall was the run's own doing: in the automation's or a script's own code, such as a template, or in the integration of a step the run was running then, such as `llmvision` during an `llmvision.image_analyzer` step.
 - **Delayed by:** any other stall. The run was waiting on Home Assistant, not working slowly.
+- **Waiting to start is not the run's own time for its own code:** a stall in automation or script code that began before the run started, such as another script's template while the run waited behind it, delayed the run. Found by the test package at 14:00 on 12 December 2026: 300 runs that waited 1.72 s to start behind a script's stall were told as delaying it; ruled for a fix by James at 14:10 ("build the fix.").
 - **Not while it only waits:** a stall wholly inside time the run spent only waiting on purpose delayed nothing, and is left out.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
