@@ -220,11 +220,12 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   const lineColour = (group) => (styles.match(new RegExp(`\\.g-${group}\\s*\\{\\s*--line:\\s*([^;]+);`)) || [])[1];
   const colours = Object.fromEntries(["home_assistant", "integrations", "problems", "backups", "database", "updates", "commands", "workers"]
     .map((g) => [g, lineColour(g)]));
-  check("Each group's colour: Problems brown, Integrations deep orange, Updates pink, Commands amber",
-    colours.problems === "#795548" && colours.integrations === "#ff5722" && colours.commands === "#ffc107"
-    && colours.updates === "var(--pink-color, #e91e63)" && colours.home_assistant === "var(--info-color, #039be5)"
-    && colours.backups === "var(--success-color, #43a047)" && colours.database === "var(--teal-color, #009688)"
-    && colours.workers === "var(--purple-color, #9c27b0)", colours);
+  check("Each group's own colour, fixed: blue, deep orange, brown, green, teal, pink, amber, purple",
+    colours.home_assistant === "#039be5" && colours.integrations === "#ff5722" && colours.problems === "#795548"
+    && colours.backups === "#43a047" && colours.database === "#009688" && colours.updates === "#e91e63"
+    && colours.commands === "#ffc107" && colours.workers === "#9c27b0", colours);
+  // A theme sets its own colours; none of the groups' may come from it.
+  check("No group's colour comes from the theme", Object.values(colours).every((c) => c && !c.includes("var(")), colours);
   check("No two groups share a colour", new Set(Object.values(colours)).size === 8, colours);
   await choose(root, "What Was Running", "Lines: Database");
   check("A group chosen: only its lines", rows(root).length === 1 && text(rows(root)[0].children[2]).startsWith("History "),
