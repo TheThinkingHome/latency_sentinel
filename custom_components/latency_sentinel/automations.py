@@ -854,7 +854,12 @@ def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str
         if any(start <= stall_began and stall.ended <= end for start, end in run.waiting_only):
             continue
         name = stall.cause.integration or "unknown"
-        caused = name in OWN_CODE or any(
+        # Automation or script code is the run's own only once the run has
+        # begun; one that stalled while the run waited to start was another
+        # run's. A stall is seen up to a look late, so its start may read
+        # up to a look early.
+        own_code = name in OWN_CODE and stall_began >= run.started - timedelta(seconds=stall.look_seconds)
+        caused = own_code or any(
             domain == name and start <= stall.ended and end >= stall_began for start, end, domain in run.working
         )
         names = delaying if caused else delayed_by
