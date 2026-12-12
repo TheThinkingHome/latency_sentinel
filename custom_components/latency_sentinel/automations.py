@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-12)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -399,14 +399,18 @@ class AutomationWatch:
     def started_by(self, context_id: str) -> str | None:
         """The automation or script whose run has this context, if one is
         waiting to be read or not yet written: who sent a command
-        (rule LOOP-16)."""
+        (rule LOOP-16). A script an automation called shares its context;
+        the run that started last is the innermost, the one that sent it."""
+        found: tuple[datetime, str] | None = None
         for waiting in self._waiting.values():
-            if waiting.context_id == context_id:
-                return waiting.entity_id
+            if waiting.context_id == context_id and (found is None or waiting.actions_started > found[0]):
+                found = (waiting.actions_started, waiting.entity_id)
+        if found is not None:
+            return found[1]
         for run in (*self._pending, *reversed(self.unwritten)):
-            if run.context_id == context_id:
-                return run.entity_id
-        return None
+            if run.context_id == context_id and (found is None or run.started > found[0]):
+                found = (run.started, run.entity_id)
+        return found[1] if found is not None else None
 
     # ------------------------------------------------------------ judging
 

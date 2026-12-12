@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-12)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -263,7 +263,8 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
     words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
     if turn * 1000 >= commands.TURN_NAMED_MS:
         words += f" ({fmt_length(turn)} waiting its turn)"
-    words += f", {fmt_length(waiting)} waiting for {name}"
+    if waiting * 1000 >= commands.WAITING_NAMED_MS:
+        words += f", {fmt_length(waiting)} waiting for {name}"
     if held > 0:
         words += f", up to {fmt_length(held)} of it held by {(names or {}).get(stall, stall)}"
     if update_running:

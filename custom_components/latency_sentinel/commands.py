@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.6 (2026-12-12)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -58,6 +58,11 @@ KINDS = (HELD,)
 PERSON = "person"
 # A turn shorter than this is not named in words.
 TURN_NAMED_MS = 50
+# A wait shorter than this is not named in words.
+WAITING_NAMED_MS = 10
+# Commands to these are left out: their runs are Home Assistant's own
+# work, timed as runs (rule AUTO-02).
+LEFT_OUT = frozenset({"automation", "script"})
 
 
 class Stretches:
@@ -217,6 +222,8 @@ class CommandWatch:
         integration = (
             getattr(platform, "platform_name", None) or domain_of_module(type(entity).__module__) or "unknown"
         )
+        if integration in LEFT_OUT:
+            return
         day = self.today.get(integration)
         if day is None:
             day = self.today[integration] = CommandDay()
