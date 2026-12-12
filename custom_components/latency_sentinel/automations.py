@@ -33,7 +33,7 @@ from __future__ import annotations
 import statistics
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cmp_to_key
@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import entity_sources
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
@@ -154,9 +155,9 @@ class AutomationRun:
     # (rule AUTO-10).
     trigger_at_most: bool = False
     # Read from the trace, used to judge the stalls, not kept: each
-    # working step with its integration, and the stretches when the
+    # working step with its integrations, and the stretches when the
     # run only waited on purpose.
-    working: list[tuple[datetime, datetime, str]] = field(default_factory=list, repr=False)
+    working: list[tuple[datetime, datetime, frozenset[str]]] = field(default_factory=list, repr=False)
     waiting_only: list[tuple[datetime, datetime]] = field(default_factory=list, repr=False)
 
     @property
@@ -373,7 +374,7 @@ class AutomationWatch:
                 self.runs_passed_over += 1
                 continue
             try:
-                run = measure(waiting, trace, short, self._scripts, self._clock)
+                run = measure(waiting, trace, short, self._scripts, self._clock, entity_sources(self.hass))
             except Exception:  # noqa: BLE001 - a trace Home Assistant changed must never stop the watch
                 LOGGER.debug("Could not read the trace of %s", waiting.entity_id, exc_info=True)
                 self.runs_let_go += 1
@@ -509,7 +510,7 @@ def _find_trace(traces: Any, waiting: _Waiting) -> Any:
 
 def measure(
     waiting: _Waiting, trace: Any, short: dict[str, Any], scripts: Iterable[AutomationRun] = (),
-    clock: ClockReader | None = None,
+    clock: ClockReader | None = None, sources: Mapping[str, Any] | None = None,
 ) -> AutomationRun | None:
     """Time one finished run in stages from its trace (rule AUTO-03),
     taking in the scripts it called and waited for (rule AUTO-09)."""
@@ -534,7 +535,7 @@ def measure(
     conditions_seconds = (actions_started - started).total_seconds()
     actions_seconds = max((finished - actions_started).total_seconds(), 0.0)
     waits: list[tuple[datetime, datetime]] = []
-    working: list[tuple[datetime, datetime, str]] = []
+    working: list[tuple[datetime, datetime, frozenset[str]]] = []
     timed: list[Step] = []
     context_id = waiting.context_id
     callees = [run for run in scripts if run.context_id == context_id and run.called_by is None]
@@ -556,7 +557,7 @@ def measure(
             waits.extend(script.waiting_only)
             working.extend(script.working)
         else:
-            working.append((stamp, ended, kind.split(".", 1)[0] if "." in kind else ""))
+            working.append((stamp, ended, _step_integrations(kind, element, sources or {})))
         timed.append(Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most, inside))
     slowest_steps = sorted(timed, key=cmp_to_key(_ranked))
     slowest_steps = slowest_steps[:SLOWEST_STEPS_KEPT]
@@ -586,6 +587,23 @@ def measure(
         waiting_only=waiting_only,
         trigger_at_most=trigger_at_most,
     )
+
+
+def _step_integrations(kind: str, element: Any, sources: Mapping[str, Any]) -> frozenset[str]:
+    """The integrations a step worked in: its action's own, and the one
+    behind each entity it acted on, such as Template for `switch.turn_on`
+    on a template switch (rule AUTO-08)."""
+    found = {kind.split(".", 1)[0]} if "." in kind else set()
+    result = getattr(element, "_result", None) or {}
+    params = result.get("params") if isinstance(result, dict) else None
+    if isinstance(params, dict):
+        for part in (params.get("target"), params.get("service_data")):
+            named = part.get("entity_id") if isinstance(part, dict) else None
+            for entity_id in [named] if isinstance(named, str) else named or ():
+                source = sources.get(entity_id) if isinstance(entity_id, str) else None
+                if isinstance(source, dict) and source.get("domain"):
+                    found.add(source["domain"])
+    return frozenset(found)
 
 
 def _ran(element: Any) -> str | None:
@@ -860,7 +878,7 @@ def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str
         # up to a look early.
         own_code = name in OWN_CODE and stall_began >= run.started - timedelta(seconds=stall.look_seconds)
         caused = own_code or any(
-            domain == name and start <= stall.ended and end >= stall_began for start, end, domain in run.working
+            name in domains and start <= stall.ended and end >= stall_began for start, end, domains in run.working
         )
         names = delaying if caused else delayed_by
         if name not in names:

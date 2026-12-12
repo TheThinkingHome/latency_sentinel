@@ -316,6 +316,11 @@ def group_of(kind: str, subject: str) -> str:
 
 
 # Names that say nothing of the job, passed over for the next line in.
+# A stall in these is told by the runs it fell in, "during …"; their own
+# code's names only say a run or a check was handled (rule DASH-06).
+RUNS_NAMED = frozenset({"automation", "script"})
+# Files of wrappers around the real work, passed over for the line inside.
+WRAPPER_FILES = ("/decorators.py",)
 SAYS_NOTHING = frozenset({"<lambda>", "<module>", "<genexpr>", "<listcomp>", "__call__", "__init__",
                           "wrapper", "_wrapper", "run", "_run", "inner", "_inner", "func", "callback"})
 
@@ -324,11 +329,14 @@ def doing_of(domain: str, where: list[str]) -> str:
     """What an integration was doing in a stall, in words: the function of
     its own line nearest the event loop among those kept, its name read
     as words, "async_" and underscores left out (rule DASH-06). Empty when
-    none of its own lines is kept or the name says nothing."""
+    none of its own lines is kept or the name says nothing, and for
+    automations and scripts."""
+    if domain in RUNS_NAMED:
+        return ""
     marks = (f"custom_components/{domain}/", f"homeassistant/components/{domain}/")
     for line in reversed(where):
         path, _, function = line.partition(" in ")
-        if not path.startswith(marks) or function in SAYS_NOTHING:
+        if not path.startswith(marks) or function in SAYS_NOTHING or path.rpartition(":")[0].endswith(WRAPPER_FILES):
             continue
         name = function.strip("_")
         for prefix in ("async_", "_async_"):
