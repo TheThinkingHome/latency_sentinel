@@ -277,8 +277,9 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
 def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
     """A device's answer to a command, as Device Sentinel measured it,
     with Home Assistant's own part taken out (rule LOOP-17). Kept as
-    "entity|device|who|outcome|home|device|usual|waited|stall|set|upstream"
-    in milliseconds."""
+    "entity|device|who|outcome|home|device|usual|waited|stall|set|upstream|
+    service|late" in milliseconds. An answer more than 5 s after the command
+    cannot carry its context, so it may have been someone at the switch."""
     parts = detail.split("|")
     try:
         entity, _device, who, outcome = parts[0], parts[1], parts[2], parts[3]
@@ -287,6 +288,8 @@ def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
         usual = int(parts[6]) / 1000 if parts[6] else None
         waited = int(parts[7]) / 1000 if parts[7] else None
         stall, upstream = parts[8], parts[10]
+        service = parts[11] if len(parts) > 11 else ""
+        late = len(parts) > 12 and parts[12] == "1"
     except (IndexError, ValueError):
         return "A device's answer to a command (Device Sentinel)"
     words = f"Command to {entity}"
@@ -299,10 +302,15 @@ def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
         words += "no answer from the device" + (f" after {fmt_length(waited)}" if waited is not None else "")
     elif outcome == responses.FAILED:
         words += "the device reported it failed"
+    elif late:
+        seen = "on" if service.endswith("turn_on") else "off" if service.endswith("turn_off") else "to change"
+        words += f"seen {seen} after {fmt_length(device or 0.0)}"
     else:
         words += f"{fmt_length(device or 0.0)} for the device to answer"
-        if usual is not None:
-            words += f" (usually {fmt_length(usual)})"
+    if usual is not None and outcome not in (responses.NO_RESPONSE, responses.FAILED):
+        words += f" (usually {fmt_length(usual)})"
+    if late and outcome not in (responses.NO_RESPONSE, responses.FAILED):
+        words += "; may include a press on the switch"
     if upstream:
         words += f", while {(names or {}).get(upstream, upstream)} was down"
     if stall:

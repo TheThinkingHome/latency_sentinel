@@ -56,6 +56,11 @@ CONFIRMED = "confirmed"
 NO_RESPONSE = "no_response"
 FAILED = "failed"
 SUPERSEDED = "superseded"
+# Home Assistant keeps a command's context on an entity this long; an
+# answer later than this cannot carry it, so it may have been someone at
+# the switch rather than the device answering (agreed with Device
+# Sentinel, rule LOOP-17).
+CONTEXT_SECONDS = 5.0
 # Each integration's device times kept for the day's typical figure.
 TIMES_KEPT = 2000
 
@@ -221,6 +226,7 @@ class ResponseWatch:
         self.lines_today += 1
         day.told += 1
         waited = (gave_up - sent).total_seconds() if gave_up is not None else None
+        late = reported is not None and (reported - sent).total_seconds() > CONTEXT_SECONDS
         usual = data.get("usual_ms")
         detail = "|".join(
             (
@@ -232,9 +238,13 @@ class ResponseWatch:
                 touched if touched_seconds > 0 else "",
                 "1" if set_message is not None else "0",
                 str(data.get("upstream_down") or ""),
+                str(data.get("service") or ""),
+                "1" if late else "0",
             )
         )
-        self.on_line(RESPONSE, integration, detail, until)
+        # Kept in UTC, as every other line is; Device Sentinel's times
+        # carry the house's own offset.
+        self.on_line(RESPONSE, integration, detail, dt_util.as_utc(until))
 
     # ------------------------------------------------------------- figures
 
