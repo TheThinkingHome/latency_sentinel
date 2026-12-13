@@ -1,0 +1,220 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: tests/test_responses.py, Version: 0.0.6 (2026-12-12)
+
+"""Device Sentinel's measure of a device's answer: each event paired with
+the command it is about, Home Assistant's part taken out, the rest told
+when the device was slow, silent or refused (rule LOOP-17)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+from homeassistant.core import Context, HomeAssistant, ServiceCall
+from homeassistant.helpers import service as service_helper
+from homeassistant.util import dt as dt_util
+
+from custom_components.latency_sentinel import responses
+from custom_components.latency_sentinel.automations import _Waiting
+from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+from custom_components.latency_sentinel.figures import _response_words
+
+from .test_commands import HUE, _Device
+
+
+@pytest.fixture
+def device(hass: HomeAssistant) -> _Device:
+    entity = _Device(hass, "light.hall")
+    entities = {entity.entity_id: entity}
+
+    async def turn_on(call: ServiceCall) -> None:
+        await service_helper.entity_service_call(hass, entities, "async_turn_on", call)
+
+    hass.services.async_register("test", "turn_on", turn_on)
+    return entity
+
+
+async def _command(hass: HomeAssistant, entity, context: Context):
+    """Send a command; the moment it was sent, as Device Sentinel reads it."""
+    sent = dt_util.now()
+    await hass.services.async_call("test", "turn_on", {"entity_id": entity.entity_id}, blocking=True, context=context)
+    return sent
+
+
+def _event(hass: HomeAssistant, context: Context, sent, **fields) -> None:
+    data = {
+        "context_id": context.id, "device_id": "abc", "entity_id": "light.hall", "integration": "mqtt",
+        "service": "light.turn_on", "sent": sent.isoformat(), "set_message": None, "reported": None,
+        "gave_up": None, "outcome": "confirmed", "usual_ms": 420, "upstream_down": None, "clock_stepped": False,
+    }
+    data.update({key: value.isoformat() if hasattr(value, "isoformat") else value for key, value in fields.items()})
+    hass.bus.async_fire(responses.EVENT_RESPONSE, data)
+
+
+def _told(loaded_entry) -> list[list[str]]:
+    return [h.detail.split("|") for h in loaded_entry.runtime_data.happenings.unwritten if h.kind == responses.RESPONSE]
+
+
+def _day(loaded_entry) -> responses.ResponseDay:
+    return loaded_entry.runtime_data.responses.today["mqtt"]
+
+
+async def test_heard_only_while_monitoring(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    assert watch.responses.listening
+    watch.stop()
+    assert not watch.responses.listening and watch.responses.kept == 0
+    watch.start()
+    assert watch.responses.listening
+
+
+async def test_a_slow_device_is_told_with_home_assistants_part_taken_out(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    watch = loaded_entry.runtime_data
+    context = Context()
+    watch.automations._waiting["hall"] = _Waiting(
+        "automation", "hall", None, context.id, "automation.hall_lights", "Hall lights",
+        dt_util.utcnow() - timedelta(seconds=1), 0.0,
+    )
+    device.work = 0.3
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, reported=sent + timedelta(seconds=2.0))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    assert len(told) == 1, told
+    entity, _, who, outcome, home, at_device, usual, *_ = told[0]
+    assert (entity, who, outcome, usual) == ("light.hall", "automation.hall_lights", "confirmed", "420")
+    assert 300 <= int(home) < 450, told
+    # The 2.0 s Device Sentinel measured, less Home Assistant's 0.3 s.
+    assert 1550 <= int(at_device) <= 1700, told
+    day = _day(loaded_entry)
+    assert (day.events, day.paired, day.confirmed, day.told) == (1, 1, 1, 1)
+
+
+async def test_zigbee2mqtt_is_timed_from_its_set_message(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    device.work = 0.3
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, set_message=sent + timedelta(seconds=0.4), reported=sent + timedelta(seconds=1.9))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][5] == "1500" and told[0][9] == "1", told
+
+
+async def test_a_quick_answer_is_counted_not_told(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, reported=sent + timedelta(seconds=0.4))
+    await hass.async_block_till_done()
+    assert _told(loaded_entry) == []
+    day = _day(loaded_entry)
+    assert (day.paired, day.told) == (1, 0) and 350 <= day.device_ms[0] <= 420, day
+
+
+async def test_no_answer_and_a_refusal_are_told(hass: HomeAssistant, loaded_entry, device) -> None:
+    first, second = Context(), Context()
+    sent = await _command(hass, device, first)
+    _event(hass, first, sent, outcome="no_response", gave_up=sent + timedelta(seconds=60))
+    sent_again = await _command(hass, device, second)
+    _event(hass, second, sent_again, outcome="failed", reported=sent_again + timedelta(seconds=0.2))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    assert [t[3] for t in told] == ["no_response", "failed"], told
+    assert told[0][7] == "60000"
+    day = _day(loaded_entry)
+    assert (day.no_response, day.failed, day.told) == (1, 1, 2)
+
+
+async def test_one_run_two_commands_to_one_entity_are_told_apart(hass: HomeAssistant, loaded_entry, device) -> None:
+    """One automation run sends every command under one context: the time
+    sent tells two to the same entity apart."""
+    context = Context()
+    first = await _command(hass, device, context)
+    await asyncio.sleep(1.2)
+    device.work = 0.3
+    second = await _command(hass, device, context)
+    _event(hass, context, second, reported=second + timedelta(seconds=1.5))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    # Paired with the second command, whose 0.3 s is taken out.
+    assert len(told) == 1 and 300 <= int(told[0][4]) < 450, (told, first)
+
+
+async def test_an_event_with_no_command_is_counted_and_passed_over(hass: HomeAssistant, loaded_entry) -> None:
+    _event(hass, Context(), dt_util.now(), reported=dt_util.now() + timedelta(seconds=3))
+    hass.bus.async_fire(responses.EVENT_RESPONSE, {"entity_id": 5})
+    await hass.async_block_till_done()
+    watch = loaded_entry.runtime_data.responses
+    assert _told(loaded_entry) == []
+    assert (watch.unpaired, watch.unreadable, _day(loaded_entry).paired) == (1, 1, 0)
+
+
+async def test_a_stall_while_it_waited_marks_the_reading(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    loaded_entry.runtime_data.record_stall(0.4, HUE)
+    _event(hass, context, sent, reported=dt_util.now() + timedelta(seconds=1.2))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][8] == "hue", told
+    assert _day(loaded_entry).touched_by_stall == 1
+
+
+async def test_commands_are_kept_five_and_a_half_minutes_and_no_more_than_the_ceiling(
+    hass: HomeAssistant, loaded_entry, monkeypatch
+) -> None:
+    from custom_components.latency_sentinel.commands import Sent
+
+    watch = loaded_entry.runtime_data.responses
+    now = dt_util.utcnow()
+
+    def sent(seconds_ago: float) -> Sent:
+        at = now - timedelta(seconds=seconds_ago)
+        return Sent("light.hall", "c", at, at, 0.0, 0.0, lambda: "")
+
+    watch.note(sent(400))
+    watch.note(sent(0))
+    assert watch.kept == 1
+    monkeypatch.setattr(responses, "KEPT_AT_MOST", 3)
+    for _ in range(5):
+        watch.note(sent(0))
+    assert watch.kept == 3 and watch.dropped == 3
+
+
+async def test_the_answers_are_in_the_diagnostics(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, reported=sent + timedelta(seconds=0.6))
+    await hass.async_block_till_done()
+    found = (await async_get_config_entry_diagnostics(hass, loaded_entry))["responses_today"]
+    assert found["listening"] is True
+    assert found["integrations"]["mqtt"]["paired"] == 1
+    assert 550 <= found["integrations"]["mqtt"]["device_ms_typical"] <= 620, found
+
+
+def test_the_words() -> None:
+    assert _response_words("light.hall|abc|automation.hall_lights|confirmed|100|1800|420||||") == (
+        "Command to light.hall from automation.hall_lights: 0.10 s in Home Assistant, "
+        "1.80 s for the device to answer (usually 0.42 s) (Device Sentinel)"
+    )
+    assert _response_words("lock.front|abc||no_response|20|||300000|hue|0|zigbee_bridge", {"hue": "Philips Hue"}) == (
+        "Command to lock.front: 0.02 s in Home Assistant, no answer from the device after 5 min, while zigbee_bridge "
+        "was down; Home Assistant was held by Philips Hue meanwhile, so it may read late (Device Sentinel)"
+    )
+    assert _response_words("light.hall|abc|person|failed|10|200||||0|") == (
+        "Command to light.hall from a person: 0.01 s in Home Assistant, the device reported it failed (Device Sentinel)"
+    )
+
+
+def test_a_devices_answer_is_a_commands_line() -> None:
+    from custom_components.latency_sentinel.figures import _event_words, group_of
+
+    assert group_of(responses.RESPONSE, "mqtt") == "commands"
+    assert _event_words(responses.RESPONSE, "MQTT", "light.hall|abc||confirmed|100|1800|||||").startswith(
+        "Command to light.hall: 0.10 s in Home Assistant, 1.80 s for the device to answer"
+    )
