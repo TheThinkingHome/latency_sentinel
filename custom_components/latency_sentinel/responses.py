@@ -252,9 +252,13 @@ class ResponseWatch:
             day.device_ms.append(round(device * 1000))
             if len(day.device_ms) > TIMES_KEPT:
                 del day.device_ms[0]
-        # A report stamped while Home Assistant was held reads late.
         until = reported or gave_up or command.ended
-        touched, touched_seconds = stall_overlap(stalls, sent, until)
+        # A report stamped while Home Assistant was held reads late. Only an
+        # answer that came is marked: no stall explains one that never came,
+        # and a wait of a minute or five nearly always overlaps some stall.
+        touched, touched_seconds = "", 0.0
+        if outcome == CONFIRMED and reported is not None:
+            touched, touched_seconds = stall_overlap(stalls, sent, reported)
         if touched_seconds > 0:
             day.touched_by_stall += 1
         if outcome in (CONFIRMED, SUPERSEDED) and (device is None or device < TOLD_SECONDS):
