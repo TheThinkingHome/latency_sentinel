@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_responses.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_responses.py, Version: 0.0.6 (2026-12-13)
 
 """Device Sentinel's measure of a device's answer: each event paired with
 the command it is about, Home Assistant's part taken out, the rest told
@@ -22,6 +22,7 @@ from custom_components.latency_sentinel import responses
 from custom_components.latency_sentinel.automations import _Waiting
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
 from custom_components.latency_sentinel.figures import _response_words
+from custom_components.latency_sentinel.loop_watch import SEEN_BY_WORKERS, Stall
 
 from .test_commands import HUE, _Device
 
@@ -55,6 +56,18 @@ def _event(hass: HomeAssistant, context: Context, sent, **fields) -> None:
     hass.bus.async_fire(responses.EVENT_RESPONSE, data)
 
 
+@pytest.fixture(autouse=True)
+def _quick_settle(monkeypatch) -> None:
+    monkeypatch.setattr(responses, "SETTLED_SECONDS", 0.05)
+
+
+async def _settle(hass: HomeAssistant) -> None:
+    """Let each answer heard be read, as it is a second after it is heard."""
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.15)
+    await hass.async_block_till_done()
+
+
 def _told(loaded_entry) -> list[list[str]]:
     return [h.detail.split("|") for h in loaded_entry.runtime_data.happenings.unwritten if h.kind == responses.RESPONSE]
 
@@ -84,7 +97,7 @@ async def test_a_slow_device_is_told_with_home_assistants_part_taken_out(
     device.work = 0.3
     sent = await _command(hass, device, context)
     _event(hass, context, sent, reported=sent + timedelta(seconds=2.0))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     assert len(told) == 1, told
     entity, _, who, outcome, home, at_device, usual, *_ = told[0]
@@ -101,7 +114,7 @@ async def test_zigbee2mqtt_is_timed_from_its_set_message(hass: HomeAssistant, lo
     device.work = 0.3
     sent = await _command(hass, device, context)
     _event(hass, context, sent, set_message=sent + timedelta(seconds=0.4), reported=sent + timedelta(seconds=1.9))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     assert len(told) == 1 and told[0][5] == "1500" and told[0][9] == "1", told
 
@@ -110,7 +123,7 @@ async def test_a_quick_answer_is_counted_not_told(hass: HomeAssistant, loaded_en
     context = Context()
     sent = await _command(hass, device, context)
     _event(hass, context, sent, reported=sent + timedelta(seconds=0.4))
-    await hass.async_block_till_done()
+    await _settle(hass)
     assert _told(loaded_entry) == []
     day = _day(loaded_entry)
     assert (day.paired, day.told) == (1, 0) and 350 <= day.device_ms[0] <= 420, day
@@ -122,7 +135,7 @@ async def test_no_answer_and_a_refusal_are_told(hass: HomeAssistant, loaded_entr
     _event(hass, first, sent, outcome="no_response", gave_up=sent + timedelta(seconds=60))
     sent_again = await _command(hass, device, second)
     _event(hass, second, sent_again, outcome="failed", reported=sent_again + timedelta(seconds=0.2))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     assert [t[3] for t in told] == ["no_response", "failed"], told
     assert told[0][7] == "60000"
@@ -139,7 +152,7 @@ async def test_one_run_two_commands_to_one_entity_are_told_apart(hass: HomeAssis
     device.work = 0.3
     second = await _command(hass, device, context)
     _event(hass, context, second, reported=second + timedelta(seconds=1.5))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     # Paired with the second command, whose 0.3 s is taken out.
     assert len(told) == 1 and 300 <= int(told[0][4]) < 450, (told, first)
@@ -148,7 +161,7 @@ async def test_one_run_two_commands_to_one_entity_are_told_apart(hass: HomeAssis
 async def test_an_event_with_no_command_is_counted_and_passed_over(hass: HomeAssistant, loaded_entry) -> None:
     _event(hass, Context(), dt_util.now(), reported=dt_util.now() + timedelta(seconds=3))
     hass.bus.async_fire(responses.EVENT_RESPONSE, {"entity_id": 5})
-    await hass.async_block_till_done()
+    await _settle(hass)
     watch = loaded_entry.runtime_data.responses
     assert _told(loaded_entry) == []
     assert (watch.unpaired, watch.unreadable, _day(loaded_entry).paired) == (1, 1, 0)
@@ -159,7 +172,7 @@ async def test_a_stall_while_it_waited_marks_the_reading(hass: HomeAssistant, lo
     sent = await _command(hass, device, context)
     loaded_entry.runtime_data.record_stall(0.4, HUE)
     _event(hass, context, sent, reported=dt_util.now() + timedelta(seconds=1.2))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     assert len(told) == 1 and told[0][8] == "hue", told
     assert _day(loaded_entry).touched_by_stall == 1
@@ -190,7 +203,7 @@ async def test_the_answers_are_in_the_diagnostics(hass: HomeAssistant, loaded_en
     context = Context()
     sent = await _command(hass, device, context)
     _event(hass, context, sent, reported=sent + timedelta(seconds=0.6))
-    await hass.async_block_till_done()
+    await _settle(hass)
     found = (await async_get_config_entry_diagnostics(hass, loaded_entry))["responses_today"]
     assert found["listening"] is True
     assert found["integrations"]["mqtt"]["paired"] == 1
@@ -220,7 +233,7 @@ async def test_a_line_is_kept_in_utc_whatever_offset_device_sentinel_sends(
     sent = await _command(hass, device, context)
     local = dt_util.get_default_time_zone()
     _event(hass, context, sent.astimezone(local), reported=(sent + timedelta(seconds=1.5)).astimezone(local))
-    await hass.async_block_till_done()
+    await _settle(hass)
     line = [h for h in loaded_entry.runtime_data.happenings.unwritten if h.kind == responses.RESPONSE][0]
     assert line.at.utcoffset() == timedelta(0), line.at
 
@@ -234,7 +247,7 @@ async def test_an_answer_after_five_seconds_may_be_a_press_on_the_switch(
     context = Context()
     sent = await _command(hass, device, context)
     _event(hass, context, sent, set_message=sent, reported=sent + timedelta(seconds=29.5))
-    await hass.async_block_till_done()
+    await _settle(hass)
     told = _told(loaded_entry)
     assert len(told) == 1 and told[0][11] == "light.turn_on" and told[0][12] == "1", told
     assert _response_words("|".join(told[0])).endswith(
@@ -250,3 +263,86 @@ def test_a_devices_answer_is_a_commands_line() -> None:
     assert _event_words(responses.RESPONSE, "MQTT", "light.hall|abc||confirmed|100|1800|||||").startswith(
         "Command to light.hall: 0.10 s in Home Assistant, 1.80 s for the device to answer"
     )
+
+
+async def test_the_sender_is_the_run_that_had_started_not_one_started_straight_after(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    watch = loaded_entry.runtime_data
+    context = Context()
+    watch.automations._waiting["light"] = _Waiting(
+        "script", "light", None, context.id, "script.light_the_room", "Light the room",
+        dt_util.utcnow() - timedelta(seconds=1), 0.0,
+    )
+    sent = await _command(hass, device, context)
+    # The script turns on another straight after the command, as one does
+    # when it holds Home Assistant at once.
+    watch.automations._waiting["hold"] = _Waiting(
+        "script", "hold", None, context.id, "script.hold", "Hold",
+        watch.responses._kept[-1].sent + timedelta(seconds=0.01), 0.0,
+    )
+    _event(hass, context, sent, reported=sent + timedelta(seconds=2.0))
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][2] == "script.light_the_room", told
+
+
+async def test_a_run_started_just_after_is_still_the_sender_when_no_other_had_started(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    watch = loaded_entry.runtime_data
+    context = Context()
+    sent = await _command(hass, device, context)
+    watch.automations._waiting["light"] = _Waiting(
+        "script", "light", None, context.id, "script.light_the_room", "Light the room",
+        watch.responses._kept[-1].sent + timedelta(seconds=0.01), 0.0,
+    )
+    _event(hass, context, sent, reported=sent + timedelta(seconds=2.0))
+    await _settle(hass)
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][2] == "script.light_the_room", told
+
+
+async def test_an_answer_heard_as_a_stall_ends_is_read_once_the_stall_is_recorded(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    await asyncio.sleep(1.65)
+    # The switch answered at once, but Home Assistant was held: the answer
+    # is heard the moment the hold ends, before the hold is recorded.
+    _event(hass, context, sent, set_message=sent + timedelta(seconds=0.02), reported=dt_util.now())
+    await hass.async_block_till_done()
+    loaded_entry.runtime_data.record_stall(1.6, HUE)
+    await _settle(hass)
+    day = _day(loaded_entry)
+    assert day.touched_by_stall == 1, day
+    # The hold was Home Assistant's time, not the switch's: no line.
+    assert _told(loaded_entry) == [] and day.device_ms[0] < 300, day
+
+
+async def test_a_stall_while_the_answer_waited_is_not_the_devices_time(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    await asyncio.sleep(1.65)
+    loaded_entry.runtime_data.record_stall(1.6, HUE)
+    _event(hass, context, sent, set_message=sent + timedelta(seconds=0.02), reported=dt_util.now())
+    await _settle(hass)
+    day = _day(loaded_entry)
+    assert day.touched_by_stall == 1 and _told(loaded_entry) == [] and day.device_ms[0] < 300, day
+
+
+async def test_only_the_stalls_since_the_command_are_read(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+    watch.today_stalls[:] = [
+        Stall(now - timedelta(seconds=600), 0.4, False, HUE),
+        Stall(now - timedelta(seconds=3), 0.4, False, HUE, SEEN_BY_WORKERS),
+        Stall(now - timedelta(seconds=2), 0.5, False, HUE),
+        Stall(now - timedelta(seconds=1), 0.6, False, HUE),
+    ]
+    # Newest first, waits for the workers left out, and nothing from
+    # before the moment asked for, however many the day holds.
+    assert [stall.seconds for stall in watch.stalls_since(now - timedelta(seconds=10))] == [0.6, 0.5]
