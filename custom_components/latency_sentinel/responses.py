@@ -1,0 +1,267 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: custom_components/latency_sentinel/responses.py, Version: 0.0.6 (2026-12-12)
+
+"""Device Sentinel's measure of a device's answer (rule LOOP-17).
+
+Device Sentinel times how long a device takes to carry out a command and
+fires `device_sentinel_response` once it knows the outcome, one event per
+entity. Latency Sentinel keeps a short note of every command it times,
+pairs each event with its command, takes Home Assistant's own part out,
+and tells what is left: the time at the device and the network. Neither
+integration imports or reads the other; either works alone. Nothing here
+runs unless Device Sentinel sends the event, and its bookkeeping never
+raises.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import statistics
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.util import dt as dt_util
+
+from .commands import Sent, stall_overlap
+
+if TYPE_CHECKING:
+    from .loop_watch import Stall
+
+# The event Device Sentinel fires (agreed with Device Sentinel, rule LOOP-17).
+EVENT_RESPONSE = "device_sentinel_response"
+# Each command is kept this long for its event: Device Sentinel's longest
+# wait, 5 minutes for a battery device, and half a minute more.
+KEPT_SECONDS = 330.0
+# At most this many commands kept at once; past it the oldest go and are
+# counted, so a flood of commands cannot grow the memory.
+KEPT_AT_MOST = 2000
+# An event's send time and Latency Sentinel's may differ by this much and
+# still be the same command: both are read as Home Assistant hands it on.
+SAME_SEND_SECONDS = 2.0
+# A device's part this long or longer is told as a line, as is any
+# command the device did not answer or refused (rule LOOP-17).
+TOLD_SECONDS = 1.0
+LINES_PER_DAY = 500
+# The happening kept, and the outcomes Device Sentinel sends.
+RESPONSE = "device_response"
+KINDS = (RESPONSE,)
+CONFIRMED = "confirmed"
+NO_RESPONSE = "no_response"
+FAILED = "failed"
+SUPERSEDED = "superseded"
+# Each integration's device times kept for the day's typical figure.
+TIMES_KEPT = 2000
+
+
+@dataclass(slots=True)
+class ResponseDay:
+    """One integration's answers today, as Device Sentinel told them."""
+
+    events: int = 0
+    paired: int = 0
+    confirmed: int = 0
+    no_response: int = 0
+    failed: int = 0
+    superseded: int = 0
+    touched_by_stall: int = 0
+    told: int = 0
+    device_ms: list[int] = field(default_factory=list)
+
+
+class ResponseWatch:
+    """Keeps each command briefly, hears Device Sentinel's event, and
+    tells the device's part of a command (rule LOOP-17). Everything runs
+    on the event loop."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        on_line: Callable[[str, str, str, datetime], None],
+        stalls: Callable[[], Iterable[Stall]],
+    ) -> None:
+        self.hass = hass
+        self.on_line = on_line
+        self._stalls = stalls
+        self._kept: deque[Sent] = deque()
+        self._unsub: CALLBACK_TYPE | None = None
+        self.today: dict[str, ResponseDay] = {}
+        self.unpaired = 0
+        self.dropped = 0
+        self.unreadable = 0
+        self.lines_today = 0
+
+    # ------------------------------------------------------------ listening
+
+    @callback
+    def start(self) -> None:
+        """Listen for Device Sentinel's event while monitoring is on."""
+        if self._unsub is None:
+            self._unsub = self.hass.bus.async_listen(EVENT_RESPONSE, self._heard)
+
+    @callback
+    def stop(self) -> None:
+        """Stop listening and let the kept commands go."""
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+        self._kept.clear()
+
+    @property
+    def kept(self) -> int:
+        """How many commands are kept for an event now."""
+        return len(self._kept)
+
+    @property
+    def listening(self) -> bool:
+        """Whether Device Sentinel's event is heard."""
+        return self._unsub is not None
+
+    def new_day(self) -> None:
+        """At midnight: today's counts start again."""
+        self.today = {}
+        self.unpaired = self.dropped = self.unreadable = self.lines_today = 0
+
+    # ------------------------------------------------------- each command
+
+    def note(self, command: Sent) -> None:
+        """Keep a command until its event can no longer come."""
+        if self._unsub is None:
+            return
+        kept = self._kept
+        kept.append(command)
+        cutoff = command.ended - timedelta(seconds=KEPT_SECONDS)
+        while kept and kept[0].ended < cutoff:
+            kept.popleft()
+        while len(kept) > KEPT_AT_MOST:
+            kept.popleft()
+            self.dropped += 1
+
+    def _find(self, context_id: str, entity_id: str, sent: datetime) -> Sent | None:
+        """The command this event is about: its context and entity, the
+        one sent nearest the event's time."""
+        found: Sent | None = None
+        nearest = SAME_SEND_SECONDS
+        for command in self._kept:
+            if command.context_id != context_id or command.entity_id != entity_id:
+                continue
+            apart = abs((command.sent - sent).total_seconds())
+            if apart <= nearest:
+                found, nearest = command, apart
+        return found
+
+    # ---------------------------------------------------------- each event
+
+    @callback
+    def _heard(self, event: Event) -> None:
+        with contextlib.suppress(Exception):
+            self._read(event.data)
+
+    def _read(self, data: Mapping[str, Any]) -> None:
+        sent = _time(data.get("sent"))
+        entity_id = data.get("entity_id")
+        context_id = data.get("context_id")
+        outcome = data.get("outcome")
+        if sent is None or not isinstance(entity_id, str) or not isinstance(context_id, str) or not isinstance(outcome, str):
+            self.unreadable += 1
+            return
+        integration = str(data.get("integration") or "unknown")
+        day = self.today.get(integration)
+        if day is None:
+            day = self.today[integration] = ResponseDay()
+        day.events += 1
+        if outcome == CONFIRMED:
+            day.confirmed += 1
+        elif outcome == NO_RESPONSE:
+            day.no_response += 1
+        elif outcome == FAILED:
+            day.failed += 1
+        elif outcome == SUPERSEDED:
+            day.superseded += 1
+        command = self._find(context_id, entity_id, sent)
+        if command is None:
+            self.unpaired += 1
+            return
+        day.paired += 1
+        set_message = _time(data.get("set_message"))
+        reported = _time(data.get("reported"))
+        gave_up = _time(data.get("gave_up"))
+        stalls = list(self._stalls())
+        # Home Assistant's own part: its turn, its own code, and the most a
+        # stall can have held the command (rule LOOP-16).
+        _, held = stall_overlap(stalls, command.sent + timedelta(seconds=command.turn), command.ended)
+        waiting = max(0.0, (command.ended - command.sent).total_seconds() - command.turn - command.running)
+        held = min(waiting, max(0.0, held - command.running))
+        home = command.turn + command.running + held
+        device: float | None = None
+        if reported is not None:
+            if set_message is not None:
+                device = (reported - set_message).total_seconds()
+            else:
+                device = (reported - sent).total_seconds() - home
+            device = max(0.0, device)
+            day.device_ms.append(round(device * 1000))
+            if len(day.device_ms) > TIMES_KEPT:
+                del day.device_ms[0]
+        # A report stamped while Home Assistant was held reads late.
+        until = reported or gave_up or command.ended
+        touched, touched_seconds = stall_overlap(stalls, sent, until)
+        if touched_seconds > 0:
+            day.touched_by_stall += 1
+        if outcome in (CONFIRMED, SUPERSEDED) and (device is None or device < TOLD_SECONDS):
+            return
+        if outcome == SUPERSEDED or self.lines_today >= LINES_PER_DAY:
+            return
+        self.lines_today += 1
+        day.told += 1
+        waited = (gave_up - sent).total_seconds() if gave_up is not None else None
+        usual = data.get("usual_ms")
+        detail = "|".join(
+            (
+                entity_id, str(data.get("device_id") or ""), command.who(), outcome,
+                str(round(home * 1000)),
+                "" if device is None else str(round(device * 1000)),
+                str(usual) if isinstance(usual, int) and not isinstance(usual, bool) else "",
+                "" if waited is None else str(round(waited * 1000)),
+                touched if touched_seconds > 0 else "",
+                "1" if set_message is not None else "0",
+                str(data.get("upstream_down") or ""),
+            )
+        )
+        self.on_line(RESPONSE, integration, detail, until)
+
+    # ------------------------------------------------------------- figures
+
+    def as_dicts(self) -> dict[str, dict[str, Any]]:
+        """Today's answers for the diagnostics download, by integration."""
+        found: dict[str, dict[str, Any]] = {}
+        for integration, day in sorted(self.today.items(), key=lambda item: -item[1].events):
+            found[integration] = {
+                "events": day.events,
+                "paired": day.paired,
+                "confirmed": day.confirmed,
+                "no_response": day.no_response,
+                "failed": day.failed,
+                "superseded": day.superseded,
+                "touched_by_stall": day.touched_by_stall,
+                "told": day.told,
+                "device_ms_typical": round(statistics.median(day.device_ms)) if day.device_ms else None,
+                "device_ms_longest": max(day.device_ms) if day.device_ms else None,
+            }
+        return found
+
+
+def _time(value: Any) -> datetime | None:
+    """A time as Device Sentinel sends it, ISO 8601 with its offset."""
+    if not isinstance(value, str):
+        return None
+    parsed = dt_util.parse_datetime(value)
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed

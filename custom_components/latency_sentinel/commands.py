@@ -27,7 +27,7 @@ import inspect
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -128,6 +128,20 @@ class CommandDay:
 
 
 @dataclass(slots=True)
+class Sent:
+    """One command timed, kept briefly for Device Sentinel's measure of
+    the device's answer (rule LOOP-17)."""
+
+    entity_id: str
+    context_id: str
+    sent: datetime
+    ended: datetime
+    turn: float
+    running: float
+    who: Callable[[], str] = field(repr=False)
+
+
+@dataclass(slots=True)
 class _Ended:
     """A command of half a second or more, waiting to be judged."""
 
@@ -168,6 +182,9 @@ class CommandWatch:
         self._unsub_judge: CALLBACK_TYPE | None = None
         self.today: dict[str, CommandDay] = {}
         self.lines_today = 0
+        # Told of every command timed, for Device Sentinel's measure of
+        # the device's answer (rule LOOP-17).
+        self.on_command: Callable[[Sent], None] | None = None
 
     # ------------------------------------------------------- the stopwatch
 
@@ -246,9 +263,21 @@ class CommandWatch:
         day.commands += 1
         if total > day.longest_seconds:
             day.longest_seconds = total
-        if total < HELD_SECONDS or stretches.first is None:
+        if stretches.first is None:
             return
         turn = max(0.0, stretches.first - sent)
+        context = stretches.context
+        if self.on_command is not None and context is not None:
+            ended_at = dt_util.utcnow()
+            sent_at = ended_at - timedelta(seconds=total)
+            self.on_command(
+                Sent(
+                    entity.entity_id or "", context.id, sent_at, ended_at, turn, stretches.running,
+                    functools.partial(self._who, context, sent_at + timedelta(seconds=SENT_LEEWAY)),
+                )
+            )
+        if total < HELD_SECONDS:
+            return
         running = stretches.running
         device = getattr(entity, "device_entry", None)
         self._ended.append(

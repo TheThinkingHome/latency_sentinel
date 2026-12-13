@@ -72,6 +72,7 @@ from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch
+from .responses import ResponseWatch
 from .updates import UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
 
@@ -228,6 +229,13 @@ class LoopWatch:
             self.automations.started_by, self.updates.updating,
         )
         self._commands_unreadable_said = False
+        # Device Sentinel's measure of each device's answer, heard while
+        # monitoring is on (rule LOOP-17).
+        self.responses = ResponseWatch(
+            hass, self._command_line,
+            lambda: [stall for stall in self.today_stalls if stall.seen_by != SEEN_BY_WORKERS],
+        )
+        self.commands.on_command = self.responses.note
 
     @property
     def monitoring(self) -> bool:
@@ -252,6 +260,7 @@ class LoopWatch:
         self._find_recorder()
         self._time_updates()
         self._time_commands()
+        self.responses.start()
         self.watchdog.start()
         self.automations.start()
         self.budget.start()
@@ -337,7 +346,8 @@ class LoopWatch:
 
     @callback
     def _command_line(self, kind: str, integration: str, detail: str, at: datetime) -> None:
-        """Keep a command Home Assistant held (rule LOOP-16)."""
+        """Keep a command Home Assistant held (rule LOOP-16), or the
+        device's answer to one (rule LOOP-17)."""
         if self.monitoring:
             self.happenings.note(kind, integration, detail, at)
 
@@ -369,6 +379,7 @@ class LoopWatch:
         running (rule LOOP-06)."""
         self.updates.uninstall()
         self.commands.uninstall()
+        self.responses.stop()
         self.budget.stop()
         self.watchdog.stop()
         self.automations.stop()
@@ -575,6 +586,7 @@ class LoopWatch:
         self.budget.new_day()
         self.updates.new_day()
         self.commands.new_day()
+        self.responses.new_day()
         self._today_processor_base = 0.0
         self._today_processor_mark = self.own_processor_seconds()
 

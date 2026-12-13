@@ -87,6 +87,16 @@ async def async_get_config_entry_diagnostics(
             "timing_commands": watch.commands.installed,
             "integrations": watch.commands.as_dicts(),
         },
+        # Device Sentinel's measure of each device's answer, by
+        # integration: heard, paired with a command, and told (rule LOOP-17).
+        "responses_today": {
+            "listening": watch.responses.listening,
+            "commands_kept": watch.responses.kept,
+            "unpaired": watch.responses.unpaired,
+            "unreadable": watch.responses.unreadable,
+            "dropped": watch.responses.dropped,
+            "integrations": watch.responses.as_dicts(),
+        },
         "own_cost": watch.cost(),
         "set_up": watch.set_up,
         "budget": watch.budget.as_dict(),

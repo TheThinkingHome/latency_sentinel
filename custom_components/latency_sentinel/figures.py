@@ -24,7 +24,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import commands, events, updates
+from . import commands, events, responses, updates
 from .automations import AutomationRun
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
 from .budget import HAPPENED_STARTED, BudgetStep
@@ -136,6 +136,8 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return _update_words(kind, name, detail)
     if kind == commands.HELD:
         return _command_words(name, detail)
+    if kind == responses.RESPONSE:
+        return _response_words(detail)
     if kind == events.RECORDER_STOPPED:
         return "The recorder stopped recording: history is not saved until Home Assistant restarts"
     return kind
@@ -272,6 +274,42 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
     return words
 
 
+def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
+    """A device's answer to a command, as Device Sentinel measured it,
+    with Home Assistant's own part taken out (rule LOOP-17). Kept as
+    "entity|device|who|outcome|home|device|usual|waited|stall|set|upstream"
+    in milliseconds."""
+    parts = detail.split("|")
+    try:
+        entity, _device, who, outcome = parts[0], parts[1], parts[2], parts[3]
+        home = int(parts[4]) / 1000
+        device = int(parts[5]) / 1000 if parts[5] else None
+        usual = int(parts[6]) / 1000 if parts[6] else None
+        waited = int(parts[7]) / 1000 if parts[7] else None
+        stall, upstream = parts[8], parts[10]
+    except (IndexError, ValueError):
+        return "A device's answer to a command (Device Sentinel)"
+    words = f"Command to {entity}"
+    if who == commands.PERSON:
+        words += " from a person"
+    elif who:
+        words += f" from {who}"
+    words += f": {fmt_length(home)} in Home Assistant, "
+    if outcome == responses.NO_RESPONSE:
+        words += "no answer from the device" + (f" after {fmt_length(waited)}" if waited is not None else "")
+    elif outcome == responses.FAILED:
+        words += "the device reported it failed"
+    else:
+        words += f"{fmt_length(device or 0.0)} for the device to answer"
+        if usual is not None:
+            words += f" (usually {fmt_length(usual)})"
+    if upstream:
+        words += f", while {(names or {}).get(upstream, upstream)} was down"
+    if stall:
+        words += f"; Home Assistant was held by {(names or {}).get(stall, stall)} meanwhile, so it may read late"
+    return words + " (Device Sentinel)"
+
+
 # The groups each kind of happening is shown in, by the colour of its
 # line and the key above the list (rule DASH-19).
 GROUPS: dict[str, str] = {
@@ -298,6 +336,7 @@ GROUPS: dict[str, str] = {
     updates.SLOW: "updates",
     updates.USUAL_PACE: "updates",
     commands.HELD: "commands",
+    responses.RESPONSE: "commands",
 }
 
 
@@ -743,6 +782,8 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
             words = _recorder_words(subject, happening.detail, names)
         elif happening.kind == commands.HELD:
             words = _command_words(subject, happening.detail, names)
+        elif happening.kind == responses.RESPONSE:
+            words = _response_words(happening.detail, names)
         else:
             words = _event_words(happening.kind, subject, happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):

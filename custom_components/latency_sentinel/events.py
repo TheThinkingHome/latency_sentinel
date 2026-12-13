@@ -44,6 +44,7 @@ from homeassistant.setup import async_get_setup_timings
 from homeassistant.util import dt as dt_util
 
 from .commands import KINDS as COMMAND_KINDS
+from .responses import KINDS as RESPONSE_KINDS
 from .updates import KINDS as UPDATE_KINDS
 from .const import DOMAIN
 
@@ -74,6 +75,7 @@ KINDS = (
     REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED, RECORDER_BEHIND, RECORDER_STOPPED,
     *UPDATE_KINDS,
     *COMMAND_KINDS,
+    *RESPONSE_KINDS,
 )
 
 # An integration whose set-up took this long or longer is kept when
