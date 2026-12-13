@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-13)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -231,10 +231,7 @@ class LoopWatch:
         self._commands_unreadable_said = False
         # Device Sentinel's measure of each device's answer, heard while
         # monitoring is on (rule LOOP-17).
-        self.responses = ResponseWatch(
-            hass, self._command_line,
-            lambda: [stall for stall in self.today_stalls if stall.seen_by != SEEN_BY_WORKERS],
-        )
+        self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
         self.commands.on_command = self.responses.note
 
     @property
@@ -533,6 +530,19 @@ class LoopWatch:
         self.record_stall(seconds, workers_busy(owners), seen_by=SEEN_BY_WORKERS, waiting_peak=peak)
 
     @callback
+    def stalls_since(self, since: datetime) -> list[Stall]:
+        """Today's stalls that ended at or after a moment, newest first,
+        waits for the workers left out. Read from the newest back, so an
+        answer from Device Sentinel costs the same on a day of 5,000
+        stalls as on a quiet one (rule LOOP-17)."""
+        found: list[Stall] = []
+        for stall in reversed(self.today_stalls):
+            if stall.ended < since:
+                break
+            if stall.seen_by != SEEN_BY_WORKERS:
+                found.append(stall)
+        return found
+
     def record_stall(
         self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
         waiting_peak: int | None = None,

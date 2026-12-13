@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/responses.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/responses.py, Version: 0.0.6 (2026-12-13)
 
 """Device Sentinel's measure of a device's answer (rule LOOP-17).
 
@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .commands import Sent, stall_overlap
@@ -63,6 +64,14 @@ SUPERSEDED = "superseded"
 CONTEXT_SECONDS = 5.0
 # Each integration's device times kept for the day's typical figure.
 TIMES_KEPT = 2000
+# An answer is read this long after it is heard, as a command is: an answer
+# that waited behind a stall is heard the moment the stall ends, before the
+# stall itself has been recorded.
+SETTLED_SECONDS = 1.0
+# Only the stalls that ended this long before the command was sent or
+# later are read for it: none earlier can have touched it, and a day can
+# hold 5,000.
+RECENT_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -89,13 +98,15 @@ class ResponseWatch:
         self,
         hass: HomeAssistant,
         on_line: Callable[[str, str, str, datetime], None],
-        stalls: Callable[[], Iterable[Stall]],
+        stalls: Callable[[datetime], Iterable[Stall]],
     ) -> None:
         self.hass = hass
         self.on_line = on_line
         self._stalls = stalls
         self._kept: deque[Sent] = deque()
+        self._heard_list: deque[tuple[datetime, Mapping[str, Any]]] = deque()
         self._unsub: CALLBACK_TYPE | None = None
+        self._unsub_settled: CALLBACK_TYPE | None = None
         self.today: dict[str, ResponseDay] = {}
         self.unpaired = 0
         self.dropped = 0
@@ -112,10 +123,18 @@ class ResponseWatch:
 
     @callback
     def stop(self) -> None:
-        """Stop listening and let the kept commands go."""
+        """Stop listening, read the answers already heard, and let the
+        kept commands go."""
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        if self._unsub_settled is not None:
+            self._unsub_settled()
+            self._unsub_settled = None
+        while self._heard_list:
+            _, data = self._heard_list.popleft()
+            with contextlib.suppress(Exception):
+                self._read(data)
         self._kept.clear()
 
     @property
@@ -166,7 +185,22 @@ class ResponseWatch:
     @callback
     def _heard(self, event: Event) -> None:
         with contextlib.suppress(Exception):
-            self._read(event.data)
+            self._heard_list.append((dt_util.utcnow(), dict(event.data)))
+            if self._unsub_settled is None:
+                self._unsub_settled = async_call_later(self.hass, SETTLED_SECONDS, self._read_settled)
+
+    @callback
+    def _read_settled(self, _now: datetime | None = None) -> None:
+        """Read each answer heard long enough ago; come back for the rest."""
+        self._unsub_settled = None
+        settled_before = dt_util.utcnow() - timedelta(seconds=SETTLED_SECONDS)
+        heard = self._heard_list
+        while heard and heard[0][0] <= settled_before:
+            _, data = heard.popleft()
+            with contextlib.suppress(Exception):
+                self._read(data)
+        if heard:
+            self._unsub_settled = async_call_later(self.hass, SETTLED_SECONDS, self._read_settled)
 
     def _read(self, data: Mapping[str, Any]) -> None:
         sent = _time(data.get("sent"))
@@ -197,7 +231,7 @@ class ResponseWatch:
         set_message = _time(data.get("set_message"))
         reported = _time(data.get("reported"))
         gave_up = _time(data.get("gave_up"))
-        stalls = list(self._stalls())
+        stalls = list(self._stalls(command.sent - timedelta(seconds=RECENT_SECONDS)))
         # Home Assistant's own part: its turn, its own code, and the most a
         # stall can have held the command (rule LOOP-16).
         _, held = stall_overlap(stalls, command.sent + timedelta(seconds=command.turn), command.ended)
@@ -210,7 +244,11 @@ class ResponseWatch:
                 device = (reported - set_message).total_seconds()
             else:
                 device = (reported - sent).total_seconds() - home
-            device = max(0.0, device)
+            # A stall while the answer was on its way was Home Assistant's
+            # time, not the device's: the answer waited to be read.
+            waited_from = set_message if set_message is not None else command.ended
+            _, held_answer = stall_overlap(stalls, waited_from, reported)
+            device = max(0.0, device - held_answer)
             day.device_ms.append(round(device * 1000))
             if len(day.device_ms) > TIMES_KEPT:
                 del day.device_ms[0]

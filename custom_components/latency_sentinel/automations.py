@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-13)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -397,19 +397,29 @@ class AutomationWatch:
         if stalled:
             async_dispatcher_send(self.hass, SIGNAL_AUTOMATION_STALLED)
 
-    def started_by(self, context_id: str, sent: datetime) -> str | None:
+    def started_by(self, context_id: str, sent: datetime, leeway: float = 0.0) -> str | None:
         """The automation or script whose run has this context and was
         running when a command was sent, if one is waiting to be read or
         not yet written: who sent it (rule LOOP-16). A script an
         automation called shares its context; of the runs running then,
         the one that started last is the innermost, the one that sent it.
-        A run that started afterwards, or had already finished, cannot
-        have."""
+        A run that had already finished cannot have sent it. A run that
+        started within the leeway after it can, the two clocks being read
+        a moment apart, but only when no run had started before it: a
+        script started straight after a command did not send it."""
+        found = self._latest(context_id, sent, sent)
+        if found is None and leeway > 0:
+            found = self._latest(context_id, sent + timedelta(seconds=leeway), sent)
+        return found
+
+    def _latest(self, context_id: str, started_by_then: datetime, sent: datetime) -> str | None:
+        """Of this context's runs that had started by then and had not
+        finished before the command was sent, the one that started last."""
         found: tuple[datetime, str] | None = None
         traces = self.hass.data.get(TRACE_DATA) or {}
         for waiting in self._waiting.values():
             if (
-                waiting.context_id != context_id or waiting.actions_started > sent
+                waiting.context_id != context_id or waiting.actions_started > started_by_then
                 or (found is not None and waiting.actions_started <= found[0])
             ):
                 continue
@@ -421,7 +431,10 @@ class AutomationWatch:
         if found is not None:
             return found[1]
         for run in (*self._pending, *reversed(self.unwritten)):
-            if run.context_id != context_id or run.started > sent or (found is not None and run.started <= found[0]):
+            if (
+                run.context_id != context_id or run.started > started_by_then
+                or (found is not None and run.started <= found[0])
+            ):
                 continue
             if run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds) < sent:
                 continue

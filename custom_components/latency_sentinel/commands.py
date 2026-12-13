@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.6 (2026-12-13)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -59,7 +59,8 @@ PERSON = "person"
 # A turn shorter than this is not named in words.
 TURN_NAMED_MS = 50
 # A run that started this soon after a command was sent can still have
-# sent it: the two clocks are read a moment apart.
+# sent it, the two clocks being read a moment apart, when no run had
+# started before it.
 SENT_LEEWAY = 0.05
 # A wait shorter than this is not named in words.
 WAITING_NAMED_MS = 10
@@ -167,7 +168,7 @@ class CommandWatch:
         hass: HomeAssistant,
         on_line: Callable[[str, str, str, datetime], None],
         stalls: Callable[[], Iterable[Stall]],
-        started_by: Callable[[str, datetime], str | None],
+        started_by: Callable[[str, datetime, float], str | None],
         updating: Callable[[Any], bool],
     ) -> None:
         self.hass = hass
@@ -273,7 +274,7 @@ class CommandWatch:
             self.on_command(
                 Sent(
                     entity.entity_id or "", context.id, sent_at, ended_at, turn, stretches.running,
-                    functools.partial(self._who, context, sent_at + timedelta(seconds=SENT_LEEWAY)),
+                    functools.partial(self._who, context, sent_at),
                 )
             )
         if total < HELD_SECONDS:
@@ -322,7 +323,7 @@ class CommandWatch:
         detail = "|".join(
             (
                 command.entity_id, command.device_id,
-                self._who(command.context, command.ended - timedelta(seconds=total - SENT_LEEWAY)),
+                self._who(command.context, command.ended - timedelta(seconds=total)),
                 *(str(round(seconds * 1000)) for seconds in (total, command.turn, command.running, held_by_stall)),
                 held_by if held_by_stall > 0 else "", str(round(command.waiting * 1000)),
                 "1" if command.update_running else "0", "1" if command.failed else "0",
@@ -336,7 +337,7 @@ class CommandWatch:
         can have sent it."""
         if context is None:
             return ""
-        started = self._started_by(context.id, sent)
+        started = self._started_by(context.id, sent, SENT_LEEWAY)
         if started:
             return started
         return PERSON if context.user_id else ""
