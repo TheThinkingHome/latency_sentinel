@@ -17,6 +17,7 @@ import threading
 import time
 from collections import deque
 
+import pytest
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
@@ -105,7 +106,9 @@ def test_it_waits_for_its_markers_before_ending() -> None:
     recorder.backlog = 0
     assert watch.look(1.1, held_all=False) is None and watch.going
     _reach(recorder, 7.5)
-    assert watch.look(1.2, held_all=False)[0] == 7.5
+    # The wait is a difference of two clock readings, so it can come out a
+    # hair off 7.5 when the clock sits just below a power of two.
+    assert watch.look(1.2, held_all=False)[0] == pytest.approx(7.5)
 
 
 def test_markers_are_added_only_while_writes_wait_and_never_past_the_limit() -> None:
