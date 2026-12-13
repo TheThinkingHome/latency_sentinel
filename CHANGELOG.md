@@ -2,7 +2,7 @@
 
 Each Latest release of Latency Sentinel is listed here, newest first. Pre-releases are on the [releases page](https://github.com/TheThinkingHome/latency_sentinel/releases).
 
-## [0.0.6](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.6), December 14, 2026
+## [0.0.6](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.6), December 13, 2026
 
 Latency Sentinel finds the delays that are not a single stall. Work piling up in Home Assistant's queue is one row, named for whose work was waiting; all 64 worker threads busy is a purple line; history falling behind the recorder is a teal line, and a red line and a repair card say when it stops saving. Integration updates that fail, time out or take longer than their interval are told once when they start and once when they recover, with daily counts. Each command to a device is timed in three parts, and one Home Assistant held for 0.5 s or more is listed with who sent it; with Device Sentinel 0.31.6 or later, a device that took 1 s or more, gave no answer or refused is listed too, with Home Assistant's own part taken out. Clock triggers are timed from the moment Home Assistant chose, a called script has its own line on Automations, a stall says what the integration was doing, and each kind of line has a fixed colour and a key. Runs and commands are checked against all of a busy day's stalls, and a run held up before it started reads delayed, not delaying.
 
