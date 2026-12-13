@@ -211,6 +211,38 @@ def test_the_words() -> None:
     )
 
 
+async def test_a_line_is_kept_in_utc_whatever_offset_device_sentinel_sends(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """A live finding: Device Sentinel sends the house's local time, and the
+    line was kept with that offset while every other line is in UTC."""
+    context = Context()
+    sent = await _command(hass, device, context)
+    local = dt_util.get_default_time_zone()
+    _event(hass, context, sent.astimezone(local), reported=(sent + timedelta(seconds=1.5)).astimezone(local))
+    await hass.async_block_till_done()
+    line = [h for h in loaded_entry.runtime_data.happenings.unwritten if h.kind == responses.RESPONSE][0]
+    assert line.at.utcoffset() == timedelta(0), line.at
+
+
+async def test_an_answer_after_five_seconds_may_be_a_press_on_the_switch(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """A live finding: switch.bath_master_shower_lights was seen on 29.5 s
+    after the command; past 5 s the answer cannot carry the command's
+    context, so it may have been someone at the switch. Still counted."""
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, set_message=sent, reported=sent + timedelta(seconds=29.5))
+    await hass.async_block_till_done()
+    told = _told(loaded_entry)
+    assert len(told) == 1 and told[0][11] == "light.turn_on" and told[0][12] == "1", told
+    assert _response_words("|".join(told[0])).endswith(
+        "seen on after 29.5 s (usually 0.42 s); may include a press on the switch (Device Sentinel)"
+    )
+    assert _day(loaded_entry).device_ms == [29500]
+
+
 def test_a_devices_answer_is_a_commands_line() -> None:
     from custom_components.latency_sentinel.figures import _event_words, group_of
 
