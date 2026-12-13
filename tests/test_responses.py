@@ -346,3 +346,19 @@ async def test_only_the_stalls_since_the_command_are_read(hass: HomeAssistant, l
     # Newest first, waits for the workers left out, and nothing from
     # before the moment asked for, however many the day holds.
     assert [stall.seconds for stall in watch.stalls_since(now - timedelta(seconds=10))] == [0.6, 0.5]
+
+
+@pytest.mark.parametrize("outcome", ["no_response", "failed"])
+async def test_an_answer_that_never_came_is_not_marked_by_a_stall(
+    hass: HomeAssistant, loaded_entry, device, outcome
+) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    await asyncio.sleep(0.3)
+    loaded_entry.runtime_data.record_stall(0.2, HUE)
+    _event(hass, context, sent, outcome=outcome, gave_up=dt_util.now())
+    await _settle(hass)
+    day = _day(loaded_entry)
+    told = _told(loaded_entry)
+    # Told, but not marked: a stall during the wait does not explain it.
+    assert day.touched_by_stall == 0 and len(told) == 1 and told[0][8] == "", (day, told)
