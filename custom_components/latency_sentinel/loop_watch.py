@@ -71,7 +71,7 @@ from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallD
 from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
-from .commands import CommandWatch
+from .commands import CommandWatch, KeptCommand
 from .responses import Answer, ResponseDay, ResponseWatch
 from .updates import UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
@@ -224,8 +224,7 @@ class LoopWatch:
         # Commands Home Assistant held, timed while monitoring is on
         # (rule LOOP-16).
         self.commands = CommandWatch(
-            hass, self._command_line,
-            lambda: [stall for stall in self.today_stalls if stall.seen_by != SEEN_BY_WORKERS],
+            hass, self._command_line, self.stalls_since,
             self.automations.started_by, self.updates.updating, self.automations.source_of,
         )
         self._commands_unreadable_said = False
@@ -233,6 +232,11 @@ class LoopWatch:
         # monitoring is on (rule LOOP-17).
         self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
         self.commands.on_command = self.responses.note
+        # A command, an answer or an automation run kept lights Refresh on
+        # an open dashboard (rule DASH-10).
+        self.commands.on_kept = self.mark_changed
+        self.responses.on_kept = self.mark_changed
+        self.automations.on_kept = self.mark_changed
 
     @property
     def monitoring(self) -> bool:
@@ -816,6 +820,24 @@ class LoopWatch:
         async with self._write_lock:
             return await self.database.async_with_answers(since, until, unwritten, use)
 
+    async def async_with_period_commands(
+        self, since: datetime, until: datetime, use: Callable[[list[KeptCommand], list[Answer]], T]
+    ) -> T:
+        """Every command sent in a period and every answer to one, oldest
+        first, those written then those not yet, handed to `use` in a
+        worker thread (rules LOOP-19, DASH-20)."""
+        low, high = dt_util.as_utc(since), dt_util.as_utc(until)
+
+        def inside(sent_utc: str) -> bool:
+            return low <= datetime.fromisoformat(sent_utc) <= high
+
+        commands = [c for c in self.commands.unwritten if inside(c.sent_utc)]
+        answers = [a for a in self.responses.unwritten if inside(a.sent_utc)]
+        if self.database is None or not self.database.is_open:
+            return await self.hass.async_add_executor_job(use, commands, answers)
+        async with self._write_lock:
+            return await self.database.async_with_commands(since, until, commands, answers, use)
+
     async def async_period_answer_days(self, first: date, last: date) -> list[ResponseDay]:
         """Each integration's answers for each day from `first` to `last`.
         The days still held here are the most complete, so they replace
@@ -880,15 +902,17 @@ class LoopWatch:
             answers = list(self.responses.unwritten)
             answer_days = self.responses.snapshot()
             answers_finished = len(self.responses.finished)
+            commands = list(self.commands.unwritten)
             written = await database.async_write(
                 Batch(
                     [stall.stored() for stall in stalls], days, runs, steps, happenings, update_days,
-                    answers, answer_days,
+                    answers, answer_days, commands,
                 )
             )
             if written:
                 self.updates.written(finished)
                 self.responses.written(answers_finished, len(answers))
+                self.commands.written(len(commands))
                 del self.happenings.unwritten[: len(happenings)]
                 del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]

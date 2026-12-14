@@ -199,6 +199,8 @@ def library_of(frames: list[Frame]) -> str | None:
 # (rule CAUSE-10). Matched on the short paths and function names the
 # stall keeps, never on values.
 WHY: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # A pile-up names whose work waited, each line "owner: N waiting".
+    ("many things waiting at once", re.compile(r": \d+ waiting$")),
     ("starting a process", re.compile(r"(?:^|/)subprocess\.py:")),
     ("rendering a template", re.compile(r"site-packages/jinja2/|homeassistant/helpers/template|^<template>")),
     ("reading the data it received", re.compile(
@@ -215,6 +217,8 @@ WHY: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     ("using a database", re.compile(r"site-packages/sqlalchemy/(?!event/registry)|(?:^|/)sqlite3/")),
     ("writing to the log", re.compile(r" in (?:emit|callHandlers|handle)$|(?:^|/)handlers\.py:")),
+    ("saving its data", re.compile(r"homeassistant/helpers/storage\.py:|(?:^|/)store\.py:\d+ in | in _?(?:async_)?save\w*$")),
+    ("sending updates to open dashboards", re.compile(r"homeassistant/components/websocket_api/")),
     ("loading code", re.compile(r"^<frozen importlib|(?:^|/)importlib/")),
 )
 

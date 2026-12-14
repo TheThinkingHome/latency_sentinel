@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.7 (2026-12-13)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.7 (2026-12-14)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -118,6 +118,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     watch.budget.restore_steps(await clock.wait(database.async_load_budget_steps(today)))
     watch.updates.restore(await clock.wait(database.async_load_update_days(today)))
     watch.responses.restore(await clock.wait(database.async_load_answer_days(today)))
+    watch.commands.restore(await clock.wait(database.async_load_command_days(today)))
     # A restart or a reload starts at full detail: said, when the last
     # step had left it below (rules BUD-06, BUD-07).
     watch.budget.started_after(await clock.wait(database.async_last_budget_step()))

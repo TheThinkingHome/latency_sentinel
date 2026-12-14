@@ -34,6 +34,7 @@ from homeassistant.util import dt as dt_util
 
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
+from .commands import HELD_SECONDS, CommandDay, KeptCommand
 from .const import AUTOMATIONS_PAUSED, LOGGER
 from .events import Happening, happenings_from_rows
 from .responses import Answer, ResponseDay
@@ -57,8 +58,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # recorder and the worker threads were watched at each budget step, and
 # where a stall held each answer; layout 14 keeps the entity or service
 # call each stall was working on; layout 15 keeps what set off each
-# automation run and each stall that held it.
-LAYOUT_VERSION = 15
+# automation run and each stall that held it; layout 16 keeps every
+# command sent to an entity.
+LAYOUT_VERSION = 16
 
 T = TypeVar("T")
 
@@ -192,6 +194,23 @@ CREATE TABLE IF NOT EXISTS answers (
     answer_held_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS answers_by_date ON answers (local_date);
+CREATE TABLE IF NOT EXISTS commands (
+    id INTEGER PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    sent_utc TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    service TEXT NOT NULL,
+    sent_by TEXT NOT NULL,
+    total_ms INTEGER NOT NULL,
+    turn_ms INTEGER NOT NULL,
+    running_ms INTEGER NOT NULL,
+    held_ms INTEGER NOT NULL,
+    held_by TEXT NOT NULL,
+    failed INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS commands_by_date ON commands (local_date);
 CREATE TABLE IF NOT EXISTS answer_days (
     local_date TEXT NOT NULL,
     integration TEXT NOT NULL,
@@ -281,6 +300,7 @@ class Batch:
     update_days: list[UpdateDay] = field(default_factory=list)
     answers: list[Answer] = field(default_factory=list)
     answer_days: list[ResponseDay] = field(default_factory=list)
+    commands: list[KeptCommand] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -591,6 +611,17 @@ class StallDatabase:
                         answer.home_held_ms, answer.answer_held_ms,
                     ),
                 )
+            for command in batch.commands:
+                connection.execute(
+                    "INSERT INTO commands (local_date, sent_utc, entity_id, device_id, integration, service,"
+                    " sent_by, total_ms, turn_ms, running_ms, held_ms, held_by, failed)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        command.local_date, command.sent_utc, command.entity_id, command.device_id,
+                        command.integration, command.service, command.who, command.total_ms, command.turn_ms,
+                        command.running_ms, command.held_ms, command.held_by, int(command.failed),
+                    ),
+                )
             for answers in batch.answer_days:
                 connection.execute(
                     "INSERT INTO answer_days (local_date, integration, events, paired, confirmed, no_response,"
@@ -628,6 +659,7 @@ class StallDatabase:
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM update_days WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM answers WHERE local_date < ?", (stalls_from,))
+            connection.execute("DELETE FROM commands WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM answer_days WHERE local_date < ?", (days_from,))
             # The time of this write, kept in the file so it survives a
             # restart or a power cut (rule STOR-12).
@@ -681,6 +713,7 @@ class StallDatabase:
             "update_days_kept": connection.execute("SELECT COUNT(*) FROM update_days").fetchone()[0],
             "answers_kept": connection.execute("SELECT COUNT(*) FROM answers").fetchone()[0],
             "answer_days_kept": connection.execute("SELECT COUNT(*) FROM answer_days").fetchone()[0],
+            "commands_kept": connection.execute("SELECT COUNT(*) FROM commands").fetchone()[0],
         }
 
     def _close_sync(self) -> None:
@@ -839,6 +872,55 @@ class StallDatabase:
             if low <= datetime.fromisoformat(answer.sent_utc) <= high:
                 found.append(answer)
         return found
+
+    async def async_with_commands(
+        self, since: datetime, until: datetime, commands: list[KeptCommand], answers: list[Answer],
+        use: Callable[[list[KeptCommand], list[Answer]], T],
+    ) -> T:
+        """Every command sent from `since` to `until` and every answer to
+        one, oldest first, with those not yet written after them, handed to
+        `use` in a worker thread; only what `use` makes comes back (rules
+        LOOP-19, DASH-20)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(
+                lambda: use(
+                    [*self._load_commands_sync(since, until), *commands],
+                    [*self._load_answers_sync(since, until), *answers],
+                )
+            )
+
+    def _load_commands_sync(self, since: datetime, until: datetime) -> list[KeptCommand]:
+        connection = self._open_connection()
+        first = dt_util.as_local(since).date().isoformat()
+        last = dt_util.as_local(until).date().isoformat()
+        low, high = dt_util.as_utc(since), dt_util.as_utc(until)
+        found = []
+        for r in connection.execute(
+            "SELECT local_date, sent_utc, entity_id, device_id, integration, service, sent_by, total_ms, turn_ms,"
+            " running_ms, held_ms, held_by, failed FROM commands WHERE local_date BETWEEN ? AND ? ORDER BY id",
+            (first, last),
+        ):
+            command = KeptCommand(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], bool(r[12]))
+            if low <= datetime.fromisoformat(command.sent_utc) <= high:
+                found.append(command)
+        return found
+
+    async def async_load_command_days(self, local_date: date) -> dict[str, CommandDay]:
+        """Each integration's commands on one day, from the commands kept,
+        for today's counts after a restart (rules LOOP-19, STOR-08)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_command_days_sync, local_date.isoformat())
+
+    def _load_command_days_sync(self, local_date: str) -> dict[str, CommandDay]:
+        connection = self._open_connection()
+        return {
+            integration: CommandDay(commands, held, longest / 1000)
+            for integration, commands, held, longest in connection.execute(
+                "SELECT integration, COUNT(*), SUM(turn_ms + running_ms + held_ms >= ?), MAX(total_ms)"
+                " FROM commands WHERE local_date = ? GROUP BY integration",
+                (round(HELD_SECONDS * 1000), local_date),
+            )
+        }
 
     async def async_with_runs(
         self, since: datetime, until: datetime, more: list[AutomationRun], use: Callable[[list[AutomationRun]], T]

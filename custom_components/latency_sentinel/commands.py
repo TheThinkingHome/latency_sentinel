@@ -17,6 +17,11 @@ and its own bookkeeping never raises.
 A command is listed when Home Assistant held it for half a second or
 more: its turn, its own code, and any stall that overlapped its wait.
 Time alone never lists one: a slow device is Device Sentinel's to judge.
+
+Every command to an entity is also kept for 14 days, with who sent it,
+the action asked for, and Home Assistant's own part, so the Devices view
+can list every device that got a command, whatever its integration
+(rule LOOP-19). Only names are kept, never what the command carried.
 """
 
 from __future__ import annotations
@@ -31,7 +36,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
@@ -49,7 +55,17 @@ SETTLED_SECONDS = 1.0
 # At most this many lines a day, and this many commands waiting to be
 # judged at once.
 LINES_PER_DAY = 500
-WAITING_AT_MOST = 200
+WAITING_AT_MOST = 2000
+# Commands waiting for the next write are at most this many; past it the
+# oldest are let go and counted (rule LOOP-19).
+UNWRITTEN_AT_MOST = 10_000
+# Only the stalls that ended this long before a command was sent or later
+# are read for it, as for an answer (rule LOOP-17).
+RECENT_SECONDS = 5.0
+# The actions asked for lately, by the context that asked, so a command
+# can be named by its action (rule LOOP-19). A context older than the
+# newest this many is forgotten.
+ACTIONS_KEPT = 500
 # The one place every command to an entity passes, as Home Assistant names it.
 PLACE = ("homeassistant.helpers.entity", "Entity", "async_request_call")
 # The happening kept (rule LOOP-16).
@@ -144,8 +160,35 @@ class Sent:
 
 
 @dataclass(slots=True)
+class KeptCommand:
+    """One command to an entity, kept in the file for 14 days (rules
+    LOOP-19, STOR-06). Times in milliseconds."""
+
+    local_date: str
+    sent_utc: str
+    entity_id: str
+    device_id: str
+    integration: str
+    service: str
+    who: str
+    total_ms: int
+    turn_ms: int
+    running_ms: int
+    held_ms: int
+    held_by: str
+    failed: bool
+
+    @property
+    def home_ms(self) -> int:
+        """Home Assistant's own part: its turn, its own code and the
+        stall's hold (rule LOOP-16)."""
+        return self.turn_ms + self.running_ms + self.held_ms
+
+
+@dataclass(slots=True)
 class _Ended:
-    """A command of half a second or more, waiting to be judged."""
+    """A command waiting to be judged once a stall that ended with it has
+    been recorded."""
 
     integration: str
     entity_id: str
@@ -157,6 +200,7 @@ class _Ended:
     waiting: float
     update_running: bool
     failed: bool
+    service: str = ""
 
 
 class CommandWatch:
@@ -168,7 +212,7 @@ class CommandWatch:
         self,
         hass: HomeAssistant,
         on_line: Callable[[str, str, str, datetime], None],
-        stalls: Callable[[], Iterable[Stall]],
+        stalls: Callable[[datetime], Iterable[Stall]],
         started_by: Callable[[str, datetime, float], str | None],
         updating: Callable[[Any], bool],
         source_of: Callable[[str, str], str] | None = None,
@@ -189,6 +233,14 @@ class CommandWatch:
         # Told of every command timed, for Device Sentinel's measure of
         # the device's answer (rule LOOP-17).
         self.on_command: Callable[[Sent], None] | None = None
+        # Every command, kept for the next write, and told as it is kept
+        # so an open dashboard can light Refresh (rules LOOP-19, DASH-10).
+        self.unwritten: list[KeptCommand] = []
+        self.let_go = 0
+        self.on_kept: Callable[[], None] | None = None
+        # The action each context asked for lately, by entity domain.
+        self._actions: dict[str, dict[str, str]] = {}
+        self._unsub_actions: CALLBACK_TYPE | None = None
 
     # ------------------------------------------------------- the stopwatch
 
@@ -211,6 +263,10 @@ class CommandWatch:
         setattr(owner, name, ours)
         self._original = (owner, name, original, ours)
         self.installed = True
+        # The action each command was asked for, read from Home Assistant's
+        # own announcement of each call: its name only (rule LOOP-19).
+        if self._unsub_actions is None:
+            self._unsub_actions = self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._note_action)
 
     def uninstall(self) -> None:
         """Take the stopwatch away: the place is given back as it was,
@@ -222,6 +278,10 @@ class CommandWatch:
                 setattr(owner, name, original)
             self._original = None
         self.installed = False
+        if self._unsub_actions is not None:
+            self._unsub_actions()
+            self._unsub_actions = None
+        self._actions.clear()
         if self._unsub_judge is not None:
             self._unsub_judge()
             self._unsub_judge = None
@@ -252,8 +312,8 @@ class CommandWatch:
     # ------------------------------------------------- each command, read
 
     def _command_ended(self, entity: Any, sent: float, stretches: Stretches, update_running: bool, failed: bool) -> None:
-        """Count the command; one of half a second or more waits to be
-        judged once a stall that ended with it has been recorded."""
+        """Count the command; each waits to be judged and kept once a stall
+        that ended with it has been recorded."""
         total = time.monotonic() - sent
         platform = getattr(entity, "platform", None)
         integration = (
@@ -271,38 +331,70 @@ class CommandWatch:
             return
         turn = max(0.0, stretches.first - sent)
         context = stretches.context
+        entity_id = entity.entity_id or ""
+        ended_at = dt_util.utcnow()
         if self.on_command is not None and context is not None:
-            ended_at = dt_util.utcnow()
             sent_at = ended_at - timedelta(seconds=total)
             self.on_command(
                 Sent(
-                    entity.entity_id or "", context.id, sent_at, ended_at, turn, stretches.running,
+                    entity_id, context.id, sent_at, ended_at, turn, stretches.running,
                     functools.partial(self._who, context, sent_at),
                 )
             )
-        if total < HELD_SECONDS:
-            return
         running = stretches.running
         device = getattr(entity, "device_entry", None)
         self._ended.append(
             _Ended(
-                integration, entity.entity_id or "", getattr(device, "id", None) or "",
-                stretches.context, dt_util.utcnow(), turn, running,
+                integration, entity_id, getattr(device, "id", None) or "",
+                context, ended_at, turn, running,
                 max(0.0, total - turn - running), update_running, failed,
+                self._action_of(context, entity_id),
             )
         )
         if self._unsub_judge is None:
             self._unsub_judge = async_call_later(self.hass, SETTLED_SECONDS, self._judge_ended)
 
     @callback
+    def _note_action(self, event: Event) -> None:
+        """Keep the name of the action a context asked for, by domain; the
+        call's data is never read."""
+        with contextlib.suppress(Exception):
+            domain, service = event.data.get("domain"), event.data.get("service")
+            if isinstance(domain, str) and isinstance(service, str):
+                key = event.context.id
+                actions = self._actions.pop(key, None) or {}
+                actions[domain] = f"{domain}.{service}"
+                self._actions[key] = actions
+                if len(self._actions) > ACTIONS_KEPT:
+                    del self._actions[next(iter(self._actions))]
+
+    def _action_of(self, context: Any, entity_id: str) -> str:
+        """The action asked for the entity: the one its own domain was
+        asked for in the same context, as Home Assistant passes
+        `homeassistant.turn_off` on as `switch.turn_off`."""
+        actions = self._actions.get(getattr(context, "id", None) or "")
+        if not actions:
+            return ""
+        return actions.get(entity_id.split(".", 1)[0], "")
+
+    @callback
     def _judge_ended(self, _now: datetime | None = None) -> None:
         """Judge each command that has settled; come back for the rest."""
         self._unsub_judge = None
         settled_before = dt_util.utcnow() - timedelta(seconds=SETTLED_SECONDS)
-        stalls = list(self._stalls())
+        settled: list[_Ended] = []
         while self._ended and self._ended[0].ended <= settled_before:
-            with contextlib.suppress(Exception):
-                self._judge(self._ended.popleft(), stalls)
+            settled.append(self._ended.popleft())
+        if settled:
+            earliest = settled[0].ended - timedelta(
+                seconds=settled[0].turn + settled[0].running + settled[0].waiting + RECENT_SECONDS
+            )
+            stalls = list(self._stalls(earliest))
+            for command in settled:
+                with contextlib.suppress(Exception):
+                    self._judge(command, stalls)
+            if self.on_kept is not None:
+                self.on_kept()
         if self._ended:
             # Back as the next one settles.
             due = (self._ended[0].ended - settled_before).total_seconds()
@@ -311,13 +403,27 @@ class CommandWatch:
     def _judge(self, command: _Ended, stalls: list[Stall]) -> None:
         """Held: its turn, its own code, and the most a stall that
         overlapped its wait can have held it, less its own running time,
-        which is its own (rule LOOP-16)."""
+        which is its own (rule LOOP-16). Every command is kept (rule
+        LOOP-19); one held half a second or more is also told."""
         total = command.turn + command.running + command.waiting
         holder, overlap = stall_overlapping(
             stalls, command.ended - timedelta(seconds=command.running + command.waiting), command.ended
         )
         held_by = (holder.cause.integration or "unknown") if holder is not None else ""
         held_by_stall = min(command.waiting, max(0.0, overlap - command.running))
+        sent = command.ended - timedelta(seconds=total)
+        who = self._who(command.context, sent)
+        self._keep(
+            KeptCommand(
+                dt_util.as_local(sent).date().isoformat(), sent.isoformat(), command.entity_id,
+                command.device_id, command.integration,
+                # Read again here when the call's announcement came after a
+                # command that ended at once.
+                command.service or self._action_of(command.context, command.entity_id), who,
+                round(total * 1000), round(command.turn * 1000), round(command.running * 1000),
+                round(held_by_stall * 1000), held_by if held_by_stall > 0 else "", command.failed,
+            )
+        )
         if command.turn + command.running + held_by_stall < HELD_SECONDS:
             return
         day = self.today.get(command.integration)
@@ -326,7 +432,6 @@ class CommandWatch:
         if self.lines_today >= LINES_PER_DAY:
             return
         self.lines_today += 1
-        who = self._who(command.context, command.ended - timedelta(seconds=total))
         # What set off the run that sent it, so the line can say whether
         # someone was waiting (rule AUTO-11).
         source = (
@@ -349,6 +454,18 @@ class CommandWatch:
         )
         self.on_line(HELD, command.integration, detail, command.ended)
 
+    def _keep(self, command: KeptCommand) -> None:
+        """Keep a command for the next write; the oldest let go past the
+        most kept."""
+        self.unwritten.append(command)
+        if len(self.unwritten) > UNWRITTEN_AT_MOST:
+            del self.unwritten[0]
+            self.let_go += 1
+
+    def written(self, commands: int) -> None:
+        """The first `commands` commands are in the file."""
+        del self.unwritten[:commands]
+
     def _who(self, context: Any, sent: datetime) -> str:
         """The automation or script whose run sent it, a person, or
         unknown. Only a run that had started when the command was sent
@@ -366,6 +483,18 @@ class CommandWatch:
         """At midnight: today's counts start again."""
         self.today = {}
         self.lines_today = 0
+
+    def restore(self, days: dict[str, CommandDay]) -> None:
+        """Today's counts read back from the commands kept, after a restart
+        (rule STOR-08), added to any counted since."""
+        for integration, kept in days.items():
+            day = self.today.get(integration)
+            if day is None:
+                self.today[integration] = kept
+                continue
+            day.commands += kept.commands
+            day.held += kept.held
+            day.longest_seconds = max(day.longest_seconds, kept.longest_seconds)
 
     def as_dicts(self) -> dict[str, dict[str, Any]]:
         """Today's counts for the diagnostics download, longest first."""

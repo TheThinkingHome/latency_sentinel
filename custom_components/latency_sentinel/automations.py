@@ -33,7 +33,7 @@ from __future__ import annotations
 import statistics
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cmp_to_key
@@ -248,6 +248,9 @@ class AutomationWatch:
         self.stalled_runs: list[AutomationRun] = []
         self.slowest_today: AutomationRun | None = None
         self.unwritten: list[AutomationRun] = []
+        # Told as each run is kept, so an open dashboard can light Refresh
+        # (rule DASH-10).
+        self.on_kept: Callable[[], None] | None = None
         self.runs_read = 0
         self.runs_let_go = 0
         self.processor_seconds = 0.0
@@ -487,6 +490,8 @@ class AutomationWatch:
         """Count the run and put it in line for the database."""
         self._count(run)
         self.unwritten.append(run)
+        if self.on_kept is not None:
+            self.on_kept()
 
     def _count(self, run: AutomationRun) -> None:
         """Count a run; a script an automation called is counted through
@@ -905,18 +910,26 @@ def step_kind(config: dict[str, Any], path: str) -> str:
     return "step"
 
 
+# A stall that held a run less than this is not named: too short for
+# anyone to notice (rule AUTO-11).
+HELD_NAMED_SECONDS = 0.01
+
+
 def held_during(stalls: Iterable[Stall], run: AutomationRun) -> list[dict[str, Any]]:
     """Each stall that fell in the run's own time, as rule AUTO-08
     judges it: whose it was, what it was working on, why, how long it
     held the run, the step running then, and whether the run's own step
-    caused it (rule AUTO-11). Names only, never values."""
+    caused it (rule AUTO-11). Names only, never values. A hold under
+    0.01 s is left out."""
     began = run.started - timedelta(seconds=run.trigger_seconds or 0.0)
     ended = run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds)
     found: list[dict[str, Any]] = []
     for stall in stalls:
         stall_began = stall.ended - timedelta(seconds=stall.seconds)
         start, end = max(stall_began, began), min(stall.ended, ended)
-        if end <= start or any(a <= stall_began and stall.ended <= b for a, b in run.waiting_only):
+        if (end - start).total_seconds() < HELD_NAMED_SECONDS or any(
+            a <= stall_began and stall.ended <= b for a, b in run.waiting_only
+        ):
             continue
         name = stall.cause.integration or "unknown"
         mine, theirs = stalls_during([stall], run)

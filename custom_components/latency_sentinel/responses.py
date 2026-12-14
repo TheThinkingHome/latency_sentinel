@@ -169,6 +169,9 @@ class ResponseWatch:
         self.dropped = 0
         self.unreadable = 0
         self.lines_today = 0
+        # Told as each answer is kept, so an open dashboard can light
+        # Refresh (rule DASH-10).
+        self.on_kept: Callable[[], None] | None = None
 
     # ------------------------------------------------------------ listening
 
@@ -404,6 +407,8 @@ class ResponseWatch:
         if len(self.unwritten) > UNWRITTEN_AT_MOST:
             del self.unwritten[0]
             self.let_go += 1
+        if self.on_kept is not None:
+            self.on_kept()
 
     # ------------------------------------------------------------- figures
 

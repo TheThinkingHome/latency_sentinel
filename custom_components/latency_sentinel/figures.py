@@ -16,6 +16,7 @@ the event loop.
 from __future__ import annotations
 
 import statistics
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +29,7 @@ from homeassistant.util import dt as dt_util
 
 from . import commands, events, responses, updates
 from .automations import AutomationRun, someone_waiting
+from .commands import KeptCommand
 from .responses import Answer, ResponseDay
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS, why_of
 from .budget import HAPPENED_STARTED, BudgetStep
@@ -795,65 +797,142 @@ async def async_device_sentinel(hass: HomeAssistant) -> dict[str, Any]:
     return {"version": version, "ready": ready, "needed": DEVICE_SENTINEL_FROM, "url": DEVICE_SENTINEL_URL}
 
 
-def _device_key(answer: Answer) -> str:
+def _device_key(item: Answer | KeptCommand) -> str:
     """A device by its id in Home Assistant, or by its entity when it has
     none."""
-    return answer.device_id or answer.entity_id
+    return item.device_id or item.entity_id
 
 
-def _totals(days: list[ResponseDay]) -> list[dict[str, Any]]:
-    """Each integration's answers over the days, from the daily counts,
-    most answers first (rule DASH-20)."""
+# A kept command and Device Sentinel's answer this close in time, to the
+# same entity, are the same command (rule LOOP-17).
+SAME_COMMAND_SECONDS = 2.0
+
+
+@dataclass(slots=True)
+class _Pair:
+    """One command to a device: kept by Latency Sentinel, answered by
+    Device Sentinel, or both (rules LOOP-19, DASH-20)."""
+
+    command: KeptCommand | None
+    answer: Answer | None
+
+    @property
+    def sent_utc(self) -> str:
+        return self.command.sent_utc if self.command is not None else self.answer.sent_utc  # type: ignore[union-attr]
+
+    @property
+    def item(self) -> Answer | KeptCommand:
+        return self.command if self.command is not None else self.answer  # type: ignore[return-value]
+
+
+def _pairs(commands: list[KeptCommand], answers: list[Answer]) -> list[_Pair]:
+    """Each command with its answer, if Device Sentinel sent one, and
+    each answer whose command was not kept (those before layout 16), oldest
+    first. Only commands to an entity on a device are listed: a helper
+    such as a timer is not a device."""
+    by_entity: dict[str, list[_Pair]] = {}
+    pairs: list[_Pair] = []
+    for command in commands:
+        if not command.device_id:
+            continue
+        pair = _Pair(command, None)
+        pairs.append(pair)
+        by_entity.setdefault(command.entity_id, []).append(pair)
+    for answer in answers:
+        sent = datetime.fromisoformat(answer.sent_utc)
+        best: _Pair | None = None
+        nearest = SAME_COMMAND_SECONDS
+        for pair in by_entity.get(answer.entity_id, ()):
+            if pair.answer is not None or pair.command is None:
+                continue
+            apart = abs((datetime.fromisoformat(pair.command.sent_utc) - sent).total_seconds())
+            if apart <= nearest:
+                best, nearest = pair, apart
+        if best is not None:
+            best.answer = answer
+        else:
+            pairs.append(_Pair(None, answer))
+    pairs.sort(key=lambda pair: pair.sent_utc)
+    return pairs
+
+
+def _home_ms(pair: _Pair) -> int:
+    """Home Assistant's own part of a command, from Latency Sentinel's own
+    timing when it kept the command."""
+    if pair.command is not None:
+        return pair.command.home_ms
+    return pair.answer.home_ms if pair.answer is not None else 0
+
+
+def _totals(days: list[ResponseDay], pairs: list[_Pair]) -> list[dict[str, Any]]:
+    """Each integration's commands to devices over the period, as the
+    devices' rows count them, with Device Sentinel's answers from the daily
+    counts where it sent any, most commands first (rule DASH-20)."""
     by: dict[str, ResponseDay] = {}
     times: dict[str, list[int]] = {}
     for day in days:
         total = by.setdefault(day.integration, ResponseDay(integration=day.integration))
         total.add(day)
         times.setdefault(day.integration, []).extend(day.device_ms)
-    found = [
-        {
+    sent: dict[str, list[int]] = {}
+    for pair in pairs:
+        sent.setdefault(pair.item.integration, []).append(_home_ms(pair))
+    found: list[dict[str, Any]] = []
+    for integration in by.keys() | sent.keys():
+        answered = by.get(integration)
+        home = sent.get(integration, [])
+        found.append({
             "integration": integration,
-            "answers": total.events,
-            "typical_ms": _median(times[integration]),
-            "no_answer": total.no_response,
-            "failed": total.failed,
-            "held_under_half_second": total.touched_under_half_second,
-            "held_half_to_one_second": total.touched_half_to_one_second,
-            "held_one_second_or_more": total.touched_one_second_or_more,
-        }
-        for integration, total in by.items()
-    ]
-    found.sort(key=lambda t: (-by[str(t["integration"])].events, str(t["integration"])))
+            "commands": len(home),
+            "home_typical_ms": _median(home),
+            "answers": answered.events if answered else 0,
+            "typical_ms": _median(times.get(integration, [])),
+            "no_answer": answered.no_response if answered else 0,
+            "failed": answered.failed if answered else 0,
+            "held_under_half_second": answered.touched_under_half_second if answered else 0,
+            "held_half_to_one_second": answered.touched_half_to_one_second if answered else 0,
+            "held_one_second_or_more": answered.touched_one_second_or_more if answered else 0,
+        })
+    found.sort(key=lambda t: (-int(t["commands"]), str(t["integration"])))
     return found
 
 
-def _build_devices(answers: list[Answer]) -> list[dict[str, Any]]:
-    """One row for each device that got commands, slowest first (rule
-    DASH-20). Run in a worker thread."""
-    by: dict[str, list[Answer]] = {}
-    for answer in answers:
-        by.setdefault(_device_key(answer), []).append(answer)
+def _build_devices(commands: list[KeptCommand], answers: list[Answer]) -> dict[str, Any]:
+    """Each integration's commands, then one row for each device that got
+    commands, those Device Sentinel timed slowest first, then the rest by
+    the most commands (rules LOOP-19, DASH-20). Run in a worker thread."""
+    pairs = _pairs(commands, answers)
+    by: dict[str, list[_Pair]] = {}
+    for pair in pairs:
+        by.setdefault(_device_key(pair.item), []).append(pair)
     rows: list[dict[str, Any]] = []
-    order: dict[str, int | None] = {}
     for key, own in by.items():
-        device = [a.device_ms for a in own if a.device_ms is not None]
-        order[key] = _median(device)
+        device = [p.answer.device_ms for p in own if p.answer is not None and p.answer.device_ms is not None]
+        last = own[-1].item
         rows.append({
             "device": key,
-            "device_id": own[-1].device_id,
-            "entity_id": own[-1].entity_id,
-            "integration": own[-1].integration,
+            "device_id": last.device_id,
+            "entity_id": last.entity_id,
+            "integration": last.integration,
             "commands": len(own),
+            "answered": sum(1 for p in own if p.answer is not None),
             "typical_ms": _median(device),
             "longest_ms": max(device) if device else None,
-            "home_typical_ms": _median([a.home_ms for a in own]),
-            "held": sum(1 for a in own if a.held_ms),
-            "no_answer": sum(1 for a in own if a.outcome == responses.NO_RESPONSE),
-            "failed": sum(1 for a in own if a.outcome == responses.FAILED),
+            "home_typical_ms": _median([_home_ms(p) for p in own]),
+            "held": sum(
+                1 for p in own
+                if (p.command is not None and p.command.held_ms) or (p.answer is not None and p.answer.held_ms)
+            ),
+            "no_answer": sum(1 for p in own if p.answer is not None and p.answer.outcome == responses.NO_RESPONSE),
+            "failed": sum(
+                1 for p in own
+                if (p.answer is not None and p.answer.outcome == responses.FAILED)
+                or (p.command is not None and p.command.failed)
+            ),
             "last_sent": own[-1].sent_utc,
         })
-    rows.sort(key=lambda r: (order[r["device"]] is None, -(order[r["device"]] or 0), r["device"]))
-    return rows
+    rows.sort(key=lambda r: (r["typical_ms"] is None, -(r["typical_ms"] or 0), -r["commands"], r["device"]))
+    return {"pairs": pairs, "rows": rows}
 
 
 def _device_names(hass: HomeAssistant, rows: list[dict[str, Any]]) -> None:
@@ -874,15 +953,20 @@ def _device_names(hass: HomeAssistant, rows: list[dict[str, Any]]) -> None:
 async def async_devices(
     hass: HomeAssistant, watch: LoopWatch, period: str = "today", day: str | None = None
 ) -> dict[str, Any]:
-    """Each integration's answers from Device Sentinel in a period, from
-    the daily counts, then one row for each device that got commands,
-    slowest first (rule DASH-20). Read only when the Devices view asks
+    """Each integration's commands in a period, with Device Sentinel's
+    answers where it sent any, then one row for each device that got
+    commands (rules LOOP-19, DASH-20). Read only when the Devices view asks
     (rule DASH-02)."""
     period, wanted, since, until, now = _window(period, day)
     first, last = dt_util.as_local(since).date(), dt_util.as_local(until).date()
     days = await watch.async_period_answer_days(first, last)
-    rows = await watch.async_with_period_answers(since, until, _build_devices)
-    totals = _totals(days)
+
+    def build(commands: list[KeptCommand], answers: list[Answer]) -> dict[str, Any]:
+        built = _build_devices(commands, answers)
+        return {"totals": _totals(days, built["pairs"]), "rows": built["rows"]}
+
+    built = await watch.async_with_period_commands(since, until, build)
+    totals, rows = built["totals"], built["rows"]
     names = await async_names(hass, {t["integration"] for t in totals} | {r["integration"] for r in rows})
     for total in totals:
         total["name"] = names.get(total["integration"], total["integration"])
@@ -904,53 +988,91 @@ async def async_devices(
     }
 
 
-def _answer_row(answer: Answer) -> dict[str, Any]:
-    """One answer, with the parts of its bar: Home Assistant's own part,
-    a stall's hold and the device's time. Where a stall held it is not
-    known for answers kept before, so their hold is not shown apart."""
-    known = answer.home_held_ms is not None
-    stall = (answer.home_held_ms or 0) + (answer.answer_held_ms or 0) if known else None
+def _answer_row(pair: _Pair) -> dict[str, Any]:
+    """One command, with the parts of its bar: Home Assistant's own part,
+    a stall's hold and, where Device Sentinel answered, the device's time.
+    Where a stall held an answer kept before layout 13 is not known, so
+    its hold is not shown apart."""
+    command, answer = pair.command, pair.answer
+    if command is not None:
+        home = command.turn_ms + command.running_ms
+        stall: int | None = command.held_ms + ((answer.answer_held_ms or 0) if answer is not None else 0)
+        held_by = command.held_by or (answer.held_by if answer is not None else "")
+    elif answer is not None:
+        known = answer.home_held_ms is not None
+        stall = (answer.home_held_ms or 0) + (answer.answer_held_ms or 0) if known else None
+        home = max(answer.home_ms - (answer.home_held_ms or 0), 0) if known else answer.home_ms
+        held_by = answer.held_by
+    else:
+        home, stall, held_by = 0, None, ""
+    item = pair.item
     return {
-        "sent": answer.sent_utc,
-        "entity_id": answer.entity_id,
-        "who": answer.who,
-        "service": answer.service,
-        "outcome": answer.outcome,
-        "home_ms": max(answer.home_ms - (answer.home_held_ms or 0), 0) if known else answer.home_ms,
+        "sent": pair.sent_utc,
+        "entity_id": item.entity_id,
+        "who": item.who,
+        "service": (command.service if command is not None and command.service else "")
+        or (answer.service if answer is not None else ""),
+        "answered": answer is not None,
+        "outcome": answer.outcome if answer is not None else "",
+        "failed": bool(command is not None and command.failed),
+        "home_ms": home,
         "stall_ms": stall,
-        "held_ms": answer.held_ms,
-        "held_by": answer.held_by,
-        "device_ms": answer.device_ms,
-        "usual_ms": answer.usual_ms,
-        "waited_ms": answer.waited_ms,
-        "late": answer.late,
-        "upstream_down": answer.upstream_down,
+        "held_ms": answer.held_ms if answer is not None else None,
+        "held_by": held_by,
+        "device_ms": answer.device_ms if answer is not None else None,
+        "usual_ms": answer.usual_ms if answer is not None else None,
+        "waited_ms": answer.waited_ms if answer is not None else None,
+        "late": bool(answer is not None and answer.late),
+        "upstream_down": answer.upstream_down if answer is not None else "",
     }
+
+
+def sender_of(hass: HomeAssistant, who: str) -> dict[str, str | None]:
+    """Who sent a command, by the name Home Assistant shows, with the page
+    of its traces for an automation (rules DASH-15, DASH-20)."""
+    if not who or who == commands.PERSON:
+        return {"name": None, "link": None}
+    state = hass.states.get(who)
+    name = str(state.attributes.get("friendly_name") or who) if state is not None else who
+    link: str | None = None
+    if who.startswith("automation."):
+        found = er.async_get(hass).async_get(who)
+        link = f"/config/automation/trace/{found.unique_id}" if found and found.unique_id else None
+    elif who.startswith("script."):
+        link = f"/config/script/trace/{who}"
+    return {"name": name, "link": link}
 
 
 async def async_device_answers(
     hass: HomeAssistant, watch: LoopWatch, device: str, period: str = "today", day: str | None = None
 ) -> dict[str, Any]:
-    """One device's answers in a period, newest first, read when the
-    device is opened (rules DASH-02, DASH-20)."""
+    """One device's commands in a period, newest first, each with Device
+    Sentinel's answer where it sent one, read when the device is opened
+    (rules DASH-02, DASH-20)."""
     period, _wanted, since, until, _now = _window(period, day)
 
-    def build(answers: list[Answer]) -> dict[str, Any]:
-        own = [a for a in answers if _device_key(a) == device]
+    def build(commands: list[KeptCommand], answers: list[Answer]) -> dict[str, Any]:
+        own = [p for p in _pairs(commands, answers) if _device_key(p.item) == device]
         return {
             "answers_total": len(own),
-            "answers": [_answer_row(a) for a in reversed(own[-ANSWERS_LISTED_AT_MOST:])],
+            "answers": [_answer_row(p) for p in reversed(own[-ANSWERS_LISTED_AT_MOST:])],
         }
 
-    built = await watch.async_with_period_answers(since, until, build)
+    built = await watch.async_with_period_commands(since, until, build)
     domains = {a["held_by"] for a in built["answers"] if a["held_by"]}
     domains |= {a["upstream_down"] for a in built["answers"] if a["upstream_down"]}
     names = await async_names(hass, domains)
+    senders: dict[str, dict[str, str | None]] = {}
     for answer in built["answers"]:
         answer["held_by"] = names.get(answer["held_by"], answer["held_by"]) if answer["held_by"] else ""
         answer["upstream_down"] = (
             names.get(answer["upstream_down"], answer["upstream_down"]) if answer["upstream_down"] else ""
         )
+        who = answer["who"]
+        if who not in senders:
+            senders[who] = sender_of(hass, who)
+        answer["who_name"] = senders[who]["name"]
+        answer["who_link"] = senders[who]["link"]
     return {
         "period": period,
         "device": device,
@@ -1182,10 +1304,10 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             # The entity or service call it was working on, or -1
             # (rule CAUSE-09).
             index(working, working_index, stall.working_on, stall.working_on) if stall.working_on else -1,
-            # Why, in plain words, or -1 (rule CAUSE-10); not for a pile-up
-            # or a wait for the workers, which name whose work waited.
+            # Why, in plain words, or -1 (rule CAUSE-10); not for a wait
+            # for the workers, which names whose jobs waited.
             index(whys, why_index, why, why)
-            if stall.seen_by != SEEN_BY_WORKERS and not stall.waiting_peak
+            if stall.seen_by != SEEN_BY_WORKERS
             and (why := why_of(stall.where_lines(), stall.integration)) else -1,
         ])
     by_cause = []
