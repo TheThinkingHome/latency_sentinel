@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_database.py, Version: 0.0.7 (2026-12-13)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -520,3 +520,24 @@ async def test_a_file_of_the_eighth_layout_is_brought_up_to_date(hass: HomeAssis
     watch.record_stall(0.3, Cause("mqtt", None, ("mqtt: 40 waiting",), 0), seen_by="queue", waiting_peak=40)
     await watch.async_write()
     assert _rows(hass, "SELECT seen_by, waiting_peak FROM stalls ORDER BY id") == [("watchdog", None), ("queue", 40)]
+
+
+async def test_a_file_of_the_eleventh_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before Device Sentinel's answers were kept: its stalls
+    read back unchanged, and the answers' tables are made (rule STOR-10)."""
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    watch.record_stall(0.4, SLOW)
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("DROP TABLE answers")
+        connection.execute("DROP TABLE answer_days")
+        connection.execute("UPDATE meta SET value = '11' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.4,)]
+    assert _rows(hass, "SELECT COUNT(*) FROM answers") == [(0,)]
+    assert _rows(hass, "SELECT COUNT(*) FROM answer_days") == [(0,)]

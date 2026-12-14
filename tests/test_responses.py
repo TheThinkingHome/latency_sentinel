@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_responses.py, Version: 0.0.6 (2026-12-13)
+# File: tests/test_responses.py, Version: 0.0.7 (2026-12-13)
 
 """Device Sentinel's measure of a device's answer: each event paired with
 the command it is about, Home Assistant's part taken out, the rest told
@@ -362,3 +362,96 @@ async def test_an_answer_that_never_came_is_not_marked_by_a_stall(
     told = _told(loaded_entry)
     # Told, but not marked: a stall during the wait does not explain it.
     assert day.touched_by_stall == 0 and len(told) == 1 and told[0][8] == "", (day, told)
+
+
+def _file_rows(hass: HomeAssistant, query: str) -> list[tuple]:
+    import sqlite3  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.database import FILE, FOLDER  # noqa: PLC0415
+
+    with sqlite3.connect(hass.config.path(FOLDER, FILE)) as connection:
+        return connection.execute(query).fetchall()
+
+
+async def test_each_answer_is_kept_in_the_file(hass: HomeAssistant, loaded_entry, device) -> None:
+    """Every paired answer is kept for study, told or not (rules LOOP-17,
+    STOR-06): who sent it, Home Assistant's part, the device's time and
+    any stall's hold, in milliseconds."""
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, set_message=sent + timedelta(seconds=0.01), reported=sent + timedelta(seconds=0.21))
+    await _settle(hass)
+    watch = loaded_entry.runtime_data
+    assert len(watch.responses.unwritten) == 1
+    await watch.async_write()
+    assert watch.responses.unwritten == []
+    ((entity, integration, service, outcome, device_ms, held_ms, from_set, told),) = _file_rows(
+        hass,
+        "SELECT entity_id, integration, service, outcome, device_ms, held_ms, from_set_message, told FROM answers",
+    )
+    assert (entity, integration, service, outcome, from_set, told) == (
+        "light.hall", "mqtt", "light.turn_on", "confirmed", 1, 0,
+    )
+    assert 190 <= device_ms <= 210 and held_ms == 0
+
+
+async def test_the_days_answer_counts_survive_a_restart(hass: HomeAssistant, loaded_entry, device) -> None:
+    """Today's counts are written with the hour's write and read back at
+    start, so a restart no longer starts them again (rule STOR-08)."""
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, reported=sent + timedelta(seconds=0.2))
+    await _settle(hass)
+    watch = loaded_entry.runtime_data
+    await watch.async_write()
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    watch = loaded_entry.runtime_data
+    day = watch.responses.today["mqtt"]
+    assert (day.events, day.paired, day.confirmed, len(day.device_ms)) == (1, 1, 1, 1), day
+    context = Context()
+    sent = await _command(hass, device, context)
+    _event(hass, context, sent, reported=sent + timedelta(seconds=0.2))
+    await _settle(hass)
+    assert (day.events, day.paired, len(day.device_ms)) == (2, 2, 2), day
+
+
+async def test_yesterdays_answer_counts_are_written_at_midnight(hass: HomeAssistant, loaded_entry) -> None:
+    from custom_components.latency_sentinel.responses import ResponseDay  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    watch.responses.today_date = yesterday
+    watch.responses.today = {"mqtt": ResponseDay(yesterday, "mqtt", events=5, paired=5, confirmed=5, device_ms=[120])}
+    watch.responses.new_day()
+    assert watch.responses.today == {} and len(watch.responses.finished) == 1
+    await watch.async_write()
+    assert watch.responses.finished == []
+    (day,) = await watch.database.async_load_answer_days(dt_util.now().date() - timedelta(days=1))
+    assert (day.integration, day.events, day.device_ms) == ("mqtt", 5, [120])
+
+
+async def test_a_stalls_hold_on_an_answer_is_counted_by_length(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    sent = await _command(hass, device, context)
+    await asyncio.sleep(0.7)
+    loaded_entry.runtime_data.record_stall(0.65, HUE)
+    _event(hass, context, sent, set_message=sent + timedelta(seconds=0.02), reported=dt_util.now())
+    await _settle(hass)
+    day = _day(loaded_entry)
+    assert (day.touched_under_half_second, day.touched_half_to_one_second, day.touched_one_second_or_more) == (0, 1, 0)
+    answer = loaded_entry.runtime_data.responses.unwritten[-1]
+    assert answer.held_by == "hue" and 500 <= answer.held_ms < 1000, answer
+
+
+async def test_answers_waiting_for_a_write_are_let_go_past_the_most(
+    hass: HomeAssistant, loaded_entry, device, monkeypatch
+) -> None:
+    monkeypatch.setattr(responses, "UNWRITTEN_AT_MOST", 1)
+    for _ in range(2):
+        context = Context()
+        sent = await _command(hass, device, context)
+        _event(hass, context, sent, reported=sent + timedelta(seconds=0.2))
+        await _settle(hass)
+    watch = loaded_entry.runtime_data.responses
+    assert len(watch.unwritten) == 1 and watch.let_go == 1

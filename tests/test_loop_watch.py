@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_loop_watch.py, Version: 0.0.3 (2026-12-05)
+# File: tests/test_loop_watch.py, Version: 0.0.7 (2026-12-13)
 
 """The once-a-second check: it sees a stall at its length, keeps its
 schedule, keeps start-up stalls apart, starts today again at midnight,
@@ -188,6 +188,13 @@ async def test_each_part_of_a_look_is_timed(hass: HomeAssistant, loaded_entry) -
     assert parts["reading_every_threads_position"] > 0
     assert parts["walking_the_loops_stack"] > 0
     assert parts["awake_in_python"] >= parts["reading_every_threads_position"] + parts["walking_the_loops_stack"]
+    # The queue, the workers and the recorder are each shown, and with
+    # the rest of the look they add up to the look's time awake.
+    named = ("reading_every_threads_position", "walking_the_loops_stack", "reading_the_loops_processor_clock",
+             "watching_the_queue", "watching_the_workers", "watching_the_recorder", "the_rest_of_the_look")
+    assert all(parts[name] >= 0 for name in named), parts
+    assert parts["watching_the_queue"] > 0 and parts["the_rest_of_the_look"] > 0, parts
+    assert abs(sum(parts[name] for name in named) - parts["awake_in_python"]) < 0.1, parts
     assert parts["processor_per_look"] >= parts["awake_in_python"] - 1
     assert parts["woke_late_by_milliseconds"] >= 0
     assert 0 <= parts["busy_looks_share"] <= 1
