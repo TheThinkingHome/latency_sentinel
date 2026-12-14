@@ -752,3 +752,19 @@ async def test_what_held_a_run_is_kept_in_the_file(hass: HomeAssistant, loaded_e
     back = loaded_entry.runtime_data.automations.slowest_today
     assert back.entity_id == "automation.test_five"
     assert back.trigger == "event 'ls_test'" and back.held, "read back after a restart"
+
+
+def test_a_hold_too_short_to_notice_is_not_named() -> None:
+    """A stall that held a run under 0.01 s is left out; one that held it
+    longer is named (rule AUTO-11)."""
+    from custom_components.latency_sentinel.automations import AutomationRun, held_during
+    from custom_components.latency_sentinel.cause import Cause
+    from custom_components.latency_sentinel.loop_watch import Stall
+
+    started = dt_util.utcnow() - timedelta(seconds=5)
+    run = AutomationRun("automation.lights", "Lights", started, 0.0, 0.0, 1.0, 0.0, 1.0, None)
+    feed = Cause("usgs_earthquakes_feed", "geojson", ("site-packages/geojson/base.py:68 in to_instance",), 1)
+    brushed = Stall(started + timedelta(seconds=0.001), 0.4, False, feed)
+    held = Stall(started + timedelta(seconds=0.5), 0.05, False, feed)
+    assert [entry["seconds"] for entry in held_during([brushed], run)] == []
+    assert [entry["seconds"] for entry in held_during([brushed, held], run)] == [0.05]

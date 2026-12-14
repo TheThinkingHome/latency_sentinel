@@ -1001,6 +1001,98 @@ async def test_a_devices_answers_are_listed_to_a_limit(
     assert result["answers_total"] == 3 and [a["device_ms"] for a in result["answers"]] == [10, 20]
 
 
+def _command(minutes: float, entity: str, device: str, integration: str, *, who: str = "", turn: int = 5,
+             running: int = 10, held: int = 0, held_by: str = "", failed: bool = False, service: str = "light.turn_on",
+             seconds_apart: float = 0.0):
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.commands import KeptCommand  # noqa: PLC0415
+
+    sent = dt_util.utcnow() - timedelta(minutes=minutes, seconds=seconds_apart)
+    return KeptCommand(
+        dt_util.as_local(sent).date().isoformat(), sent.isoformat(), entity, device, integration, service, who,
+        turn + running + held + 20, turn, running, held, held_by, failed,
+    )
+
+
+async def test_every_device_that_got_a_command_is_listed(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Every device that got a command is listed, whatever its integration:
+    Device Sentinel's time where it answered, none where it did not; a
+    command and its answer are one; a helper with no device is not a
+    device (rules LOOP-19, DASH-20)."""
+    watch = loaded_entry.runtime_data
+    watch.commands.unwritten.extend([
+        _command(30, "light.porch", "dev1", "zha"),
+        _command(20, "light.porch", "dev1", "zha", held=300, held_by="hue"),
+        _command(10, "fan.attic", "dev2", "esphome", service="fan.turn_on"),
+        _command(9, "fan.attic", "dev2", "esphome", service="fan.set_percentage", failed=True),
+        _command(5, "timer.oven", "", "timer", service="timer.start"),
+    ])
+    await watch.async_write()
+    # Device Sentinel's answer to the porch light at 30 minutes, sent a
+    # moment after Latency Sentinel saw it leave; and one it kept before
+    # commands were kept.
+    watch.responses.unwritten.extend([
+        _answer(30, "light.porch", "dev1", "zha", device_ms=300),
+        _answer(60, "light.porch", "dev1", "zha", device_ms=500),
+    ])
+    client = await hass_ws_client(hass)
+    result = (await _devices(client))["result"]
+    rows = {row["device"]: row for row in result["devices"]}
+    assert list(rows) == ["dev1", "dev2"]
+    porch, attic = rows["dev1"], rows["dev2"]
+    assert (porch["commands"], porch["answered"], porch["typical_ms"], porch["held"]) == (3, 2, 400, 1)
+    assert (attic["commands"], attic["answered"], attic["typical_ms"], attic["longest_ms"]) == (2, 0, None, None)
+    assert (attic["failed"], attic["home_typical_ms"]) == (1, 15)
+    totals = {t["integration"]: t for t in result["totals"]}
+    assert (totals["zha"]["commands"], totals["esphome"]["commands"], totals["esphome"]["answers"]) == (3, 2, 0)
+    assert "timer" not in rows and totals["esphome"]["home_typical_ms"] == 15
+
+
+async def test_a_devices_commands_name_who_sent_them(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A device opened lists every command, newest first: the automation
+    or script by the name Home Assistant shows, opening its traces, the
+    action, and whether Device Sentinel timed it (rules DASH-15, DASH-20)."""
+    from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+    er.async_get(hass).async_get_or_create("automation", "automation", "laundry_id", suggested_object_id="laundry")
+    hass.states.async_set("automation.laundry", "on", {"friendly_name": "Light Control - Hall & Laundry"})
+    hass.states.async_set("script.notify", "off", {"friendly_name": "Notify All"})
+    watch = loaded_entry.runtime_data
+    watch.commands.unwritten.extend([
+        _command(20, "switch.laundry", "dev3", "mqtt", who="automation.laundry", service="switch.turn_on"),
+        _command(10, "switch.laundry", "dev3", "mqtt", who="script.notify", service="switch.turn_off", held=200,
+                 held_by="hue"),
+        _command(5, "switch.laundry", "dev3", "mqtt", who="person", service="switch.turn_on"),
+    ])
+    watch.responses.unwritten.append(_answer(20, "switch.laundry", "dev3", "mqtt", device_ms=230))
+    client = await hass_ws_client(hass)
+    result = (await _device_answers(client, "dev3"))["result"]
+    person, script, automation = result["answers"]
+    assert (automation["who_name"], automation["who_link"]) == (
+        "Light Control - Hall & Laundry", "/config/automation/trace/laundry_id"
+    )
+    assert automation["answered"] and automation["device_ms"] == 230 and automation["service"] == "switch.turn_on"
+    assert (script["who_name"], script["who_link"]) == ("Notify All", "/config/script/trace/script.notify")
+    assert not script["answered"] and (script["stall_ms"], script["held_by"]) == (200, "Philips Hue")
+    assert (person["who"], person["who_name"], person["answered"]) == ("person", None, False)
+
+
+async def test_an_answer_or_a_run_kept_lights_refresh(hass: HomeAssistant, loaded_entry) -> None:
+    """Keeping a device's answer or an automation run moves the change
+    marker, so an open dashboard says there is new data (rule DASH-10)."""
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.automations import AutomationRun  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    before = watch.change_marker
+    watch.responses._keep(_answer(1, "light.porch", "dev1", "zha"))
+    assert watch.change_marker == before + 1
+    watch.automations._keep(AutomationRun("automation.a", "A", dt_util.utcnow(), 0.0, 0.0, 0.1, 0.0, 0.1, None))
+    assert watch.change_marker == before + 2
+
+
 @pytest.mark.parametrize(
     ("installed", "version", "ready"),
     [(False, None, False), (True, "0.31.5", False), (True, "0.31.6b1", False), (True, "0.31.6", True), (True, "0.32.0", True),

@@ -330,6 +330,7 @@ async def test_commands_to_automations_and_scripts_are_left_out(
     await _settle(hass)
     assert _told(loaded_entry) == []
     assert integration not in loaded_entry.runtime_data.commands.today
+    assert loaded_entry.runtime_data.commands.unwritten == []
 
 
 async def test_a_failing_command_still_fails_and_is_told(hass: HomeAssistant, loaded_entry, device) -> None:
@@ -525,3 +526,107 @@ def test_an_older_held_line_reads_without_a_reason() -> None:
     assert words.endswith("held by Philips Hue")
     words = _command_words("ZHA", "light.porch|device-1|person|1200|10|20|500|hue|800|0|0", {"hue": "Philips Hue"})
     assert words.endswith("held by Philips Hue; felt everywhere")
+
+
+# -------------------------------------------------- every command kept
+
+def _kept(loaded_entry) -> list[commands.KeptCommand]:
+    return list(loaded_entry.runtime_data.commands.unwritten)
+
+
+async def test_every_command_is_kept_however_quick(hass: HomeAssistant, loaded_entry, device, hass_admin_user) -> None:
+    """A quick command no stall touched is kept with its entity, device,
+    integration, who sent it and Home Assistant's part, and is not told
+    (rule LOOP-19)."""
+    device.wait = 0.01
+    await _send(hass, device, Context(user_id=hass_admin_user.id))
+    await _settle(hass)
+    assert _told(loaded_entry) == []
+    (kept,) = _kept(loaded_entry)
+    assert (kept.entity_id, kept.device_id, kept.integration, kept.who) == ("light.porch", "device-1", "zha", "person")
+    assert kept.total_ms >= 10 and kept.held_ms == 0 and kept.held_by == "" and not kept.failed
+    assert kept.home_ms == kept.turn_ms + kept.running_ms
+
+
+async def test_a_command_is_named_by_the_action_its_own_domain_was_asked(hass: HomeAssistant, loaded_entry) -> None:
+    """The action is read from Home Assistant's announcement of the call:
+    one passed on to the entity's own domain, as homeassistant.turn_off
+    passes on to switch.turn_off, is named by that (rule LOOP-19)."""
+    entity = _Device(hass, "switch.kitchen")
+    entities = {entity.entity_id: entity}
+
+    async def switch_on(call: ServiceCall) -> None:
+        await service_helper.entity_service_call(hass, entities, "async_turn_on", call)
+
+    async def passed_on(call: ServiceCall) -> None:
+        await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.kitchen"}, blocking=True,
+                                       context=call.context)
+
+    hass.services.async_register("switch", "turn_on", switch_on)
+    hass.services.async_register("everything", "turn_on", passed_on)
+    await hass.services.async_call("everything", "turn_on", {}, blocking=True, context=Context())
+    await _settle(hass)
+    (kept,) = _kept(loaded_entry)
+    assert kept.service == "switch.turn_on"
+
+
+async def test_a_command_held_by_a_stall_is_kept_with_its_hold(hass: HomeAssistant, loaded_entry, device) -> None:
+    await _held_by_command_line(hass, loaded_entry, device, Context())
+    (kept,) = _kept(loaded_entry)
+    assert kept.held_by == "command_line" and 0 < kept.held_ms <= kept.total_ms
+    assert loaded_entry.runtime_data.commands.today["zha"].held == 1
+
+
+async def test_a_failing_command_is_kept_as_failed(hass: HomeAssistant, loaded_entry, device) -> None:
+    device.fail = True
+    with pytest.raises(HomeAssistantError):
+        await _send(hass, device)
+    await _settle(hass)
+    (kept,) = _kept(loaded_entry)
+    assert kept.failed
+
+
+async def test_kept_commands_wait_to_a_limit_and_the_oldest_go(
+    hass: HomeAssistant, loaded_entry, device, monkeypatch
+) -> None:
+    monkeypatch.setattr(commands, "UNWRITTEN_AT_MOST", 2)
+    device.wait = 0.0
+    for _ in range(3):
+        await _send(hass, device)
+    await _settle(hass)
+    watch = loaded_entry.runtime_data
+    assert len(watch.commands.unwritten) == 2 and watch.commands.let_go == 1
+
+
+async def test_keeping_a_command_lights_refresh(hass: HomeAssistant, loaded_entry, device) -> None:
+    """A command kept moves the change marker, as a stall does, so an open
+    dashboard can say there is new data (rule DASH-10)."""
+    watch = loaded_entry.runtime_data
+    before = watch.change_marker
+    await _send(hass, device)
+    await _settle(hass)
+    assert watch.change_marker > before
+
+
+async def test_todays_counts_come_back_after_a_restart(hass: HomeAssistant, loaded_entry, device) -> None:
+    """The day's counts are read back from the commands kept, added to any
+    counted since, so the diagnostics' day does not start again at each
+    restart (rules LOOP-19, STOR-08)."""
+    watch = loaded_entry.runtime_data
+    device.wait = 0.0
+    await _send(hass, device)
+    await _settle(hass)
+    await watch.async_write()
+    watch.commands.today = {"zha": commands.CommandDay(2, 0, 0.1)}
+    watch.commands.restore(await watch.database.async_load_command_days(dt_util.now().date()))
+    assert watch.commands.today["zha"].commands == 3
+
+
+async def test_the_diagnostics_carry_the_commands_waiting(hass: HomeAssistant, loaded_entry, device) -> None:
+    from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+    await _send(hass, device)
+    await _settle(hass)
+    diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert diagnostics["commands_today"]["commands_waiting_to_be_written"] == 1
+    assert diagnostics["commands_today"]["commands_let_go_unwritten"] == 0

@@ -619,3 +619,57 @@ async def test_a_file_of_the_fourteenth_layout_is_brought_up_to_date(hass: HomeA
     await hass.async_block_till_done()
     assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
     assert _rows(hass, "SELECT entity_id, trigger_source, held FROM automation_runs") == [("automation.a", "", "[]")]
+
+
+async def test_a_file_of_the_fifteenth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before every command was kept: it gains the commands
+    table, empty, and keeps all it held (rules LOOP-19, STOR-10)."""
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    from custom_components.latency_sentinel.responses import Answer
+
+    now = dt_util.utcnow()
+    watch.responses.unwritten.append(Answer(
+        dt_util.as_local(now).date().isoformat(), now.isoformat(), "light.porch", "dev1", "zha", "light.turn_on",
+        "confirmed", "", 30, 300, 310, None, 0, "", True, "", False, False, 0, 0,
+    ))
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("DROP TABLE commands")
+        connection.execute("UPDATE meta SET value = '15' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT COUNT(*) FROM commands") == [(0,)]
+    assert _rows(hass, "SELECT entity_id FROM answers") == [("light.porch",)]
+
+
+async def test_commands_are_kept_fourteen_days(hass: HomeAssistant) -> None:
+    """A command older than 14 days is removed at the next write; today's
+    counts by integration are read back from those kept (rules LOOP-19,
+    STOR-06, STOR-08)."""
+    from custom_components.latency_sentinel.commands import KeptCommand
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    now = dt_util.utcnow()
+    old = now - timedelta(days=15)
+
+    def kept(at, held: int = 0) -> KeptCommand:
+        return KeptCommand(
+            dt_util.as_local(at).date().isoformat(), at.isoformat(), "light.porch", "dev1", "zha", "light.turn_on",
+            "person", 40 + held, 10, 20, held, "hue" if held else "", False,
+        )
+
+    watch.commands.unwritten.extend([kept(old), kept(now), kept(now, held=600)])
+    await watch.async_write()
+    assert watch.commands.unwritten == []
+    assert _rows(hass, "SELECT local_date FROM commands ORDER BY id") == [
+        (dt_util.as_local(now).date().isoformat(),)
+    ] * 2
+    days = await watch.database.async_load_command_days(dt_util.now().date())
+    assert (days["zha"].commands, days["zha"].held, days["zha"].longest_seconds) == (2, 1, 0.64)
+    summary = await watch.database.async_summary()
+    assert summary["commands_kept"] == 2
