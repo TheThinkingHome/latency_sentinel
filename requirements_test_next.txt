@@ -13,3 +13,7 @@ pytest-timeout==2.4.0
 # and panel_custom as dependencies (rule DASH-01), so a test that sets
 # them up for real needs the frontend's files.
 home-assistant-frontend==20261125.4
+#
+# The Command Line integration's own requirement, for the test of a
+# stall that names the entity it was working on (rule CAUSE-09).
+jsonpath-python==1.1.6
