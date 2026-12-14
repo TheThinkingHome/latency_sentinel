@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -30,7 +30,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-04 Names, Never Values
 
-**A snapshot keeps only file, line and function names.** It never keeps the values the code was working on, which could hold anything from the house.
+**A snapshot keeps only file, line and function names.** It never keeps the values the code was working on, which could hold anything from the house. The one exception is the name of the entity or service call it was working on, which is a name, not a value (rule [CAUSE-09](#cause-09-the-entity-or-service-call-it-was-working-on)).
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py).
 
@@ -64,3 +64,14 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 - **Why:** on James's house the earthquake feed held the loop about 0.4 seconds every five minutes, and about every 35 to 40 minutes for 0.8 to 1.1 seconds. The long ones are the feed's decode with a clearing inside it, set off by the decode's own objects.
 - **Its cost:** one look through the 16 kept clearings when a stall ends, on the watchdog's thread.
 - **Kept from layout 8;** an older stall has none.
+
+### CAUSE-09 The Entity or Service Call It Was Working On
+
+**Each stall names the entity or service call the held code was working on, when one is found: an entity by its entity ID, a service call by its domain and service ("shell_command.backup_db").** James, 14 December 2026, on a tester's question: "is there any way that LS could identify which specific 'command line' command, or 'shell command' command it is reporting about". That tester's house had 83 Command Line stalls in eight hours, all held at the same line, with nothing to tell the sensors apart.
+- **How:** each snapshot taken while a stall lasts reads, walking out from the innermost frame, the first frame of an integration's own code whose `self` is an entity, or which holds a service call. The name seen most often across the stall's snapshots is kept.
+- **Names only:** the entity ID, or the domain and service, and nothing else: never a service's data, a command, a template or any other value, which could hold a password. Only an integration's own frames are read; Home Assistant's core, libraries and Python itself are passed over.
+- **Shown:** beside the stall in the Stalls list ("on Garage temperature", its entity ID when pointed at), and as "Working On" on Details, an entity by the name Home Assistant shows (rule [DASH-04](Rulebook__13_DASH_Dashboard.md#dash-04-names-as-home-assistant-shows-them-set-as-text)), and in the diagnostics download as `working_on`.
+- **Not read** for a stall seen at one look only, so that the look that first finds the loop busy, much the most common, costs nothing more; nor for a pile-up or a wait for the workers, which have no one piece of the loop's work to name. A hold of all of Python named from the snapshot taken on waking (rule [CAUSE-06](#cause-06-a-hold-of-all-of-python-is-named-on-waking)) is named for what it was working on too.
+- **Its own cost, measured on the build machine:** reading the name adds about 10 millionths of a second to a snapshot of a 60-frame stack (17 to 27), at most a few snapshots a stall.
+
+*Proof:* [`test_cause.py`](../tests/test_cause.py) (a real Command Line sensor and a real Shell Command, each slow to start its command), [`test_database.py`](../tests/test_database.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).

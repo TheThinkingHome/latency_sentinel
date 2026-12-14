@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
@@ -23,7 +23,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 **"Keep at Full Detail" on the settings screen is a checklist of the kinds of detection: "Stalls" and "Automation and script timing". Both are ticked at first. A kind not ticked gives way first.**
 - **Within the ticked, and within the unticked,** automation timing gives way before stalls, since a stall is what Latency Sentinel is for.
-- **The ladder:** each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often) and [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps)), so the ladder has four steps, the kinds in the order above.
+- **The ladder:** first the recorder and the worker threads are watched more lightly (rule [BUD-09](#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), whatever is ticked; then each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often) and [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps)), the kinds in the order above. The ladder has five steps.
 - **A kind added in a later release arrives unticked.**
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_settings.py`](../tests/test_settings.py).
@@ -55,7 +55,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-07 Each Step Is Recorded
 
-**Each step down or back is recorded with its time, the step, the look, the automation timing, the cost and the share of the budget. At the last step and still over, that is recorded too, at most once each 15 minutes.** The database keeps the steps 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)).
+**Each step down or back is recorded with its time, the step, the look, how the recorder and the workers are watched, the automation timing, the cost and the share of the budget. At the last step and still over, that is recorded too, at most once each 15 minutes.** The database keeps the steps 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)).
 - **After a restart or a reload,** the day's earlier steps are read back from the database, so the diagnostics list the whole day (James's house, 7 December 2026: the list had started again empty).
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_database.py`](../tests/test_database.py).
@@ -66,3 +66,12 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 - **The diagnostics download** shows the budget, the ladder, the current step and today's steps.
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_own_cost.py`](../tests/test_own_cost.py), [`test_diagnostics.py`](../tests/test_diagnostics.py).
+
+### BUD-09 The First Step: A Lighter Watch on the Recorder and the Workers
+
+**The first step down, before any detection gives way, looks at the recorder and the worker threads once a second while nothing waits, and at every look again as soon as something does: writes waiting for the recorder, or every worker busy with jobs waiting.** Stalls are still looked for every tenth of a second. It is the last step given back. James, 14 December 2026: "TIe it into the processor budget so that LS can decide when and how to lower LS's load." There is no setting of its own: the budget a person sets is the control.
+- **What it costs in accuracy:** a wait for the workers that starts and ends between two of the once-a-second looks is not seen, and one that is seen may start up to a second before the first look that saw it, so its length is known to within a second at its start instead of a tenth (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)). History falling behind is noticed up to a second later, and a stopped recorder up to ten seconds later (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)); history is told only from 5 seconds behind.
+- **What it saves,** measured on the build machine with Home Assistant's real recorder (14 December 2026, four alternating 20-second windows of each): at 30 state changes a second, 100.2 to 90.7 microseconds of the watchdog's processor time a look, about 0.34 seconds an hour; at 300 a second, 109.8 to 105.3, about 0.16 seconds an hour and inside the spread of the windows, since a busy recorder often has writes waiting and is looked at every look. It is measured on a house before a figure for a house is given.
+- **A further saving joins the ladder only once it is measured,** with its cost in accuracy written down here.
+
+*Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_database.py`](../tests/test_database.py).
