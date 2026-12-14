@@ -71,7 +71,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   await settle();
   [...root.querySelectorAll(".tab")][3].click();
   await settle();
-  check("Opened again on the same period: not read again", opened.asked.filter((a) => a.startsWith("automations:")).length === before);
+  check("Opened again on the same period: read again, never an older read", opened.asked.filter((a) => a.startsWith("automations:")).length === before + 1);
   opened = await open("full", { route: at("/automations"), traced: [] });
   ({ root } = opened);
   await settle();
@@ -270,10 +270,22 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Nothing felt: said", noneFelt && text(noneFelt.querySelector(".value")) === "None"
     && text(noneFelt.querySelector(".sub")) === "No command or automation someone waited on was held");
   ({ root } = await open("full", { change: { today: (r) => {
+    r.automations = ["Hall", "Porch", "Kitchen", "Garage", "Attic"];
+    r.automation_entities = r.automations.map((n) => `automation.${n.toLowerCase()}`);
+    r.rows = r.rows.map((row, i) => (i === 0 ? [...row.slice(0, 5), [0, 1, 2, 3, 4], ...row.slice(6)] : row));
+  } } }));
+  const many = stallRows(root)[0];
+  check("Many runs: the first three named, the rest counted", many && text(many).includes("during Hall, Porch, Kitchen and 2 more")
+    && !text(many).includes("Garage"), many && text(many));
+  ({ root } = await open("full", { change: { today: (r) => {
     r.whys = ["starting a process"];
-    r.rows = r.rows.map((row, i) => (i === 0 ? [...row.slice(0, 11), 0] : row));
+    // The first row not a pile-up, and the second a pile-up with the same reason.
+    r.rows = r.rows.map((row, i) => (i === 0 ? [...row.slice(0, 7), 0, ...row.slice(8, 11), 0]
+      : i === 1 ? [...row.slice(0, 7), 12, 0, ...row.slice(9, 11), 0] : row));
   } } }));
   const firstRow = stallRows(root)[0];
+  check("A pile-up's reason is not said twice", stallRows(root)[1] && !stallRows(root)[1].querySelector(".why")
+    && text(stallRows(root)[1]).includes("work piling up, 12 waiting"), stallRows(root)[1] && text(stallRows(root)[1]));
   check("Why beside the stall", firstRow && firstRow.querySelector(".why") && text(firstRow.querySelector(".why")) === "starting a process",
     firstRow && text(firstRow));
   ({ root } = await open("full", { route: at("/details"), change: { stall: (r) => { r.why = "starting a process"; } } }));

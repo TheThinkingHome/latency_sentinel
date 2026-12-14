@@ -18,7 +18,9 @@ The houses:
   yesterday, five days ago and ten days ago, so each period differs.
   Device Sentinel's answers for two devices, one of them held by a
   stall, one late, one unanswered, one failed and one kept before where
-  a stall held it was known. Captured for every period.
+  a stall held it was known; and the commands kept, three to the porch
+  light and two to an attic fan Device Sentinel does not time. Captured
+  for every period.
 - busy: 1,500 stalls over the last three days, for the list shown so
   many at a time. Captured for the last 7 days.
 - empty: a day with nothing yet, and the own cost still measuring.
@@ -40,6 +42,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel import commands, events, figures, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
+from custom_components.latency_sentinel.commands import KeptCommand
 from custom_components.latency_sentinel.cause import (
     ANOTHER_THREAD,
     SEEN_BY_QUEUE,
@@ -254,6 +257,30 @@ def _answers(hass: HomeAssistant, watch) -> None:
         answer(10, "light.porch", porch.id, "zha", "failed", "person", 25, None, 310),
         answer(5, "switch.kitchen_plug", "", "mqtt", "confirmed", "person", 20, 90, 100),
         answer(4, "switch.kitchen_plug", "", "mqtt", "confirmed", "person", 22, 110, 100),
+    ])
+    # Every command Latency Sentinel kept (rule LOOP-19): two the porch
+    # light answered, one it did not time, and an attic fan Device
+    # Sentinel does not watch, one of its commands failed.
+    esphome = MockConfigEntry(domain="esphome", title="ESPHome")
+    esphome.add_to_hass(hass)
+    fan = dr.async_get(hass).async_get_or_create(
+        config_entry_id=esphome.entry_id, identifiers={("esphome", "attic")}, name="Attic fan"
+    )
+    hass.states.async_set("automation.porch_lights", "on", {"friendly_name": "Porch lights"})
+
+    def command(minutes, entity, device, integration, service, who, failed=False, held=0):
+        sent = now - timedelta(minutes=minutes)
+        return KeptCommand(
+            dt_util.as_local(sent).date().isoformat(), sent.isoformat(), entity, device, integration, service, who,
+            50 + held, 10 if held else 5, 30 if held else 25, held, "hue" if held else "", failed,
+        )
+
+    watch.commands.unwritten.extend([
+        command(40, "light.porch", porch.id, "zha", "light.turn_on", "automation.porch_lights"),
+        command(30, "light.porch", porch.id, "zha", "light.turn_on", "automation.porch_lights", held=120),
+        command(3, "light.porch", porch.id, "zha", "light.turn_off", "person"),
+        command(8, "fan.attic", fan.id, "esphome", "fan.turn_on", "person"),
+        command(2, "fan.attic", fan.id, "esphome", "fan.set_percentage", "person", failed=True),
     ])
     today = dt_util.now().date().isoformat()
     watch.responses.today_date = today
