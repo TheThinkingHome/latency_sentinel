@@ -9,6 +9,7 @@ and the figures its Today view is given (rules DASH-01 to DASH-05)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shutil
 import subprocess  # nosec B404 - runs the page's own code with Node.js
@@ -1070,3 +1071,69 @@ async def test_what_each_stall_was_working_on_by_its_name(hass: HomeAssistant, l
     await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(held.ended.timestamp() * 1000)})
     found = (await client.receive_json())["result"]
     assert found["working_on"] == {"name": "sensor.garage_temperature", "id": "sensor.garage_temperature"}
+
+
+# --------------------------------------------- what held it, why, felt
+
+async def test_each_stall_says_why_in_plain_words(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """In the list and on Details; a stall whose lines say nothing has no
+    reason, and a pile-up names whose work waited instead (rules CAUSE-10,
+    DASH-18)."""
+    watch = loaded_entry.runtime_data
+    process = Cause("command_line", None, ("subprocess.py:1943 in _execute_child",), 2, "entity:sensor.garage")
+    watch.record_stall(0.9, process)
+    # Stalls end at least a stall's length apart on a house; a stall is
+    # found again by the millisecond it ended.
+    await asyncio.sleep(0.01)
+    watch.record_stall(0.3, HUE)
+    client = await hass_ws_client(hass)
+    today = (await _period(client))["result"]
+    whys = {result_row[1]: result_row[11] for result_row in today["rows"]}
+    assert today["whys"][whys[0.9]] == "starting a process" and whys[0.3] == -1, today["rows"]
+    (first,) = [stall for stall in watch.today_stalls if stall.cause is process]
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(first.ended.timestamp() * 1000)})
+    assert (await client.receive_json())["result"]["why"] == "starting a process"
+
+
+async def test_what_held_a_run_and_whether_it_was_felt(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A held run set off by motion names its trigger and each stall that
+    held it, by Home Assistant's names, and is said as felt; one a clock
+    set off is not (rules AUTO-11, LOOP-18)."""
+    from homeassistant.util import dt as dt_util
+
+    hass.states.async_set("sensor.garage", "21", {"friendly_name": "Garage temperature"})
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+    hold = {"by": "hue", "working_on": "entity:sensor.garage", "why": "starting a process", "seconds": 0.8,
+            "step": "action/1 light.turn_on", "caused": False}
+    motion = _run("Motion", now - timedelta(minutes=5), 1.0, ["hue"])
+    motion.trigger, motion.held = "state of binary_sensor.hall_motion", [hold]
+    clock = _run("Night", now - timedelta(minutes=4), 1.0, ["hue"])
+    clock.trigger, clock.held = "time", [dict(hold, seconds=1.5)]
+    watch.automations.unwritten.extend([motion])
+    await watch.async_write()
+    watch.automations.unwritten.append(clock)
+    client = await hass_ws_client(hass)
+    runs = {r["name"]: r for r in (await _automations(client))["result"]["runs"]}
+    assert runs["Motion"]["trigger"] == "state of binary_sensor.hall_motion"
+    assert runs["Motion"]["held"] == [dict(hold, by="Philips Hue", working_on="Garage temperature")]
+    assert (runs["Motion"]["held_seconds"], runs["Motion"]["felt"]) == (0.8, "felt at a switch")
+    assert (runs["Night"]["held_seconds"], runs["Night"]["felt"]) == (1.5, None)
+    today = (await _period(client))["result"]
+    assert today["felt"] == {"at_a_switch": 1, "everywhere": 0}
+
+
+async def test_a_held_command_someone_waited_on_is_counted_as_felt(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    from custom_components.latency_sentinel import commands
+
+    log = loaded_entry.runtime_data.happenings
+    log.note(commands.HELD, "zha", "light.porch|dev|person|1400|10|20|900|hue|1300|0|0|entity:sensor.garage|starting a process|")
+    log.note(commands.HELD, "zha", "light.porch|dev|automation.x|600|10|20|400|hue|500|0|0|||state of light.kitchen")
+    log.note(commands.HELD, "zha", "light.porch|dev|automation.y|600|10|20|400|hue|500|0|0|||time")
+    log.note(commands.HELD, "zha", "light.porch|dev|person|200|10|20|100|hue|100|0|0|||")
+    today = (await _period(await hass_ws_client(hass)))["result"]
+    assert today["felt"] == {"at_a_switch": 1, "everywhere": 1}
+    hass.states.async_set("sensor.garage", "21", {"friendly_name": "Garage temperature"})
+    today = (await _period(await hass_ws_client(hass)))["result"]
+    words = [e["words"] for e in today["events"] if e["kind"] == commands.HELD]
+    assert any("(on Garage temperature), starting a process; felt everywhere" in w for w in words), words

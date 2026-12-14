@@ -27,6 +27,7 @@ from custom_components.latency_sentinel.cause import (
     name_cause,
     short_path,
     take_snapshot,
+    why_of,
     working_on,
 )
 
@@ -302,6 +303,7 @@ async def test_a_command_line_sensor_starting_its_command_is_named(
     assert found, [s.cause for s in watch.today_stalls]
     print(f"held at: {found[0].cause.where[:2]}; working on {found[0].cause.working_on}")
     assert found[0].cause.working_on == "entity:sensor.garage_temperature"
+    assert found[0].cause.as_dict()["why"] == "starting a process"
 
 
 async def test_a_shell_command_starting_its_command_is_named(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
@@ -328,3 +330,40 @@ async def test_a_shell_command_starting_its_command_is_named(hass: HomeAssistant
     found = [s for s in watch.today_stalls[stalls_before:] if s.cause.integration == "shell_command"]
     assert found, [s.cause for s in watch.today_stalls]
     assert found[0].cause.working_on == "service:shell_command.backup_db"
+
+
+
+# --------------------------------------------------------------- why
+
+@pytest.mark.parametrize(
+    ("where", "integration", "why"),
+    [
+        (["subprocess.py:1943 in _execute_child", "subprocess.py:1039 in __init__"], "command_line", "starting a process"),
+        (["site-packages/jinja2/utils.py:5 in __getattribute__"], "script", "rendering a template"),
+        (["<template>:1 in root"], "template", "rendering a template"),
+        (["homeassistant/helpers/template/__init__.py:9 in is_safe_attribute"], "script", "rendering a template"),
+        (["<frozen abc>:1 in __subclasscheck__", "site-packages/geojson/base.py:30 in to_instance"],
+         "usgs_earthquakes_feed", "reading the data it received"),
+        (["decoder.py:345 in raw_decode"], "rest", "reading the data it received"),
+        (["site-packages/numpy/lib/_function_base_impl.py:1 in cov"], "llmvision", "calculating"),
+        (["ssl.py:1 in do_handshake"], "unifi", "waiting on the network"),
+        (["site-packages/requests/sessions.py:1 in send"], "old_one", "waiting on the network"),
+        (["pathlib.py:1 in read_text"], "old_one", "reading or writing a file"),
+        (["site-packages/sqlalchemy/engine/base.py:1 in execute"], "old_one", "using a database"),
+        (["__init__.py:1100 in emit"], "old_one", "writing to the log"),
+        (["<frozen importlib._bootstrap>:1 in _find_and_load"], "old_one", "loading code"),
+        ([], "python", "clearing out memory"),
+        (["homeassistant/components/marketplace/base.py:1 in _async_take"], "marketplace", None),
+        (["site-packages/sqlalchemy/event/registry.py:1 in _collection_gced"], "usgs_earthquakes_feed", None),
+    ],
+)
+def test_why_a_stall_happened_in_plain_words(where, integration, why) -> None:
+    """Read from where Home Assistant was held, by file and function
+    names only; the first reason in the order kept wins, and lines that
+    say nothing give none (rule CAUSE-10)."""
+    assert why_of(where, integration) == why
+
+
+def test_a_process_outranks_the_lines_around_it() -> None:
+    lines = ["subprocess.py:1943 in _execute_child", "pathlib.py:1 in read_text", "__init__.py:1 in emit"]
+    assert why_of(lines) == "starting a process"

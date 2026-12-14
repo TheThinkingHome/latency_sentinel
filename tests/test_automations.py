@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_automations.py, Version: 0.0.7 (2026-12-14)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -12,6 +12,7 @@ and the two steps the budget cuts the timing back by (rule BUD-05)."""
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 import importlib.util
 import pathlib
@@ -648,3 +649,106 @@ async def test_at_most_is_kept_in_the_file(hass: HomeAssistant, loaded_entry) ->
     await watch.async_write()
     read = await watch.async_with_period_runs(now - timedelta(minutes=1), now, list)
     assert {r.name: r.trigger_at_most for r in read} == {"Morning": True, "Evening": False}
+
+
+
+# --------------------------------------------- what held a run, and why
+
+async def test_a_held_run_names_its_trigger_the_stall_its_step_and_how_long(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """A run another integration's stall held: what set it off, as Home
+    Assistant says it, and for the stall, whose it was, how long it held
+    the run, at which step, and that the run did not cause it (rule
+    AUTO-11)."""
+    await _automations(hass, _automation("five", [{"action": "test.slow"}]))
+    await asyncio.sleep(0.3)
+    slow_service["seconds"] = 0.8
+    hass.loop.call_later(0.1, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 1.8)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.trigger == "event 'ls_test'"
+    (held,) = [entry for entry in run.held if entry["by"] == "slow_one"]
+    print(f"held: {held}")
+    assert 0.4 <= held["seconds"] <= 0.65
+    assert held["step"] == "action/0 test.slow"
+    assert held["caused"] is False
+    assert run.as_dict()["trigger"] == "event 'ls_test'" and run.as_dict()["held"] == run.held
+
+
+async def test_a_run_whose_own_step_rendered_a_template_says_so(hass: HomeAssistant, loaded_entry) -> None:
+    """A template switch whose turn-on renders a heavy template: the run
+    caused the stall, at its step, while rendering a template (rules
+    AUTO-11, CAUSE-10)."""
+    heavy = (
+        "{% set ns = namespace(n=0) %}{% for i in range(1000) %}{% for j in range(1000) %}"
+        "{% set ns.n = ns.n + 1 %}{% endfor %}{% endfor %}{{ ns.n }}"
+    )
+    switch = {"name": "Busy", "unique_id": "busy", "turn_on": [{"variables": {"busy": heavy}}], "turn_off": []}
+    assert await async_setup_component(hass, "template", {"template": [{"switch": [switch]}]})
+    await hass.async_block_till_done()
+    await _automations(hass, _automation("nine", [{"action": "switch.turn_on", "target": {"entity_id": "switch.busy"}}]))
+    await asyncio.sleep(0.3)
+    await _run(hass, 2.5)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    (held,) = [entry for entry in run.held if entry["by"] == "template"]
+    print(f"held: {held}")
+    assert held["caused"] is True
+    assert held["why"] == "rendering a template"
+    assert held["step"] == "action/0 switch.turn_on"
+    assert held["working_on"] == "entity:switch.busy"
+
+
+async def test_a_motion_trigger_is_kept_as_home_assistant_says_it(hass: HomeAssistant, loaded_entry) -> None:
+    hass.states.async_set("binary_sensor.hall_motion", "off")
+    config = {"id": "motion", "alias": "Hall motion light",
+              "triggers": [{"trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on"}],
+              "actions": [{"delay": 0}]}
+    await _automations(hass, config)
+    await asyncio.sleep(0.3)
+    hass.states.async_set("binary_sensor.hall_motion", "on")
+    await asyncio.sleep(0.8)
+    await hass.async_block_till_done()
+    (run,) = [r for r in loaded_entry.runtime_data.automations.unwritten if r.entity_id == "automation.hall_motion_light"]
+    assert run.trigger == "state of binary_sensor.hall_motion"
+    assert automations.someone_waiting(run.trigger)
+
+
+@pytest.mark.parametrize(
+    ("source", "waiting"),
+    [
+        ("state of binary_sensor.hall_motion", True), ("state of light.porch", True),
+        ("state of switch.kettle", True), ("event 'zha_event'", True), ("mqtt topic zigbee2mqtt/button", True),
+        ("Tag scanned", True), ("state of sensor.outdoor_temperature", False),
+        ("numeric state of sensor.humidity", False), ("time pattern", False), ("time", False),
+        ("Home Assistant starting", False), ("", False),
+    ],
+)
+def test_who_may_be_waiting_on_a_run(source: str, waiting: bool) -> None:
+    """Set off by a person or a device, someone may be waiting; by a
+    clock, a reading or a start, no one is (rule AUTO-11)."""
+    assert automations.someone_waiting(source) is waiting
+
+
+async def test_what_held_a_run_is_kept_in_the_file(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    import sqlite3
+
+    from custom_components.latency_sentinel.database import FILE, FOLDER
+
+    await _automations(hass, _automation("five", [{"action": "test.slow"}]))
+    await asyncio.sleep(0.3)
+    slow_service["seconds"] = 0.8
+    hass.loop.call_later(0.1, _slow_one().hold_the_loop, 0.5)
+    await _run(hass, 1.8)
+    await loaded_entry.runtime_data.async_write()
+    with sqlite3.connect(hass.config.path(FOLDER, FILE)) as connection:
+        ((source, held),) = connection.execute(
+            "SELECT trigger_source, held FROM automation_runs WHERE entity_id = 'automation.test_five'"
+        ).fetchall()
+    assert source == "event 'ls_test'"
+    assert any(entry["by"] == "slow_one" and entry["step"] == "action/0 test.slow" for entry in json.loads(held))
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    back = loaded_entry.runtime_data.automations.slowest_today
+    assert back.entity_id == "automation.test_five"
+    assert back.trigger == "event 'ls_test'" and back.held, "read back after a restart"

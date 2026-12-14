@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_loop_watch.py, Version: 0.0.7 (2026-12-13)
+# File: tests/test_loop_watch.py, Version: 0.0.7 (2026-12-14)
 
 """The once-a-second check: it sees a stall at its length, keeps its
 schedule, keeps start-up stalls apart, starts today again at midnight,
@@ -195,6 +195,9 @@ async def test_each_part_of_a_look_is_timed(hass: HomeAssistant, loaded_entry) -
     assert all(parts[name] >= 0 for name in named), parts
     assert parts["watching_the_queue"] > 0 and parts["the_rest_of_the_look"] > 0, parts
     assert abs(sum(parts[name] for name in named) - parts["awake_in_python"]) < 0.1, parts
-    assert parts["processor_per_look"] >= parts["awake_in_python"] - 1
+    # Awake is timed by the wall clock and the look's processor time by
+    # the thread's own clock, so a look that waits for a core while the
+    # machine is busy counts that wait as awake: the two are not compared.
+    assert parts["processor_per_look"] > 0
     assert parts["woke_late_by_milliseconds"] >= 0
     assert 0 <= parts["busy_looks_share"] <= 1

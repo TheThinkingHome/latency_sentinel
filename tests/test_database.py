@@ -597,3 +597,25 @@ async def test_a_file_of_the_thirteenth_layout_is_brought_up_to_date(hass: HomeA
     await hass.async_block_till_done()
     (kept, *_rest) = [s for s in entry.runtime_data.today_stalls if s.seconds == 0.5]
     assert kept.cause.working_on == "entity:sensor.garage_temperature", "read back after a restart"
+
+
+async def test_a_file_of_the_fourteenth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before what set off a run and what held it were kept:
+    its runs read back with neither (rules AUTO-11, STOR-10)."""
+    from custom_components.latency_sentinel.automations import AutomationRun
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    run = AutomationRun("automation.a", "A", dt_util.utcnow(), 0.0, 0.0, 0.5, 0.0, 0.5, None, delayed_by=["hue"])
+    watch.automations.unwritten.append(run)
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE automation_runs DROP COLUMN trigger_source")
+        connection.execute("ALTER TABLE automation_runs DROP COLUMN held")
+        connection.execute("UPDATE meta SET value = '14' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT entity_id, trigger_source, held FROM automation_runs") == [("automation.a", "", "[]")]

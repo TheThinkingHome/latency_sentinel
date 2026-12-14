@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_commands.py, Version: 0.0.7 (2026-12-14)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -90,7 +90,7 @@ async def _settle(hass: HomeAssistant) -> None:
 
 def _told(loaded_entry) -> list[tuple[str, list[str]]]:
     return [
-        (h.subject, h.detail.split("|"))
+        (h.subject, h.detail.split("|")[:11])
         for h in loaded_entry.runtime_data.happenings.unwritten
         if h.kind == commands.HELD
     ]
@@ -447,3 +447,81 @@ async def test_a_command_late_in_a_busy_day_is_still_judged(hass: HomeAssistant,
     await _settle(hass)
     told = _told(loaded_entry)
     assert len(told) == 1 and told[0][1][7] == "hue", told
+
+
+# --------------------------------- what held it, why, and who felt it
+
+COMMAND_LINE = Cause(
+    "command_line", None, ("subprocess.py:1943 in _execute_child", "subprocess.py:1039 in __init__"), 2,
+    "entity:sensor.garage_temperature",
+)
+
+
+def _full_lines(loaded_entry) -> list[list[str]]:
+    return [h.detail.split("|") for h in loaded_entry.runtime_data.happenings.unwritten if h.kind == commands.HELD]
+
+
+async def _held_by_command_line(hass: HomeAssistant, loaded_entry, device, context: Context) -> list[str]:
+    watch = loaded_entry.runtime_data
+    device.wait = 0.8
+
+    async def stall_while_it_waits() -> None:
+        await asyncio.sleep(0.7)
+        watch.record_stall(0.6, COMMAND_LINE)
+
+    side = hass.async_create_task(stall_while_it_waits())
+    await _send(hass, device, context)
+    await side
+    await _settle(hass)
+    (line,) = _full_lines(loaded_entry)
+    return line
+
+
+async def test_a_held_command_names_what_the_stall_worked_on_why_and_the_trigger(
+    hass: HomeAssistant, loaded_entry, device
+) -> None:
+    """Sent by a run motion set off, held by a Command Line sensor
+    starting its process: the line names the sensor, the reason and the
+    trigger, and says it was felt (rules AUTO-11, CAUSE-09, CAUSE-10,
+    LOOP-18)."""
+    context = Context()
+    loaded_entry.runtime_data.automations._waiting["motion"] = _Waiting(
+        "automation", "motion", None, context.id, "automation.hall_motion_light", "Hall motion light",
+        dt_util.utcnow() - timedelta(seconds=1), 0.0, "state of binary_sensor.hall_motion",
+    )
+    line = await _held_by_command_line(hass, loaded_entry, device, context)
+    assert line[2] == "automation.hall_motion_light"
+    assert line[7] == "command_line"
+    assert line[11:14] == ["entity:sensor.garage_temperature", "starting a process", "state of binary_sensor.hall_motion"]
+    words = _command_words("ZHA", "|".join(line), {"command_line": "Command Line",
+                                                  "entity:sensor.garage_temperature": "Garage temperature"})
+    print(words)
+    assert "held by Command Line (on Garage temperature), starting a process" in words
+    assert words.endswith("; felt at a switch") or words.endswith("; felt everywhere")
+
+
+async def test_a_command_a_clock_sent_is_not_said_as_felt(hass: HomeAssistant, loaded_entry, device) -> None:
+    context = Context()
+    loaded_entry.runtime_data.automations._waiting["night"] = _Waiting(
+        "automation", "night", None, context.id, "automation.night_lights", "Night lights",
+        dt_util.utcnow() - timedelta(seconds=1), 0.0, "time",
+    )
+    line = await _held_by_command_line(hass, loaded_entry, device, context)
+    assert line[13] == "time"
+    words = _command_words("ZHA", "|".join(line), {"command_line": "Command Line"})
+    assert "held by Command Line" in words and "felt" not in words
+
+
+async def test_a_command_a_person_sent_is_said_as_felt(hass: HomeAssistant, loaded_entry, device, hass_admin_user) -> None:
+    line = await _held_by_command_line(hass, loaded_entry, device, Context(user_id=hass_admin_user.id))
+    assert line[2] == commands.PERSON and line[13] == ""
+    assert "felt" in _command_words("ZHA", "|".join(line), {"command_line": "Command Line"})
+
+
+def test_an_older_held_line_reads_without_a_reason() -> None:
+    """A line kept before the reason and the trigger were kept: an
+    automation's is not said as felt; a person's still is."""
+    words = _command_words("ZHA", "light.porch|device-1|automation.x|1200|10|20|500|hue|800|0|0", {"hue": "Philips Hue"})
+    assert words.endswith("held by Philips Hue")
+    words = _command_words("ZHA", "light.porch|device-1|person|1200|10|20|500|hue|800|0|0", {"hue": "Philips Hue"})
+    assert words.endswith("held by Philips Hue; felt everywhere")
