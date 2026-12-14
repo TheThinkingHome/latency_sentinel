@@ -188,3 +188,12 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 
 *Proof:* [`test_responses.py`](../tests/test_responses.py).
 
+### LOOP-18 What Someone Felt
+
+**A stall is felt only by someone waiting on something it held. So the felt words go on what people wait for, never on the stall's cause: a command to a device that a person sent, or that a run a person or a device's change set off sent (rule [AUTO-11](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-11-what-set-a-run-off-and-what-held-it)), and such a run itself, when a stall held it.** James, 14 December 2026: "felt everywhere on a temp sensor is not really felt anywhere", and "if a switch responds slow, or an automation runs slow, that is what is felt."
+- **The words,** by how long the command took or how long stalls held the run: "felt at a switch" from 0.25 s, "felt everywhere" from 1 s. Under 0.25 s nothing is said. The lines come from what is known of how people feel a delay (`Research__Felt_Latency.md`, 14 December 2026): the sense of having caused something fades between 0.25 and 0.7 s, and from 1 s a delay is noticed whatever was pressed.
+- **Each held command's line names the whole chain:** who sent it, how long it took, how much a stall can have held it, whose stall, what that stall was working on and why, and the felt words. "Command to light.porch from automation.hall_motion_light took 0.80 s: …, up to 0.60 s of it held by Command Line (on Garage temperature), starting a process; felt at a switch".
+- **The period's figure "Felt by Someone"** counts the held commands and runs said as felt, at a switch and everywhere, yellow when any was felt at a switch and red when any everywhere. With none: "No command or automation someone waited on was held".
+- **The list's colours are unchanged** (yellow from 0.5 s, red from 1 s): James, 14 December 2026: "yellow should not be moved to .25 seconds yet."
+
+*Proof:* [`test_commands.py`](../tests/test_commands.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).

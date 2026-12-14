@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 9 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel times each automation and script run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
@@ -99,3 +99,13 @@ This section covers how Latency Sentinel times each automation and script run, a
 - **Nothing more runs while an automation runs:** the timer and the due moment are read once the run has finished, from the trace Latency Sentinel already reads.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py), [`test_timers.py`](../tests/test_timers.py).
+
+### AUTO-11 What Set a Run Off, and What Held It
+
+**Each run keeps what set it off, in Home Assistant's own words ("state of binary_sensor.hall_motion", "event 'zha_event'", "time pattern"), and each stall that fell in its own time: whose it was, what it was working on (rule [CAUSE-09](Rulebook__05_CAUSE_Causes.md#cause-09-the-entity-or-service-call-it-was-working-on)), why (rule [CAUSE-10](Rulebook__05_CAUSE_Causes.md#cause-10-why-in-plain-words)), how long it held the run, the step running then, and whether the run's own step caused it (rule [AUTO-08](#auto-08-delayed-or-delaying)).** James, 14 December 2026: "If an automation, which automation and which step, and why. did something else, like a script stall the automation, or a template sensor, etc."
+- **The step** is the working step that overlapped the stall most, by its place and what it ran ("action/1 light.turn_on"); a step inside a script the run called is named within the script ("Hall script: sequence/0 light.turn_on").
+- **Someone may be waiting** on a run that a person or a device's change set off: a state of a light, switch, button, lock, cover, door or motion sensor and the like, an event, a tag, an MQTT message, a voice or a phone. No one waits on a run a clock, the sun, a reading (a temperature, a number) or Home Assistant starting set off. This decides where felt words go (rule [LOOP-18](Rulebook__02_LOOP_Main_Loop.md#loop-18-what-someone-felt)).
+- **Shown** on Automations, with each held run: what set it off, each stall that held it, and the felt words; and in the diagnostics.
+- **Read** from the event Home Assistant fires as a run starts and from the trace Latency Sentinel already reads once the run has finished: nothing more runs while an automation runs.
+
+*Proof:* [`test_automations.py`](../tests/test_automations.py) (a template switch whose turn-on rendered a heavy template: caused by the run, at its step, rendering a template, on the switch), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).

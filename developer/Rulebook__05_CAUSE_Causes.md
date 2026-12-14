@@ -75,3 +75,13 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 - **Its own cost, measured on the build machine:** reading the name adds about 10 millionths of a second to a snapshot of a 60-frame stack (17 to 27), at most a few snapshots a stall.
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py) (a real Command Line sensor and a real Shell Command, each slow to start its command), [`test_database.py`](../tests/test_database.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### CAUSE-10 Why, in Plain Words
+
+**Each stall says why it happened, in a few plain words, when the lines where Home Assistant was held say so: starting a process, rendering a template, reading the data it received, calculating, waiting on the network, reading or writing a file, using a database, writing to the log, loading code, or clearing out memory.** James, 14 December 2026: "If an integration stalled, why."
+- **Read from the stall's own lines,** by their files and functions: the first reason in the order above that any line names. Starting a process comes first, since a command's whole stall is spent there. Nothing new is read while Home Assistant is held, and nothing is kept: the reason is worked out when it is shown, so a stall kept before 0.0.7 has one too.
+- **On the developer's house** (10.8 days, 4,285 stalls), 95% have a reason: the earthquake feed reading the data it received, an image integration calculating, Python clearing out memory, scripts rendering templates. Those left are where no line says (Home Assistant's own code, an integration's own logic).
+- **Not given** for a pile-up or a wait for the workers, which name whose work waited instead.
+- **Shown** beside the stall in the list, as "Why" on Details, and in the diagnostics as `why`.
+
+*Proof:* [`test_cause.py`](../tests/test_cause.py) (a real Command Line sensor: starting a process), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
