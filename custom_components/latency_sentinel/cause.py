@@ -26,6 +26,7 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from collections.abc import Iterable
 from typing import Any
 
 from homeassistant.core import ServiceCall
@@ -69,6 +70,7 @@ class Cause:
             "where": list(self.where),
             "snapshots": self.snapshots,
             "working_on": self.working_on,
+            "why": why_of(self.where, self.integration),
         }
 
 
@@ -189,6 +191,43 @@ def library_of(frames: list[Frame]) -> str | None:
         match = LIBRARY_PATH.search(filename)
         if match:
             return match.group(1)
+    return None
+
+
+# Why a stall happened, in plain words, read from where Home Assistant
+# was held: the first of these, in this order, that any line names
+# (rule CAUSE-10). Matched on the short paths and function names the
+# stall keeps, never on values.
+WHY: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("starting a process", re.compile(r"(?:^|/)subprocess\.py:")),
+    ("rendering a template", re.compile(r"site-packages/jinja2/|homeassistant/helpers/template|^<template>")),
+    ("reading the data it received", re.compile(
+        r"site-packages/(?:geojson|aio_geojson_client|xmltodict|lxml|bs4|feedparser|yaml|ruamel|defusedxml"
+        r"|simplejson|untangle|icalendar|ical)/|(?:^|/)decoder\.py:\d+ in (?:raw_)?decode|(?:^|/)ElementTree\.py:"
+    )),
+    ("calculating", re.compile(r"site-packages/(?:numpy|pandas|scipy|haversine|shapely|astral|skyfield)/")),
+    ("waiting on the network", re.compile(
+        r"(?:^|/)(?:ssl|socket)\.py:|site-packages/(?:requests|urllib3|httpx|httpcore|paho)/"
+    )),
+    ("reading or writing a file", re.compile(
+        r"(?:^|/)(?:pathlib|_local|shutil|os|genericpath|tempfile)\.py:| in (?:open|read_text|write_text|read_bytes"
+        r"|write_bytes|scandir|listdir|stat)$"
+    )),
+    ("using a database", re.compile(r"site-packages/sqlalchemy/(?!event/registry)|(?:^|/)sqlite3/")),
+    ("writing to the log", re.compile(r" in (?:emit|callHandlers|handle)$|(?:^|/)handlers\.py:")),
+    ("loading code", re.compile(r"^<frozen importlib|(?:^|/)importlib/")),
+)
+
+
+def why_of(where: Iterable[str], integration: str | None = None) -> str | None:
+    """Why a stall happened, in plain words, or None when its lines do
+    not say (rule CAUSE-10)."""
+    if integration == "python":
+        return "clearing out memory"
+    lines = list(where)
+    for words, pattern in WHY:
+        if any(pattern.search(line) for line in lines):
+            return words
     return None
 
 

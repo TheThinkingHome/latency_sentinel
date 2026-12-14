@@ -226,7 +226,7 @@ class LoopWatch:
         self.commands = CommandWatch(
             hass, self._command_line,
             lambda: [stall for stall in self.today_stalls if stall.seen_by != SEEN_BY_WORKERS],
-            self.automations.started_by, self.updates.updating,
+            self.automations.started_by, self.updates.updating, self.automations.source_of,
         )
         self._commands_unreadable_said = False
         # Device Sentinel's measure of each device's answer, heard while
@@ -776,7 +776,7 @@ class LoopWatch:
             record.stalls += [s.stored() for s in self._unwritten_stalls if inside(s.ended)]
             record.runs += [
                 run_span(run.name, run.started, run.trigger_seconds, run.conditions_seconds, run.actions_seconds,
-                         [*run.delayed_by, *run.delaying], run.entity_id)
+                         [*run.delayed_by, *run.delaying], run.entity_id, run.trigger, run.held)
                 for run in self.automations.unwritten
                 if run.stalled and run.called_by is None and inside(run.started)
             ]

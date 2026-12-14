@@ -27,9 +27,9 @@ from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
 from . import commands, events, responses, updates
-from .automations import AutomationRun
+from .automations import AutomationRun, someone_waiting
 from .responses import Answer, ResponseDay
-from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
+from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS, why_of
 from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN
 from .database import StoredRunSpan, StoredStall
@@ -251,7 +251,10 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
     """A command Home Assistant held, in words (rule LOOP-16): who sent
     it, its time in Home Assistant, its wait for the integration, and how
     much of that wait a stall can have held. Kept to the millisecond as
-    "entity|device|who|total|turn|running|held|stall|waiting|update|failed"."""
+    "entity|device|who|total|turn|running|held|stall|waiting|update|failed",
+    then what the stall was working on, why, and what set off the run
+    that sent it (rules CAUSE-09, CAUSE-10, AUTO-11). Said as felt when
+    someone may have been waiting on it (rule LOOP-18)."""
     parts = detail.split("|")
     try:
         entity, _device, who = parts[0], parts[1], parts[2]
@@ -270,11 +273,46 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
         words += f" ({fmt_length(turn)} waiting its turn)"
     if waiting * 1000 >= commands.WAITING_NAMED_MS:
         words += f", {fmt_length(waiting)} waiting for {name}"
+    working, why, source = (parts[11:14] + ["", "", ""])[:3]
     if held > 0:
         words += f", up to {fmt_length(held)} of it held by {(names or {}).get(stall, stall)}"
+        if working:
+            words += f" (on {(names or {}).get(working, working.partition(':')[2])})"
+        if why:
+            words += f", {why}"
     if update_running:
         words += ", sent while its update was running"
+    felt = felt_of(total) if who == commands.PERSON or someone_waiting(source) else None
+    if felt and held > 0:
+        words += f"; {felt}"
     return words
+
+
+# How long a wait a person feels, and the words for it (rule LOOP-18):
+# from a quarter of a second at a switch or a button, from a second
+# everywhere. Under a quarter of a second it is not felt on its own.
+FELT_AT_A_SWITCH = "felt at a switch"
+FELT_EVERYWHERE = "felt everywhere"
+FELT_FROM_SECONDS = 0.25
+FELT_EVERYWHERE_SECONDS = 1.0
+
+
+def felt_of(seconds: float) -> str | None:
+    """The words for a wait someone was there for, or None when it is too
+    short to feel (rule LOOP-18)."""
+    if seconds >= FELT_EVERYWHERE_SECONDS:
+        return FELT_EVERYWHERE
+    if seconds >= FELT_FROM_SECONDS:
+        return FELT_AT_A_SWITCH
+    return None
+
+
+def run_felt(source: str, held: list[dict[str, Any]]) -> tuple[float, str | None]:
+    """How long stalls held a run, and the words when someone may have
+    been waiting on it: one set off by a person or a device (rules AUTO-11,
+    LOOP-18)."""
+    seconds = round(sum(float(entry.get("seconds") or 0.0) for entry in held), 3)
+    return seconds, felt_of(seconds) if someone_waiting(source) else None
 
 
 def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
@@ -511,6 +549,12 @@ async def async_period(
     domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
+    # What a stall that held a command was working on, by its name
+    # (rule CAUSE-09).
+    for happening in record.happenings:
+        parts = happening.detail.split("|") if happening.kind == commands.HELD else []
+        if len(parts) > 11 and parts[11]:
+            names[parts[11]] = working_on_name(hass, parts[11])["name"]
     budget = watch.budget
     used = budget.used_percent
     # Building the rows takes the longest, so it is done in a worker
@@ -547,12 +591,39 @@ async def async_period(
         # What each stall was working on, by the name Home Assistant
         # shows (rule CAUSE-09).
         "working_on": [working_on_name(hass, subject) for subject in built["working_on"]],
+        "whys": built["whys"],
         "automations": built["automations"],
         "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names),
+        # What someone may have waited on that a stall held: commands and
+        # runs set off by a person or a device (rule LOOP-18).
+        "felt": _felt(record.happenings, record.runs),
         # The budget's steps in the period, oldest first (rule DASH-18).
         "budget_steps": [step.as_dict() for step in steps],
     }
+
+
+def _felt(happenings: list[Happening], runs: list[StoredRunSpan]) -> dict[str, int]:
+    """How many commands and runs someone may have waited on were held
+    long enough to feel, at a switch and everywhere (rule LOOP-18)."""
+    found = {FELT_AT_A_SWITCH: 0, FELT_EVERYWHERE: 0}
+    for happening in happenings:
+        if happening.kind != commands.HELD:
+            continue
+        parts = happening.detail.split("|")
+        try:
+            total, held = int(parts[3]) / 1000, int(parts[6]) / 1000
+        except (IndexError, ValueError):
+            continue
+        source = parts[13] if len(parts) > 13 else ""
+        felt = felt_of(total) if held > 0 and (parts[2] == commands.PERSON or someone_waiting(source)) else None
+        if felt:
+            found[felt] += 1
+    for run in runs:
+        _seconds, felt = run_felt(run.source, run.held)
+        if felt:
+            found[felt] += 1
+    return {"at_a_switch": found[FELT_AT_A_SWITCH], "everywhere": found[FELT_EVERYWHERE]}
 
 
 def _with_starts(steps: list[BudgetStep], happenings: list[Happening]) -> list[BudgetStep]:
@@ -599,10 +670,19 @@ async def async_automations(
     built = await watch.async_with_period_runs(since, until, _build_automations)
     # The integrations named in the runs listed, by the names Home
     # Assistant shows; a few, looked up once a run.
-    names = await async_names(hass, {d for run in built["runs"] for d in (*run["delayed_by"], *run["delaying"])})
+    names = await async_names(hass, {
+        d for run in built["runs"] for d in (*run["delayed_by"], *run["delaying"], *(e.get("by") for e in run["held"]))
+        if isinstance(d, str)
+    })
     for run in built["runs"]:
         run["delayed_by"] = [names.get(d, d) for d in run["delayed_by"]]
         run["delaying"] = [names.get(d, d) for d in run["delaying"]]
+        # Each stall that held it, by the names Home Assistant shows
+        # (rules AUTO-11, CAUSE-09).
+        for entry in run["held"]:
+            entry["by"] = names.get(entry.get("by") or "", entry.get("by") or "")
+            subject = entry.get("working_on")
+            entry["working_on"] = working_on_name(hass, subject)["name"] if isinstance(subject, str) and subject else None
     registry = er.async_get(hass)
     for entry in built["automations"]:
         found = registry.async_get(entry["entity_id"]) if entry["entity_id"].startswith("automation.") else None
@@ -668,6 +748,12 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
             "slowest_steps": found["slowest_steps"][:3],
             "delayed_by": list(run.delayed_by),
             "delaying": list(run.delaying),
+            # What set it off, each stall that held it, and whether someone
+            # may have felt it (rules AUTO-11, LOOP-18).
+            "trigger": run.trigger,
+            "held": [dict(entry) for entry in run.held],
+            "held_seconds": (felt := run_felt(run.trigger, run.held))[0],
+            "felt": felt[1],
         })
     own_runs = [run for run in runs if run.called_by is None]
     return {
@@ -907,6 +993,7 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
         "waiting_peak": stall.waiting_peak,
         "waiting_owners": [{"name": names[owner], "count": count} for owner, count in owners],
         "working_on": working_on_name(hass, stall.working_on) if stall.working_on else None,
+        "why": None if stall.waiting_peak else why_of(stall.where, stall.integration),
     }
 
 
@@ -1047,6 +1134,8 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
     doing_index: dict[str, int] = {}
     working: list[str] = []
     working_index: dict[str, int] = {}
+    whys: list[str] = []
+    why_index: dict[str, int] = {}
 
     def index(table: list, lookup: dict, key: str, entry: Any) -> int:
         if key not in lookup:
@@ -1093,6 +1182,11 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             # The entity or service call it was working on, or -1
             # (rule CAUSE-09).
             index(working, working_index, stall.working_on, stall.working_on) if stall.working_on else -1,
+            # Why, in plain words, or -1 (rule CAUSE-10); not for a pile-up
+            # or a wait for the workers, which name whose work waited.
+            index(whys, why_index, why, why)
+            if stall.seen_by != SEEN_BY_WORKERS and not stall.waiting_peak
+            and (why := why_of(stall.where_lines(), stall.integration)) else -1,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
@@ -1124,6 +1218,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
         "libraries": libraries,
         "doings": doings,
         "working_on": working,
+        "whys": whys,
         "automations": [name for name, _ in automations],
         "automation_entities": [entity_id for _, entity_id in automations],
     }

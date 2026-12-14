@@ -56,8 +56,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # and each integration's answers for each day; layout 13 keeps how the
 # recorder and the worker threads were watched at each budget step, and
 # where a stall held each answer; layout 14 keeps the entity or service
-# call each stall was working on.
-LAYOUT_VERSION = 14
+# call each stall was working on; layout 15 keeps what set off each
+# automation run and each stall that held it.
+LAYOUT_VERSION = 15
 
 T = TypeVar("T")
 
@@ -122,7 +123,9 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     inside_kind TEXT,
     inside_seconds REAL,
     slowest_steps TEXT NOT NULL DEFAULT '[]',
-    trigger_at_most INTEGER NOT NULL DEFAULT 0
+    trigger_at_most INTEGER NOT NULL DEFAULT 0,
+    trigger_source TEXT NOT NULL DEFAULT '',
+    held TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS runs_by_automation ON automation_runs (entity_id, id);
 CREATE INDEX IF NOT EXISTS runs_by_date ON automation_runs (local_date);
@@ -291,6 +294,9 @@ class StoredRunSpan:
     integrations: list[str]
     # The run's automation or script, so the dashboard can open its traces.
     entity_id: str = ""
+    # What set it off, and each stall that held it (rule AUTO-11).
+    source: str = ""
+    held: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -357,6 +363,8 @@ def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
         ("inside_seconds", "REAL"),
         ("slowest_steps", "TEXT NOT NULL DEFAULT '[]'"),
         ("trigger_at_most", "INTEGER NOT NULL DEFAULT 0"),
+        ("trigger_source", "TEXT NOT NULL DEFAULT ''"),
+        ("held", "TEXT NOT NULL DEFAULT '[]'"),
     ):
         if name not in columns:
             connection.execute(f"ALTER TABLE automation_runs ADD COLUMN {name} {kind}")  # noqa: S608 - names fixed above
@@ -525,8 +533,8 @@ class StallDatabase:
                     " normal_seconds, stalled, trigger_seconds, conditions_seconds, actions_seconds,"
                     " waiting_seconds, slowest_path, slowest_kind, slowest_seconds, delayed_by, delaying,"
                     " slowest_at_most, run_kind, called_by, inside_path, inside_kind, inside_seconds, slowest_steps,"
-                    " trigger_at_most)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " trigger_at_most, trigger_source, held)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run.local_date, run.entity_id, run.name, run.started.isoformat(), run.own_seconds,
                         run.normal_seconds, int(run.stalled), run.trigger_seconds, run.conditions_seconds,
@@ -537,7 +545,7 @@ class StallDatabase:
                         inside.path if inside else None, inside.kind if inside else None,
                         inside.seconds if inside else None,
                         json.dumps([_step_row(step) for step in run.slowest_steps]),
-                        int(run.trigger_at_most),
+                        int(run.trigger_at_most), run.trigger, json.dumps(run.held),
                     ),
                 )
             for step in batch.steps:
@@ -652,7 +660,7 @@ class StallDatabase:
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
                 " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
-                " inside_seconds, slowest_steps, trigger_at_most FROM automation_runs WHERE local_date = ? ORDER BY id",
+                " inside_seconds, slowest_steps, trigger_at_most, trigger_source, held FROM automation_runs WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -775,15 +783,16 @@ class StallDatabase:
             if inside(r[1])
         ]
         runs = []
-        for name, started, trigger, conditions, actions, delayed_by, delaying, entity_id in connection.execute(
+        for name, started, trigger, conditions, actions, delayed_by, delaying, entity_id, source, held in (
+            connection.execute(
             "SELECT name, started_utc, trigger_seconds, conditions_seconds, actions_seconds, delayed_by, delaying,"
-            " entity_id"
+            " entity_id, trigger_source, held"
             " FROM automation_runs WHERE local_date BETWEEN ? AND ? AND stalled = 1 AND called_by IS NULL"
             " ORDER BY id",
             (first, last),
-        ):
+        )):
             runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
-                                 [*json.loads(delayed_by), *json.loads(delaying)], entity_id))
+                                 [*json.loads(delayed_by), *json.loads(delaying)], entity_id, source, _held(held)))
         happenings = [
             happening
             for happening in happenings_from_rows(
@@ -853,7 +862,7 @@ class StallDatabase:
                 "SELECT entity_id, name, started_utc, trigger_seconds, conditions_seconds, actions_seconds,"
                 " waiting_seconds, own_seconds, slowest_path, slowest_kind, slowest_seconds, normal_seconds,"
                 " delayed_by, delaying, slowest_at_most, run_kind, called_by, inside_path, inside_kind,"
-                " inside_seconds, slowest_steps, trigger_at_most FROM automation_runs"
+                " inside_seconds, slowest_steps, trigger_at_most, trigger_source, held FROM automation_runs"
                 " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
@@ -1036,7 +1045,17 @@ def _run_from_row(r: Any) -> AutomationRun:
         slowest,
         r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
         slowest_steps=steps, trigger_at_most=bool(r[21]) if len(r) > 21 else False,
+        trigger=r[22] if len(r) > 22 else "", held=_held(r[23]) if len(r) > 23 else [],
     )
+
+
+def _held(kept: str) -> list[dict[str, Any]]:
+    """The stalls that held a run, as kept; none when unreadable."""
+    try:
+        found = json.loads(kept)
+    except ValueError:
+        return []
+    return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
 
 
 def run_span(
@@ -1047,9 +1066,11 @@ def run_span(
     actions_seconds: float,
     integrations: list[str],
     entity_id: str = "",
+    source: str = "",
+    held: list[dict[str, Any]] | None = None,
 ) -> StoredRunSpan:
     """The stretch a run worked in, as its stalls were judged (rule
     AUTO-08): from its trigger to the end of its actions."""
     began = started - timedelta(seconds=trigger_seconds or 0.0)
     ended = started + timedelta(seconds=conditions_seconds + actions_seconds)
-    return StoredRunSpan(name, began.isoformat(), ended.isoformat(), integrations, entity_id)
+    return StoredRunSpan(name, began.isoformat(), ended.isoformat(), integrations, entity_id, source, held or [])

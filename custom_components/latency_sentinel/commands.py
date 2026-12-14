@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.6 (2026-12-13)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-14)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -35,6 +35,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from .cause import why_of
 from .updates import domain_of_module
 
 if TYPE_CHECKING:
@@ -170,11 +171,13 @@ class CommandWatch:
         stalls: Callable[[], Iterable[Stall]],
         started_by: Callable[[str, datetime, float], str | None],
         updating: Callable[[Any], bool],
+        source_of: Callable[[str, str], str] | None = None,
     ) -> None:
         self.hass = hass
         self.on_line = on_line
         self._stalls = stalls
         self._started_by = started_by
+        self._source_of = source_of
         self._updating = updating
         self.installed = False
         self.unreadable: list[str] = []
@@ -310,7 +313,10 @@ class CommandWatch:
         overlapped its wait can have held it, less its own running time,
         which is its own (rule LOOP-16)."""
         total = command.turn + command.running + command.waiting
-        held_by, overlap = stall_overlap(stalls, command.ended - timedelta(seconds=command.running + command.waiting), command.ended)
+        holder, overlap = stall_overlapping(
+            stalls, command.ended - timedelta(seconds=command.running + command.waiting), command.ended
+        )
+        held_by = (holder.cause.integration or "unknown") if holder is not None else ""
         held_by_stall = min(command.waiting, max(0.0, overlap - command.running))
         if command.turn + command.running + held_by_stall < HELD_SECONDS:
             return
@@ -320,13 +326,25 @@ class CommandWatch:
         if self.lines_today >= LINES_PER_DAY:
             return
         self.lines_today += 1
+        who = self._who(command.context, command.ended - timedelta(seconds=total))
+        # What set off the run that sent it, so the line can say whether
+        # someone was waiting (rule AUTO-11).
+        source = (
+            self._source_of(command.context.id, who)
+            if self._source_of is not None and command.context is not None and who and who != PERSON else ""
+        )
+        named = holder is not None and held_by_stall > 0
         detail = "|".join(
             (
-                command.entity_id, command.device_id,
-                self._who(command.context, command.ended - timedelta(seconds=total)),
+                command.entity_id, command.device_id, who,
                 *(str(round(seconds * 1000)) for seconds in (total, command.turn, command.running, held_by_stall)),
                 held_by if held_by_stall > 0 else "", str(round(command.waiting * 1000)),
                 "1" if command.update_running else "0", "1" if command.failed else "0",
+                # What the stall was working on and why (rules CAUSE-09,
+                # CAUSE-10), and what set off the run that sent it.
+                (holder.cause.working_on or "") if named and holder is not None else "",
+                (why_of(holder.cause.where, holder.cause.integration) or "") if named and holder is not None else "",
+                source.replace("|", "/"),
             )
         )
         self.on_line(HELD, command.integration, detail, command.ended)
@@ -366,9 +384,15 @@ def stall_overlap(stalls: Iterable[Stall], began: datetime, ended: datetime) -> 
     """How long stalls overlapped this stretch, in seconds, a moment
     covered by two of them counted once, and the integration of the one
     that overlapped it most."""
+    stall, total = stall_overlapping(stalls, began, ended)
+    return ((stall.cause.integration or "unknown") if stall is not None else ""), total
+
+
+def stall_overlapping(stalls: Iterable[Stall], began: datetime, ended: datetime) -> tuple[Stall | None, float]:
+    """As stall_overlap, with the stall that overlapped most itself."""
     spans: list[tuple[datetime, datetime]] = []
     most = 0.0
-    named = ""
+    named: Stall | None = None
     for stall in stalls:
         start = max(stall.ended - timedelta(seconds=stall.seconds), began)
         end = min(stall.ended, ended)
@@ -378,7 +402,7 @@ def stall_overlap(stalls: Iterable[Stall], began: datetime, ended: datetime) -> 
         spans.append((start, end))
         if seconds > most:
             most = seconds
-            named = stall.cause.integration or "unknown"
+            named = stall
     total = 0.0
     reached: datetime | None = None
     for start, end in sorted(spans):

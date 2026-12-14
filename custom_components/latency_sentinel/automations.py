@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.6 (2026-12-13)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.7 (2026-12-14)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -46,6 +46,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from .cause import why_of
 from .timers import EARLIEST_SECONDS, ClockReader, clock_due, timer_due
 from .const import (
     AUTOMATIONS_FULL,
@@ -159,6 +160,16 @@ class AutomationRun:
     # run only waited on purpose.
     working: list[tuple[datetime, datetime, frozenset[str]]] = field(default_factory=list, repr=False)
     waiting_only: list[tuple[datetime, datetime]] = field(default_factory=list, repr=False)
+    # What set it off, in Home Assistant's own words ("state of
+    # binary_sensor.hall_motion"); empty for a script or when not said
+    # (rule AUTO-11).
+    trigger: str = ""
+    # Each stall that fell in the run's own time: whose it was, what it
+    # was working on, why, for how long, at which step, and whether the
+    # run's own step caused it (rule AUTO-11).
+    held: list[dict[str, Any]] = field(default_factory=list)
+    # Read from the trace, not kept: each working step's span and name.
+    working_steps: list[tuple[datetime, datetime, str]] = field(default_factory=list, repr=False)
 
     @property
     def stalled(self) -> bool:
@@ -190,6 +201,8 @@ class AutomationRun:
             "slowest_steps": [step.as_dict() for step in self.slowest_steps],
             "delayed_by": self.delayed_by,
             "delaying": self.delaying,
+            "trigger": self.trigger,
+            "held": self.held,
         }
         if self.called_by is not None:
             found["called_by"] = self.called_by
@@ -206,6 +219,8 @@ class _Waiting:
     name: str
     actions_started: datetime
     noted: float
+    # What set the run off, as Home Assistant says it (rule AUTO-11).
+    source: str = ""
 
 
 class AutomationWatch:
@@ -334,6 +349,7 @@ class AutomationWatch:
                 str(data.get("name", "")),
                 event.time_fired,
                 time.monotonic(),
+                str(data.get("source") or ""),
             )
             if self._unsub_read is None:
                 self._unsub_read = async_call_later(self.hass, READ_AFTER_SECONDS, self._read_finished)
@@ -412,6 +428,17 @@ class AutomationWatch:
             found = self._latest(context_id, sent + timedelta(seconds=leeway), sent)
         return found
 
+    def source_of(self, context_id: str, entity_id: str) -> str:
+        """What set off this context's run of this automation, as Home
+        Assistant said it; empty when not known (rule AUTO-11)."""
+        for waiting in self._waiting.values():
+            if waiting.context_id == context_id and waiting.entity_id == entity_id:
+                return waiting.source
+        for run in (*self._pending, *reversed(self.unwritten)):
+            if run.context_id == context_id and run.entity_id == entity_id:
+                return run.trigger
+        return ""
+
     def _latest(self, context_id: str, started_by_then: datetime, sent: datetime) -> str | None:
         """Of this context's runs that had started by then and had not
         finished before the command was sent, the one that started last."""
@@ -451,7 +478,9 @@ class AutomationWatch:
         if len(history) >= FEWEST_RUNS_FOR_NORMAL:
             run.normal_seconds = statistics.median(history)
         history.append(run.own_seconds)
-        run.delayed_by, run.delaying = stalls_during(self._stalls(), run)
+        stalls = list(self._stalls())
+        run.delayed_by, run.delaying = stalls_during(stalls, run)
+        run.held = held_during(stalls, run)
         self.runs_read += 1
 
     def _keep(self, run: AutomationRun) -> None:
@@ -549,6 +578,7 @@ def measure(
     actions_seconds = max((finished - actions_started).total_seconds(), 0.0)
     waits: list[tuple[datetime, datetime]] = []
     working: list[tuple[datetime, datetime, frozenset[str]]] = []
+    working_steps: list[tuple[datetime, datetime, str]] = []
     timed: list[Step] = []
     context_id = waiting.context_id
     callees = [run for run in scripts if run.context_id == context_id and run.called_by is None]
@@ -569,8 +599,12 @@ def measure(
             ended, at_most, inside = script.finished, False, script.slowest
             waits.extend(script.waiting_only)
             working.extend(script.working)
+            # A step inside the script is named within it (rule AUTO-11).
+            label = script.name or script.entity_id
+            working_steps.extend((start, end, f"{label}: {name}") for start, end, name in script.working_steps)
         else:
             working.append((stamp, ended, _step_integrations(kind, element, sources or {})))
+            working_steps.append((stamp, ended, f"{path} {kind}"))
         timed.append(Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most, inside))
     slowest_steps = sorted(timed, key=cmp_to_key(_ranked))
     slowest_steps = slowest_steps[:SLOWEST_STEPS_KEPT]
@@ -599,6 +633,8 @@ def measure(
         working=working,
         waiting_only=waiting_only,
         trigger_at_most=trigger_at_most,
+        trigger=waiting.source,
+        working_steps=working_steps,
     )
 
 
@@ -867,6 +903,57 @@ def step_kind(config: dict[str, Any], path: str) -> str:
     if any(key in node for key in CONTAINER_STEPS):
         return "group"
     return "step"
+
+
+def held_during(stalls: Iterable[Stall], run: AutomationRun) -> list[dict[str, Any]]:
+    """Each stall that fell in the run's own time, as rule AUTO-08
+    judges it: whose it was, what it was working on, why, how long it
+    held the run, the step running then, and whether the run's own step
+    caused it (rule AUTO-11). Names only, never values."""
+    began = run.started - timedelta(seconds=run.trigger_seconds or 0.0)
+    ended = run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds)
+    found: list[dict[str, Any]] = []
+    for stall in stalls:
+        stall_began = stall.ended - timedelta(seconds=stall.seconds)
+        start, end = max(stall_began, began), min(stall.ended, ended)
+        if end <= start or any(a <= stall_began and stall.ended <= b for a, b in run.waiting_only):
+            continue
+        name = stall.cause.integration or "unknown"
+        mine, theirs = stalls_during([stall], run)
+        if not mine and not theirs:
+            continue
+        step, most = "", 0.0
+        for a, b, label in run.working_steps:
+            overlap = (min(b, stall.ended) - max(a, stall_began)).total_seconds()
+            if overlap > most:
+                step, most = label, overlap
+        found.append({
+            "by": name,
+            "working_on": stall.cause.working_on,
+            "why": why_of(stall.cause.where, stall.cause.integration),
+            "seconds": round((end - start).total_seconds(), 3),
+            "step": step,
+            "caused": bool(theirs),
+        })
+    return found
+
+
+# The kinds of thing whose change a person makes or causes: a run one of
+# these set off may have someone waiting on it (rule AUTO-11).
+PERSON_DOMAINS = frozenset({
+    "alarm_control_panel", "binary_sensor", "button", "cover", "device_tracker", "event", "fan", "input_boolean",
+    "input_button", "input_select", "light", "lock", "media_player", "person", "remote", "scene", "select", "switch",
+})
+
+
+def someone_waiting(source: str) -> bool:
+    """Whether a run set off this way may have someone waiting on it: a
+    device or a person's change, an event, a tag, a phone, a voice; not a
+    clock, the sun, a reading or Home Assistant starting (rule AUTO-11)."""
+    if source.startswith("state of "):
+        return source[len("state of "):].split(".", 1)[0] in PERSON_DOMAINS
+    return source.startswith(("event '", "mqtt topic", "Tag scanned", "webhook", "device", "zone", "conversation",
+                              "sentence", "litejet"))
 
 
 def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str], list[str]]:
