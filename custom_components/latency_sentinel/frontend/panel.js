@@ -182,6 +182,8 @@ const SPANS = [
 ];
 // The groups of lines between the stalls, each with its colour and its
 // name in the key (rule DASH-19).
+// A stall's row names this many runs it fell in, then counts the rest.
+const RUNS_NAMED_IN_A_ROW = 3;
 const GROUPS = [
   { key: "home_assistant", label: "Home Assistant" },
   { key: "integrations", label: "Integrations" },
@@ -763,10 +765,15 @@ class LatencySentinelPanel extends HTMLElement {
       this._pane.replaceChildren(this._periodRow, this._when);
       this._paintWhen();
     } else if (this._tab === "Automations") {
+      // Read again each time the view is opened, so it is never an older
+      // read (rule DASH-17).
+      this._autosFor = null;
       this._pane.replaceChildren(this._periodRow, this._autosBox);
       this._paintAutos();
       this._loadAutos();
     } else if (this._tab === "Devices") {
+      // Read again each time the view is opened (rule DASH-20).
+      this._devsFor = null;
       this._pane.replaceChildren(this._periodRow, this._devsBox);
       this._paintDevs();
       this._loadDevs();
@@ -1188,7 +1195,7 @@ class LatencySentinelPanel extends HTMLElement {
     const period = periodFor(reply);
     if (!reply.totals.length && !reply.devices.length) {
       parts.push(el("p", { class: "muted" },
-        `No device answered a command ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`));
+        `No device got a command ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`));
       this._devsBox.replaceChildren(...parts);
       return;
     }
@@ -1197,19 +1204,23 @@ class LatencySentinelPanel extends HTMLElement {
     if (reply.totals.length) {
       parts.push(el("h3", { class: "section" }, "By Integration"));
       if (reply.period === "last_24_hours") {
-        parts.push(el("p", { class: "summary" }, `These totals cover whole days, ${fmtDay(new Date(`${reply.totals_from}T12:00:00Z`))} and ${fmtDay(new Date(`${reply.totals_to}T12:00:00Z`))}.`));
+        parts.push(el("p", { class: "summary" }, `Device Sentinel's answers cover whole days, ${fmtDay(new Date(`${reply.totals_from}T12:00:00Z`))} and ${fmtDay(new Date(`${reply.totals_to}T12:00:00Z`))}.`));
       }
+      const answered = (t, value) => (t.answers ? value : "Not timed");
       parts.push(el("div", { class: "wide" }, el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Integration"), el("th", { class: "num" }, "Answers"),
+        el("thead", {}, el("tr", {}, el("th", {}, "Integration"), el("th", { class: "num" }, "Commands"),
+          el("th", { class: "num" }, "Home Assistant"), el("th", { class: "num" }, "Answers"),
           el("th", { class: "num" }, "Typical"), el("th", { class: "num" }, "No Answer"), el("th", { class: "num" }, "Failed"),
           el("th", { class: "num" }, "Held Under 0.5 s"), el("th", { class: "num" }, "Held 0.5 to 1 s"),
           el("th", { class: "num" }, "Held 1 s or More"))),
         el("tbody", {}, reply.totals.map((t) => el("tr", {},
-          el("td", {}, t.name), el("td", { class: "num" }, thousands(t.answers)), el("td", { class: "num" }, ms(t.typical_ms)),
-          el("td", { class: "num" }, count(t.no_answer)), el("td", { class: "num" }, count(t.failed)),
-          el("td", { class: "num" }, count(t.held_under_half_second)),
-          el("td", { class: `num ${t.held_half_to_one_second ? "mid" : ""}` }, count(t.held_half_to_one_second)),
-          el("td", { class: `num ${t.held_one_second_or_more ? "long" : ""}` }, count(t.held_one_second_or_more))))))));
+          el("td", {}, t.name), el("td", { class: "num" }, thousands(t.commands)),
+          el("td", { class: "num" }, ms(t.home_typical_ms)),
+          el("td", { class: "num" }, count(t.answers)), el("td", { class: "num" }, answered(t, ms(t.typical_ms))),
+          el("td", { class: "num" }, answered(t, count(t.no_answer))), el("td", { class: "num" }, answered(t, count(t.failed))),
+          el("td", { class: "num" }, answered(t, count(t.held_under_half_second))),
+          el("td", { class: `num ${t.held_half_to_one_second ? "mid" : ""}` }, answered(t, count(t.held_half_to_one_second))),
+          el("td", { class: `num ${t.held_one_second_or_more ? "long" : ""}` }, answered(t, count(t.held_one_second_or_more)))))))));
     }
     parts.push(el("h3", { class: "section" }, "Each Device"));
     if (!reply.devices.length) {
@@ -1217,7 +1228,8 @@ class LatencySentinelPanel extends HTMLElement {
       this._devsBox.replaceChildren(...parts);
       return;
     }
-    parts.push(el("p", { class: "summary" }, "Press a device to see its answers, newest first."));
+    parts.push(el("p", { class: "summary" }, "Press a device to see its commands, newest first."));
+    const notTimed = () => el("span", { class: "muted", title: "Device Sentinel does not time this device's answers." }, "Not timed");
     const sortBy = DEVICE_SORTS[this._devsSort.by] || DEVICE_SORTS.typical;
     const sign = this._devsSort.dir === "desc" ? -1 : 1;
     const devices = [...reply.devices].sort((a, b) => {
@@ -1242,11 +1254,11 @@ class LatencySentinelPanel extends HTMLElement {
         el("span", { class: "tag" }, d.integration_name),
         d.link ? el("span", { class: "tag" }, this._link("Device page", d.link)) : null),
         el("td", { class: "num" }, thousands(d.commands)),
-        el("td", { class: "num" }, ms(d.typical_ms)),
-        el("td", { class: "num" }, ms(d.longest_ms)),
+        el("td", { class: "num" }, d.answered ? ms(d.typical_ms) : notTimed()),
+        el("td", { class: "num" }, d.answered ? ms(d.longest_ms) : notTimed()),
         el("td", { class: "num" }, ms(d.home_typical_ms)),
         el("td", { class: "num" }, count(d.held)),
-        el("td", { class: "num" }, count(d.no_answer)),
+        el("td", { class: "num" }, d.answered ? count(d.no_answer) : notTimed()),
         el("td", { class: "num" }, count(d.failed))));
       if (open) rows.push(el("tr", { class: "runparts" }, el("td", { colspan: "8" }, this._deviceAnswers(reply))));
     }
@@ -1256,7 +1268,7 @@ class LatencySentinelPanel extends HTMLElement {
         this._devSortHeading("home", "Home Assistant", true), this._devSortHeading("held", "Held by a Stall", true),
         this._devSortHeading("no_answer", "No Answer", true), this._devSortHeading("failed", "Failed", true))),
       el("tbody", {}, rows))));
-    parts.push(el("p", { class: "note" }, "Typical and Longest are the device's own time to answer. Home Assistant is its typical part before the command left it. A device's answers are kept for 14 days."));
+    parts.push(el("p", { class: "note" }, "Every device that got a command is listed. Typical and Longest are the device's own time to answer, timed by Device Sentinel for the devices it watches; the others show Not timed. Home Assistant is its typical part before the command left it. A device's commands are kept for 14 days."))
     this._devsBox.replaceChildren(...parts);
   }
 
@@ -1267,11 +1279,15 @@ class LatencySentinelPanel extends HTMLElement {
     const shown = this._devAnswers && this._devAnswers.reply;
     if (!shown) return el("p", { class: "muted" }, "Reading\u2026");
     if (shown.error) return el("p", { class: "muted" }, shown.error);
-    if (!shown.answers.length) return el("p", { class: "muted" }, "No answer is kept for this device in this period.");
+    if (!shown.answers.length) return el("p", { class: "muted" }, "No command to this device is kept in this period.");
     const withDay = !["today", "yesterday", "day"].includes(devs.period);
     const total = (a) => a.home_ms + (a.stall_ms || 0) + (a.device_ms || 0);
     const most = Math.max(1, ...shown.answers.map((a) => Math.max(total(a), a.usual_ms ? a.home_ms + a.usual_ms : 0)));
-    const sentBy = (who) => (who === "person" ? "A person" : who || "Not known");
+    const sentBy = (a) => (a.who === "person" ? "A person"
+      : !a.who ? "Not known"
+        : !a.who_link ? (a.who_name || a.who)
+          : a.who.startsWith("automation.") ? this._traceLink(a.who_name || a.who, a.who_link)
+            : this._link(a.who_name || a.who, a.who_link));
     const rows = shown.answers.map((a) => {
       const bar = el("div", { class: "answerbar", role: "img" });
       const piece = (cls, value) => {
@@ -1291,7 +1307,9 @@ class LatencySentinelPanel extends HTMLElement {
       const words = [`${fmtRun(a.home_ms / 1000)} in Home Assistant`];
       if (a.stall_ms) words.push(`${fmtRun(a.stall_ms / 1000)} held by ${a.held_by || "a stall"}`);
       else if (a.stall_ms === null && a.held_ms) words.push(`held by ${a.held_by || "a stall"} for ${fmtRun(a.held_ms / 1000)}`);
-      if (a.outcome === "no_response") words.push(`no answer${a.waited_ms !== null ? ` after ${fmtRun(a.waited_ms / 1000)}` : ""}`);
+      if (a.failed) words.push("Home Assistant reported it failed");
+      if (a.answered === false) words.push("not timed by Device Sentinel");
+      else if (a.outcome === "no_response") words.push(`no answer${a.waited_ms !== null ? ` after ${fmtRun(a.waited_ms / 1000)}` : ""}`);
       else if (a.outcome === "failed") words.push("the device reported it failed");
       else if (a.device_ms !== null) words.push(`${fmtRun(a.device_ms / 1000)} for the device`);
       if (a.usual_ms) words.push(`usually ${fmtRun(a.usual_ms / 1000)}`);
@@ -1299,20 +1317,20 @@ class LatencySentinelPanel extends HTMLElement {
       bar.setAttribute("aria-label", words.join(", "));
       return el("tr", {},
         el("td", { class: "time" }, fmtWhen(new Date(a.sent), withDay)),
-        el("td", {}, sentBy(a.who)),
+        el("td", {}, sentBy(a), a.service ? el("span", { class: "tag" }, a.service) : null),
         el("td", {}, bar, el("div", { class: "answerwords" }, words.join(", "),
           a.late && a.outcome !== "no_response" && a.outcome !== "failed"
             ? el("span", { class: "tag" }, "may include a press on the switch") : null)));
     });
     const out = [];
     if (shown.answers_total > shown.answers.length) {
-      out.push(el("p", { class: "summary" }, `The newest ${thousands(shown.answers.length)} of ${thousands(shown.answers_total)} answers.`));
+      out.push(el("p", { class: "summary" }, `The newest ${thousands(shown.answers.length)} of ${thousands(shown.answers_total)} commands.`));
     }
     out.push(el("div", { class: "key answerkey" },
       el("span", { class: "k-home" }, "Home Assistant"), el("span", { class: "k-stall" }, "Held by a stall"),
       el("span", { class: "k-device" }, "The device"), el("span", { class: "k-usual" }, "Its usual time")));
     out.push(el("table", { class: "answers" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Sent"), el("th", {}, "Sent By"), el("th", {}, "Answer"))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Sent"), el("th", {}, "Sent By"), el("th", {}, "Time Taken"))),
       el("tbody", {}, rows)));
     return el("div", {}, ...out);
   }
@@ -1566,8 +1584,8 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   // Refresh lights as "Refresh: new data" once the server has kept
-  // something the page has not read: a stall, or something that happened
-  // (rule DASH-10). The page itself changes only when Refresh is pressed.
+  // something the page has not read: a stall, something that happened, a
+  // command, a device's answer or an automation run (rule DASH-10). The page itself changes only when Refresh is pressed.
   _paintRefresh() {
     const fresh = this._latestMarker !== null && this._shownMarker !== null && this._latestMarker > this._shownMarker;
     this._refreshButton.classList.toggle("new", fresh);
@@ -1961,14 +1979,19 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.doing ? el("span", { class: "doing" }, row.stall.doing) : null,
           row.stall.working ? el("span", { class: "tag working", title: row.stall.working.id }, `on ${row.stall.working.name}`) : null,
-          row.stall.why ? el("span", { class: "why" }, row.stall.why) : null,
+          // A pile-up's tag already says many things were waiting.
+          row.stall.why && !row.stall.waiting ? el("span", { class: "why" }, row.stall.why) : null,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.workers ? el("span", { class: "tag" }, `workers busy, ${row.stall.waiting} jobs waiting`)
             : row.stall.waiting ? el("span", { class: "tag" }, `work piling up, ${row.stall.waiting} waiting`) : null,
+          // The first few runs are named, the rest counted, so a stall
+          // while Home Assistant starts stays one line (rule DASH-03).
           row.stall.automations.length ? el("span", { class: "tag" }, "during ",
-            ...row.stall.automations.flatMap((name, i) => [i ? ", " : "",
-              this._traceLink(name, row.stall.traces[i])])) : null)));
+            ...row.stall.automations.slice(0, RUNS_NAMED_IN_A_ROW).flatMap((name, i) => [i ? ", " : "",
+              this._traceLink(name, row.stall.traces[i])]),
+            row.stall.automations.length > RUNS_NAMED_IN_A_ROW
+              ? ` and ${row.stall.automations.length - RUNS_NAMED_IN_A_ROW} more` : "") : null)));
     // The key names the colour of each group of lines shown (rule DASH-19).
     const present = new Set(visible.filter((row) => row.event || row.stall.workers)
       .map((row) => (row.event ? row.event.group || "home_assistant" : "workers")));
