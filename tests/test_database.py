@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.7 (2026-12-13)
+# File: tests/test_database.py, Version: 0.0.7 (2026-12-14)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -541,3 +541,59 @@ async def test_a_file_of_the_eleventh_layout_is_brought_up_to_date(hass: HomeAss
     assert _rows(hass, "SELECT seconds FROM stalls") == [(0.4,)]
     assert _rows(hass, "SELECT COUNT(*) FROM answers") == [(0,)]
     assert _rows(hass, "SELECT COUNT(*) FROM answer_days") == [(0,)]
+
+
+async def test_a_file_of_the_twelfth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before the budget's first step: each step it kept
+    reads back as watching at every look, the only way there was then
+    (rule STOR-10)."""
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    today = dt_util.now().date().isoformat()
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE budget_steps DROP COLUMN watching")
+        connection.execute(
+            "INSERT INTO budget_steps (local_date, at_utc, happened, level, look_seconds, automation_timing,"
+            " seconds_per_hour, budget_used_percent) VALUES (?, ?, 'down', 1, 0.1, 'stalled runs only', 30.0, 150.0)",
+            (today, dt_util.utcnow().isoformat()),
+        )
+        connection.execute("UPDATE meta SET value = '12' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT happened, watching FROM budget_steps ORDER BY id")[0] == ("down", "every look")
+    (step, *_rest) = entry.runtime_data.budget.steps_today
+    assert (step.level, step.watching) == (1, "every look")
+
+
+async def test_a_file_of_the_thirteenth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before what a stall was working on was kept: its
+    stalls read back with nothing named, and a new stall keeps its name
+    (rules CAUSE-09, STOR-10)."""
+    from custom_components.latency_sentinel.cause import Cause  # noqa: PLC0415
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    watch.record_stall(0.4, SLOW)
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE stalls DROP COLUMN working_on")
+        connection.execute("UPDATE meta SET value = '13' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT seconds, working_on FROM stalls") == [(0.4, None)]
+    watch = entry.runtime_data
+    watch.record_stall(0.5, Cause("command_line", None, ("command_line/sensor.py:150 in _async_update",), 2,
+                                  "entity:sensor.garage_temperature"))
+    await watch.async_write()
+    assert _rows(hass, "SELECT working_on FROM stalls ORDER BY id")[-1] == ("entity:sensor.garage_temperature",)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    (kept, *_rest) = [s for s in entry.runtime_data.today_stalls if s.seconds == 0.5]
+    assert kept.cause.working_on == "entity:sensor.garage_temperature", "read back after a restart"

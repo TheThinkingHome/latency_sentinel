@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings.py, Version: 0.0.4 (2026-12-06)
+# File: tests/test_settings.py, Version: 0.0.7 (2026-12-14)
 
 """The settings screen: the Storage Write Interval, the Processor Time
 Budget and Keep at Full Detail, their defaults, their ranges, and that a
@@ -81,8 +81,9 @@ async def test_a_new_budget_and_checklist_take_effect_at_once(hass: HomeAssistan
     budget = loaded_entry.runtime_data.budget
     assert budget.seconds_per_hour_allowed == 40
     assert budget.full_detail == ["automations"]
-    # Stalls are not ticked, so they give way first.
-    assert [rung.kind for rung in budget.rungs[:2]] == ["stalls", "stalls"]
+    # Stalls are not ticked, so they give way first, after the lighter
+    # watch on the recorder and the workers (rule BUD-09).
+    assert [rung.kind for rung in budget.rungs[:3]] == ["watching", "stalls", "stalls"]
     assert loaded_entry.runtime_data.monitoring
 
 

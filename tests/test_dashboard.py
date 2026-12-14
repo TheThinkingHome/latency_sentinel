@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_dashboard.py, Version: 0.0.7 (2026-12-14)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -48,6 +48,7 @@ def _expanded(reply: dict) -> dict:
                 "library": result["libraries"][row[4]] if row[4] >= 0 else None,
                 "automations": [result["automations"][i] for i in row[5]],
                 "doing": result["doings"][row[9]] if row[9] >= 0 else None,
+                "working_on": result["working_on"][row[10]] if row[10] >= 0 else None,
             }
             for row in result["rows"]
         ]
@@ -396,12 +397,15 @@ async def test_the_stalls_are_read_back_after_a_restart(hass: HomeAssistant, loa
     assert today["list"][0]["cause"] == "Philips Hue"
 
 
-@pytest.mark.parametrize("kind", ["status", "period", "subscribe_changes", "automations", "stall"])
+@pytest.mark.parametrize(
+    "kind", ["status", "period", "subscribe_changes", "automations", "stall", "devices", "device_answers"]
+)
 async def test_only_admins_may_ask(
     hass: HomeAssistant, loaded_entry, hass_ws_client, hass_read_only_access_token, kind: str
 ) -> None:
     client = await hass_ws_client(hass, hass_read_only_access_token)
-    await client.send_json_auto_id({"type": f"latency_sentinel/{kind}", **({"ended": 1} if kind == "stall" else {})})
+    extra = {"stall": {"ended": 1}, "device_answers": {"device": "x"}}.get(kind, {})
+    await client.send_json_auto_id({"type": f"latency_sentinel/{kind}", **extra})
     reply = await client.receive_json()
     assert not reply["success"]
     assert reply["error"]["code"] == "unauthorized"
@@ -860,3 +864,209 @@ def test_automations_scripts_and_wrappers_say_no_job() -> None:
         "homeassistant/components/websocket_api/decorators.py:26 in _handle_async_response",
     ]
     assert doing_of("marketplace", marketplace) == "marketplace repositories list"
+
+
+# ----------------------------------------------------------------- devices
+
+def _answer(minutes: float, entity: str, device: str, integration: str, outcome: str = "confirmed", *,
+            who: str = "", home: int = 30, device_ms: int | None = 300, usual: int | None = 310,
+            held: int | None = 0, held_by: str = "", home_held: int | None = 0, answer_held: int | None = 0,
+            late: bool = False, waited: int | None = None):
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.responses import Answer  # noqa: PLC0415
+
+    sent = dt_util.utcnow() - timedelta(minutes=minutes)
+    return Answer(
+        dt_util.as_local(sent).date().isoformat(), sent.isoformat(), entity, device, integration, "light.turn_on",
+        outcome, who, home, device_ms, usual, waited, held, held_by, True, "", late, False, home_held, answer_held,
+    )
+
+
+async def _devices(client, period: str = "today") -> dict:
+    await client.send_json_auto_id({"type": "latency_sentinel/devices", "period": period})
+    return await client.receive_json()
+
+
+async def _device_answers(client, device: str, period: str = "today") -> dict:
+    await client.send_json_auto_id({"type": "latency_sentinel/device_answers", "device": device, "period": period})
+    return await client.receive_json()
+
+
+async def test_each_device_slowest_first_by_its_name(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """One row for each device that got commands, slowest first, by the
+    name Home Assistant shows, written or not yet; a device known only by
+    its entity by the entity's name (rules DASH-04, DASH-20)."""
+    from homeassistant.helpers import device_registry as dr  # noqa: PLC0415
+    from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
+
+    zha = MockConfigEntry(domain="zha")
+    zha.add_to_hass(hass)
+    porch = dr.async_get(hass).async_get_or_create(
+        config_entry_id=zha.entry_id, identifiers={("zha", "porch")}, name="Porch light"
+    )
+    dr.async_get(hass).async_update_device(porch.id, name_by_user="Front porch")
+    hass.states.async_set("switch.plug", "on", {"friendly_name": "Kitchen plug"})
+    watch = loaded_entry.runtime_data
+    watch.responses.unwritten.extend([
+        _answer(30, "light.porch", porch.id, "zha", device_ms=300, home=40, held=320, held_by="hue"),
+        _answer(20, "light.porch", porch.id, "zha", device_ms=520, home=20),
+        _answer(15, "light.porch", porch.id, "zha", "no_response", device_ms=None, waited=10000),
+        _answer(10, "switch.plug", "", "mqtt", device_ms=90),
+    ])
+    await watch.async_write()
+    watch.responses.unwritten.append(_answer(5, "light.porch", porch.id, "zha", "failed", device_ms=None))
+    client = await hass_ws_client(hass)
+    reply = await _devices(client)
+    assert reply["success"], reply
+    rows = reply["result"]["devices"]
+    assert [row["name"] for row in rows] == ["Front porch", "Kitchen plug"]
+    porch_row, plug = rows
+    assert porch_row["device"] == porch.id and porch_row["link"] == f"/config/devices/device/{porch.id}"
+    assert porch_row["integration_name"] == "Zigbee Home Automation"
+    assert (porch_row["commands"], porch_row["typical_ms"], porch_row["longest_ms"]) == (4, 410, 520)
+    assert (porch_row["held"], porch_row["no_answer"], porch_row["failed"]) == (1, 1, 1)
+    assert porch_row["home_typical_ms"] == 30
+    assert plug["device"] == "switch.plug" and plug["link"] is None
+
+
+async def test_the_totals_come_from_the_days_counts(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each integration's totals from the daily counts, most answers
+    first: a day still held here replaces the file's copy of it, and over
+    the last 24 hours the whole days are said (rule DASH-20)."""
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.responses import ResponseDay  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    today = dt_util.now().date().isoformat()
+    yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    watch.responses.today = {"zha": ResponseDay(today, "zha", 5, 5, 5, 0, 0, 0, 1, 1, 0, 0, 0, [100, 200, 300])}
+    watch.responses.finished = [ResponseDay(yesterday, "mqtt", 9, 9, 7, 1, 1, 0, 2, 0, 1, 1, 0, [50])]
+    await watch.async_write()
+    # Today's counts grow after the write; the page reads the newer ones.
+    watch.responses.today["zha"].events = 6
+    watch.responses.today["zha"].device_ms.append(400)
+    client = await hass_ws_client(hass)
+    result = (await _devices(client))["result"]
+    assert [(t["name"], t["answers"], t["typical_ms"]) for t in result["totals"]] == [("Zigbee Home Automation", 6, 250)]
+    assert (result["totals_from"], result["totals_to"]) == (today, today)
+    result = (await _devices(client, "last_24_hours"))["result"]
+    assert [t["integration"] for t in result["totals"]] == ["mqtt", "zha"]
+    mqtt = result["totals"][0]
+    assert (mqtt["no_answer"], mqtt["failed"]) == (1, 1)
+    assert (mqtt["held_under_half_second"], mqtt["held_half_to_one_second"], mqtt["held_one_second_or_more"]) == (0, 1, 1)
+    assert (result["totals_from"], result["totals_to"]) == (yesterday, today)
+
+
+async def test_a_devices_answers_newest_first_in_three_parts(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A device's answers, newest first: Home Assistant's own part, a
+    stall's hold, named, and the device's time. An answer kept before
+    where a stall held it was known keeps Home Assistant's part whole and
+    has no hold of its own (rule DASH-20)."""
+    watch = loaded_entry.runtime_data
+    watch.responses.unwritten.extend([
+        _answer(30, "light.porch", "dev1", "zha", home=40, held=640, held_by="hue", home_held=None, answer_held=None),
+        _answer(20, "light.porch", "dev1", "zha", home=160, device_ms=520, held=320, held_by="hue",
+                home_held=120, answer_held=200),
+        _answer(10, "light.porch", "dev1", "zha", device_ms=8200, late=True, who="person"),
+        _answer(5, "switch.plug", "", "mqtt"),
+    ])
+    client = await hass_ws_client(hass)
+    reply = await _device_answers(client, "dev1")
+    assert reply["success"], reply
+    answers = reply["result"]["answers"]
+    assert reply["result"]["answers_total"] == 3
+    assert [a["device_ms"] for a in answers] == [8200, 520, 300]
+    assert answers[0]["late"] and answers[0]["who"] == "person"
+    held = answers[1]
+    assert (held["home_ms"], held["stall_ms"], held["device_ms"], held["held_by"]) == (40, 320, 520, "Philips Hue")
+    before = answers[2]
+    assert (before["home_ms"], before["stall_ms"], before["held_ms"]) == (40, None, 640)
+    assert (await _device_answers(client, "switch.plug"))["result"]["answers_total"] == 1
+
+
+async def test_a_devices_answers_are_listed_to_a_limit(
+    hass: HomeAssistant, loaded_entry, hass_ws_client, monkeypatch
+) -> None:
+    from custom_components.latency_sentinel import figures  # noqa: PLC0415
+
+    monkeypatch.setattr(figures, "ANSWERS_LISTED_AT_MOST", 2)
+    loaded_entry.runtime_data.responses.unwritten.extend(
+        [_answer(m, "light.porch", "dev1", "zha", device_ms=m) for m in (30, 20, 10)]
+    )
+    client = await hass_ws_client(hass)
+    result = (await _device_answers(client, "dev1"))["result"]
+    assert result["answers_total"] == 3 and [a["device_ms"] for a in result["answers"]] == [10, 20]
+
+
+@pytest.mark.parametrize(
+    ("installed", "version", "ready"),
+    [(False, None, False), (True, "0.31.5", False), (True, "0.31.6b1", False), (True, "0.31.6", True), (True, "0.32.0", True),
+     (True, "dev", True), (True, "unknown", False)],
+)
+async def test_device_sentinel_is_needed_from_0_31_6(
+    hass: HomeAssistant, loaded_entry, hass_ws_client, monkeypatch, installed, version, ready
+) -> None:
+    """Without Device Sentinel 0.31.6 or later the view says so and
+    links to it (rule DASH-20)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
+
+    from custom_components.latency_sentinel import figures  # noqa: PLC0415
+
+    if installed:
+        MockConfigEntry(domain="device_sentinel").add_to_hass(hass)
+
+        async def integration(_hass, domain):
+            assert domain == "device_sentinel"
+            return SimpleNamespace(version=version)
+
+        monkeypatch.setattr(figures, "async_get_integration", integration)
+    client = await hass_ws_client(hass)
+    shown = (await _devices(client))["result"]["device_sentinel"]
+    assert shown == {
+        "version": version if installed else None, "ready": ready, "needed": "0.31.6",
+        "url": "https://github.com/TheThinkingHome/device_sentinel",
+    }
+
+
+async def test_devices_of_a_day_not_kept_are_refused(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    client = await hass_ws_client(hass)
+    for kind, extra in (("devices", {}), ("device_answers", {"device": "x"})):
+        await client.send_json_auto_id({"type": f"latency_sentinel/{kind}", "period": "day", "day": "2001-01-01", **extra})
+        reply = await client.receive_json()
+        assert reply["error"]["code"] == "not_kept"
+
+
+
+async def test_what_each_stall_was_working_on_by_its_name(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each stall says the entity or service call it was working on, an
+    entity by the name Home Assistant shows with its entity ID, written
+    or not yet, in the list and on Details; a stall with none says
+    nothing (rules CAUSE-09, DASH-04, DASH-18)."""
+    hass.states.async_set("sensor.garage_temperature", "21", {"friendly_name": "Garage temperature"})
+    watch = loaded_entry.runtime_data
+    sensor = Cause("command_line", None, ("subprocess.py:1943 in _execute_child",), 2, "entity:sensor.garage_temperature")
+    service = Cause("shell_command", None, ("subprocess.py:1943 in _execute_child",), 2, "service:shell_command.backup_db")
+    watch.record_stall(0.9, sensor)
+    await watch.async_write()
+    watch.record_stall(0.5, service)
+    watch.record_stall(0.3, HUE)
+    client = await hass_ws_client(hass)
+    today = (await _period(client))["result"]
+    assert [row["working_on"] for row in today["list"]] == [
+        None,
+        {"name": "shell_command.backup_db", "id": "shell_command.backup_db"},
+        {"name": "Garage temperature", "id": "sensor.garage_temperature"},
+    ]
+    assert len(today["working_on"]) == 2, "each name sent once"
+    held = watch.today_stalls[0]
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(held.ended.timestamp() * 1000)})
+    found = (await client.receive_json())["result"]
+    assert found["working_on"] == {"name": "Garage temperature", "id": "sensor.garage_temperature"}
+    hass.states.async_remove("sensor.garage_temperature")
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(held.ended.timestamp() * 1000)})
+    found = (await client.receive_json())["result"]
+    assert found["working_on"] == {"name": "sensor.garage_temperature", "id": "sensor.garage_temperature"}

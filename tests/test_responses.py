@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_responses.py, Version: 0.0.7 (2026-12-13)
+# File: tests/test_responses.py, Version: 0.0.7 (2026-12-14)
 
 """Device Sentinel's measure of a device's answer: each event paired with
 the command it is about, Home Assistant's part taken out, the rest told
@@ -332,6 +332,12 @@ async def test_a_stall_while_the_answer_waited_is_not_the_devices_time(
     await _settle(hass)
     day = _day(loaded_entry)
     assert day.touched_by_stall == 1 and _told(loaded_entry) == [] and day.device_ms[0] < 300, day
+    # Kept apart from Home Assistant's own part, so the Devices view draws
+    # the hold as its own part of the bar (rule DASH-20).
+    (answer,) = loaded_entry.runtime_data.responses.unwritten
+    print(f"held while the answer waited: {answer.answer_held_ms} ms; in Home Assistant's part: {answer.home_held_ms} ms")
+    assert answer.home_held_ms == 0
+    assert 1500 <= answer.answer_held_ms <= 1650
 
 
 async def test_only_the_stalls_since_the_command_are_read(hass: HomeAssistant, loaded_entry) -> None:
@@ -385,14 +391,16 @@ async def test_each_answer_is_kept_in_the_file(hass: HomeAssistant, loaded_entry
     assert len(watch.responses.unwritten) == 1
     await watch.async_write()
     assert watch.responses.unwritten == []
-    ((entity, integration, service, outcome, device_ms, held_ms, from_set, told),) = _file_rows(
+    ((entity, integration, service, outcome, device_ms, held_ms, from_set, told, home_held, answer_held),) = _file_rows(
         hass,
-        "SELECT entity_id, integration, service, outcome, device_ms, held_ms, from_set_message, told FROM answers",
+        "SELECT entity_id, integration, service, outcome, device_ms, held_ms, from_set_message, told,"
+        " home_held_ms, answer_held_ms FROM answers",
     )
     assert (entity, integration, service, outcome, from_set, told) == (
         "light.hall", "mqtt", "light.turn_on", "confirmed", 1, 0,
     )
     assert 190 <= device_ms <= 210 and held_ms == 0
+    assert (home_held, answer_held) == (0, 0)
 
 
 async def test_the_days_answer_counts_survive_a_restart(hass: HomeAssistant, loaded_entry, device) -> None:

@@ -2,24 +2,35 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.6 (2026-12-12)
+# File: tests/test_cause.py, Version: 0.0.7 (2026-12-14)
 
 """Naming what was running: by integration, the library too, where in
-short paths, names never values, unknown said as unknown (rules
-CAUSE-02 to CAUSE-05)."""
+short paths, names never values, unknown said as unknown, and the
+entity or service call it was working on (rules CAUSE-02 to CAUSE-05,
+CAUSE-09)."""
 
 from __future__ import annotations
 
+import asyncio
+import sys
 import threading
+
+import pytest
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers.entity import Entity
 
 from custom_components.latency_sentinel.cause import (
     UNKNOWN,
+    WORKING_ON,
     integration_of,
     library_of,
     name_cause,
     short_path,
     take_snapshot,
+    working_on,
 )
+
+from .test_harness_timing import block_the_loop
 
 CUSTOM = ("/config/custom_components/alexa_media/media_player.py", 812, "async_update")
 CORE = ("/usr/src/homeassistant/homeassistant/components/zha/entity.py", 40, "async_write_ha_state")
@@ -124,3 +135,196 @@ def test_the_job_is_not_kept_twice_when_it_is_among_the_five():
 def test_home_assistants_own_core_keeps_only_the_five():
     core_only = [("/usr/src/homeassistant/homeassistant/core.py", 10, "async_fire")] * 7
     assert len(name_cause([core_only]).where) == 5
+
+
+# ------------------------------------------------------- working on
+
+# The stand-ins below are compiled as an integration's own file, since
+# only an integration's own code is read (rule CAUSE-09).
+_STAND_IN = """
+import sys
+from homeassistant.core import ServiceCall
+from homeassistant.helpers.entity import Entity
+
+
+class Sensor(Entity):
+    def __init__(self, entity_id):
+        self.entity_id = entity_id
+
+    def update_frame(self):
+        return self._inner()
+
+    def _inner(self):
+        return sys._getframe()
+
+    def snapshot(self, take):
+        return take()
+
+    async def async_update(self, block):
+        block(0.6)
+
+
+class NotAnEntity:
+    def frame(self):
+        return sys._getframe()
+
+
+def handler(service: ServiceCall):
+    return sys._getframe()
+
+
+def outer(self, call):
+    return handler(call)
+
+
+async def slow_service(call: ServiceCall, block=None):
+    block(0.6)
+"""
+_stand_in: dict = {}
+exec(compile(_STAND_IN, "/config/custom_components/stand_in/sensor.py", "exec"), _stand_in)  # noqa: S102  # nosec B102
+_Sensor, _NotAnEntity, _handler = _stand_in["Sensor"], _stand_in["NotAnEntity"], _stand_in["handler"]
+
+
+def test_code_outside_an_integration_is_not_read():
+    """A frame of Home Assistant's core, a library or Python itself is
+    passed over, so its values are never read."""
+
+    class Elsewhere(Entity):
+        def __init__(self) -> None:
+            self.entity_id = "sensor.elsewhere"
+
+        def frame(self):
+            return sys._getframe()
+
+    assert working_on(Elsewhere().frame()) is None
+
+
+def test_an_entity_is_named_by_its_entity_id():
+    """The innermost frame whose `self` is an entity names it (rule
+    CAUSE-09)."""
+    frame = _Sensor("sensor.garage_temperature").update_frame()
+    assert working_on(frame) == "entity:sensor.garage_temperature"
+
+
+def test_a_service_call_is_named_by_its_domain_and_service_never_its_data():
+    call = ServiceCall(None, "shell_command", "backup_db", {"password": "the front door code"})
+    found = working_on(_handler(call))
+    assert found == "service:shell_command.backup_db"
+    assert "front door" not in found
+
+
+def test_something_that_is_no_entity_names_nothing():
+    assert working_on(_NotAnEntity().frame()) is None
+    assert working_on(None) is None
+
+
+def test_the_innermost_wins():
+    """A service call made from inside an entity's update is named for
+    the service, the code nearest where Home Assistant was held."""
+    sensor = _Sensor("sensor.outer")
+    assert working_on(_stand_in["outer"](sensor, ServiceCall(None, "script", "inner", {}))) == "service:script.inner"
+
+
+def test_the_name_seen_most_often_is_kept_and_taken_out_of_where():
+    marked = [CUSTOM, ASYNCIO, (WORKING_ON, 0, "entity:sensor.a")]
+    other = [CUSTOM, ASYNCIO, (WORKING_ON, 0, "entity:sensor.b")]
+    cause = name_cause([marked, other, marked])
+    assert cause.working_on == "entity:sensor.a"
+    assert cause.integration == "alexa_media"
+    assert not any("working on" in line for line in cause.where)
+    assert name_cause([[CUSTOM, ASYNCIO]]).working_on is None
+    assert name_cause([[(WORKING_ON, 0, "entity:sensor.a")]]) == UNKNOWN
+
+
+def test_a_snapshot_of_this_thread_names_what_it_works_on():
+    snapshot = _Sensor("sensor.here").snapshot(lambda: take_snapshot(threading.get_ident()))
+    assert snapshot[-1] == (WORKING_ON, 0, "entity:sensor.here")
+
+
+@pytest.mark.parametrize("kind", ["entity", "service"])
+async def test_a_stall_names_the_entity_or_service_it_held(hass: HomeAssistant, loaded_entry, kind: str) -> None:
+    """Live: a stall inside an entity's update names the entity, one inside
+    a service call names the service, kept with the stall and in the file
+    (rules CAUSE-09, STOR-04)."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    if kind == "entity":
+        hass.async_create_task(_Sensor("sensor.slow_command").async_update(block_the_loop))
+        expected = "entity:sensor.slow_command"
+    else:
+        async def slow(call: ServiceCall) -> None:
+            await _stand_in["slow_service"](call, block_the_loop)
+
+        hass.services.async_register("shell_command", "backup_db", slow)
+        await hass.services.async_call("shell_command", "backup_db", {}, blocking=False)
+        expected = "service:shell_command.backup_db"
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert stall.cause.working_on == expected
+    assert stall.cause.as_dict()["working_on"] == expected
+    assert stall.stored().working_on == expected
+
+
+async def test_a_command_line_sensor_starting_its_command_is_named(
+    hass: HomeAssistant, loaded_entry, monkeypatch
+) -> None:
+    """A Command Line sensor whose command is slow to start, held where a
+    tester's house was held (Python's process start), is named by its
+    entity (rule CAUSE-09)."""
+    import subprocess  # noqa: PLC0415 - patched for this test alone  # nosec B404
+
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    started = subprocess.Popen._execute_child
+    slow = {"on": False}
+
+    def slow_start(self, *args, **kwargs):
+        if slow["on"]:
+            block_the_loop(0.6)
+        return started(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", slow_start)
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert await async_setup_component(hass, "command_line", {"command_line": [
+        {"sensor": {"name": "Garage temperature", "command": "echo 21", "scan_interval": 3600}},
+    ]})
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.3)
+    stalls_before = len(watch.today_stalls)
+    slow["on"] = True
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": "sensor.garage_temperature"}, blocking=True
+    )
+    slow["on"] = False
+    await asyncio.sleep(0.5)
+    found = [s for s in watch.today_stalls[stalls_before:] if s.cause.integration == "command_line"]
+    assert found, [s.cause for s in watch.today_stalls]
+    print(f"held at: {found[0].cause.where[:2]}; working on {found[0].cause.working_on}")
+    assert found[0].cause.working_on == "entity:sensor.garage_temperature"
+
+
+async def test_a_shell_command_starting_its_command_is_named(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    """A Shell Command slow to start its command is named by its service
+    (rule CAUSE-09)."""
+    import subprocess  # noqa: PLC0415 - patched for this test alone  # nosec B404
+
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    started = subprocess.Popen._execute_child
+
+    def slow_start(self, *args, **kwargs):
+        block_the_loop(0.6)
+        return started(self, *args, **kwargs)
+
+    assert await async_setup_component(hass, "shell_command", {"shell_command": {"backup_db": "true"}})
+    await asyncio.sleep(0.3)
+    stalls_before = len(watch.today_stalls)
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", slow_start)
+    await hass.services.async_call("shell_command", "backup_db", {}, blocking=True)
+    monkeypatch.undo()
+    await asyncio.sleep(0.5)
+    found = [s for s in watch.today_stalls[stalls_before:] if s.cause.integration == "shell_command"]
+    assert found, [s.cause for s in watch.today_stalls]
+    assert found[0].cause.working_on == "service:shell_command.backup_db"
