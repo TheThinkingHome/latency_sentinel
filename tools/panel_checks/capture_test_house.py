@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.6 (2026-12-12)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.7 (2026-12-14)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -16,7 +16,9 @@ The houses:
 - full: stalls of every kind and length today, two while starting, a
   run two stalls fell in, and three things that happened; with stalls
   yesterday, five days ago and ten days ago, so each period differs.
-  Captured for every period.
+  Device Sentinel's answers for two devices, one of them held by a
+  stall, one late, one unanswered, one failed and one kept before where
+  a stall held it was known. Captured for every period.
 - busy: 1,500 stalls over the last three days, for the list shown so
   many at a time. Captured for the last 7 days.
 - empty: a day with nothing yet, and the own cost still measuring.
@@ -26,15 +28,17 @@ The houses:
 
 import json
 import random
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.util import dt as dt_util
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.latency_sentinel import commands, events, updates
+from custom_components.latency_sentinel import commands, events, figures, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.cause import (
     ANOTHER_THREAD,
@@ -49,6 +53,7 @@ from custom_components.latency_sentinel.cause import (
 from custom_components.latency_sentinel.const import AUTOMATIONS_PAUSED
 from custom_components.latency_sentinel.database import Batch, StoredStall
 from custom_components.latency_sentinel.figures import DAYS_KEPT, PERIODS
+from custom_components.latency_sentinel.responses import Answer, ResponseDay
 
 # Run from tests/, so the repository root is one level up.
 OUT = Path(__file__).resolve().parents[1] / "tools" / "panel_checks" / "payloads.json"
@@ -89,9 +94,18 @@ async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days
     # listed stall in full for Details (rules DASH-17, DASH-18).
     replies["automations"] = {}
     replies["stalls"] = {}
+    # The Devices view's reply for each period, and each device's answers
+    # under the period and the device (rule DASH-20).
+    replies["devices"] = {}
+    replies["device_answers"] = {}
     for key, reply in replies["periods"].items():
         asked = {"period": "day", "day": key[4:]} if key.startswith("day:") else {"period": key}
         replies["automations"][key] = await _ask(client, {"type": "latency_sentinel/automations", **asked})
+        replies["devices"][key] = await _ask(client, {"type": "latency_sentinel/devices", **asked})
+        for device in replies["devices"][key]["devices"]:
+            replies["device_answers"][f"{key}|{device['device']}"] = await _ask(
+                client, {"type": "latency_sentinel/device_answers", "device": device["device"], **asked}
+            )
         for row in reply["rows"]:
             if str(row[0]) not in replies["stalls"]:
                 replies["stalls"][str(row[0])] = await _ask(client, {"type": "latency_sentinel/stall", "ended": row[0]})
@@ -138,15 +152,17 @@ def _fill(hass: HomeAssistant, watch) -> None:
     watch.record_stall(0.21, _cause("automation", "jinja2"))
     watch.record_stall(0.18, _cause("hue", "aiohue"))
     hass.set_state(CoreState.running)
+    hass.states.async_set("light.porch", "on", {"friendly_name": "Porch light"})
     for seconds, cause in (
         (0.21, _cause("hue", "aiohue")),
-        (0.35, _cause("hue", "aiohue")),
+        # What it was working on, an entity by its name (rule CAUSE-09).
+        (0.35, replace(_cause("hue", "aiohue"), working_on="entity:light.porch")),
         (0.49, _cause("usgs_earthquakes_feed", "geojson")),
         (0.50, _cause("usgs_earthquakes_feed", "geojson")),
         (0.996, _cause("usgs_earthquakes_feed", "geojson")),
         (1.42, _cause("usgs_earthquakes_feed", "geojson")),
         (0.71, memory_cleared(0.71, 2)),
-        (0.30, Cause("homeassistant", None, ("core.py:900 _run",), 2)),
+        (0.30, Cause("homeassistant", None, ("core.py:900 _run",), 2, "service:script.morning")),
         (0.25, ANOTHER_THREAD),
         (0.22, UNKNOWN),
     ):
@@ -195,12 +211,58 @@ def _fill(hass: HomeAssistant, watch) -> None:
         commands.HELD, "zha", "light.porch|device-1|automation.porch_lights|2300|0|100|400|hue|2200|0|0",
         at=hue[2].ended - timedelta(seconds=4),
     )
+    _answers(hass, watch)
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6
     watch.budget.measured_seconds = 900
 
 
-async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client):
+def _answers(hass: HomeAssistant, watch) -> None:
+    """Device Sentinel's answers for two devices: the porch light, set up
+    as a device, and a plug known only by its entity (rule DASH-20)."""
+    zha = MockConfigEntry(domain="zha", title="Zigbee")
+    zha.add_to_hass(hass)
+    porch = dr.async_get(hass).async_get_or_create(
+        config_entry_id=zha.entry_id, identifiers={("zha", "porch")}, name="Porch light"
+    )
+    hass.states.async_set("switch.kitchen_plug", "on", {"friendly_name": "Kitchen plug"})
+    now = dt_util.utcnow()
+
+    def answer(minutes, entity, device, integration, outcome, who, home, device_ms, usual, held=None, held_by="",
+               home_held=0, answer_held=0, late=False, waited=None):
+        sent = now - timedelta(minutes=minutes)
+        return Answer(
+            dt_util.as_local(sent).date().isoformat(), sent.isoformat(), entity, device, integration,
+            "light.turn_on", outcome, who, home, device_ms, usual, waited, held, held_by, True, "", late, False,
+            home_held, answer_held,
+        )
+
+    watch.responses.unwritten.extend([
+        # Kept before where a stall held it was known.
+        answer(50, "light.porch", porch.id, "zha", "confirmed", "", 40, 300, 310, 210, "hue", None, None),
+        answer(40, "light.porch", porch.id, "zha", "confirmed", "Porch lights", 35, 290, 310),
+        answer(30, "light.porch", porch.id, "zha", "confirmed", "Porch lights", 160, 520, 310, 320, "hue", 120, 200),
+        answer(20, "light.porch", porch.id, "zha", "confirmed", "person", 30, 8200, 310, late=True),
+        answer(15, "light.porch", porch.id, "zha", "no_response", "Porch lights", 30, None, 310, waited=10000),
+        answer(10, "light.porch", porch.id, "zha", "failed", "person", 25, None, 310),
+        answer(5, "switch.kitchen_plug", "", "mqtt", "confirmed", "person", 20, 90, 100),
+        answer(4, "switch.kitchen_plug", "", "mqtt", "confirmed", "person", 22, 110, 100),
+    ])
+    today = dt_util.now().date().isoformat()
+    watch.responses.today_date = today
+    watch.responses.today = {
+        "zha": ResponseDay(today, "zha", 6, 6, 4, 1, 1, 0, 1, 0, 1, 0, 0, [300, 290, 520, 8200]),
+        "mqtt": ResponseDay(today, "mqtt", 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, [90, 110]),
+    }
+
+
+async def _ready(hass: HomeAssistant) -> dict:
+    """Device Sentinel set up at a version whose answers the Devices view
+    shows."""
+    return {"version": "0.31.7", "ready": True, "needed": figures.DEVICE_SENTINEL_FROM, "url": figures.DEVICE_SENTINEL_URL}
+
+
+async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client, monkeypatch):
     await hass.config.async_set_time_zone("America/Guayaquil")
     watch = loaded_entry.runtime_data
     # Hue set up on the house and the porch automation known to the
@@ -209,6 +271,7 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client):
     er.async_get(hass).async_get_or_create("automation", "automation", "porch_1", suggested_object_id="porch_lights")
     payloads = {"empty": await _replies(hass, hass_ws_client)}
     _fill(hass, watch)
+    monkeypatch.setattr(figures, "async_device_sentinel", _ready)
     await _earlier_days(watch.database)
     payloads["full"] = await _replies(hass, hass_ws_client, PERIODS, days=True)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)

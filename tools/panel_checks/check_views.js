@@ -1,8 +1,8 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.6 (2026-12-12)
+// File: tools/panel_checks/check_views.js, Version: 0.0.7 (2026-12-14)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
-// a stall said beside it (rule CAUSE-08), and events left out while a chip
-// is set (rule DASH-06).
+// a stall said beside it (rule CAUSE-08), what a stall was working on
+// (rule CAUSE-09), and events left out while a chip is set (rule DASH-06).
 // Run with: LC_ALL=en_US.UTF-8 node check_views.js [path/to/panel.js]
 const { check, open, text, stallRows, rows, settle, finish, periodOf, payloads, choose } = require("./panel_harness");
 
@@ -130,7 +130,17 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Over at the last step: in words", rowsOf[0] && text(rowsOf[0].children[1]) === "Over the budget, nowhere left to step", rowsOf[0] && text(rowsOf[0]));
   check("A restart back to full detail: in words, its cost left blank", rowsOf[1]
     && text(rowsOf[1].children[1]) === "Back to full detail when Latency Sentinel started"
-    && text(rowsOf[1].children[5]) === "" && text(rowsOf[1].children[6]) === "", rowsOf[1] && text(rowsOf[1]));
+    && text(rowsOf[1].children[6]) === "" && text(rowsOf[1].children[7]) === "", rowsOf[1] && text(rowsOf[1]));
+  // How the recorder and the worker threads were watched at each step
+  // (rule BUD-09); a step kept before says every look.
+  ({ root } = await open("full", { route: at("/details"), change: { today: (r) => { r.budget_steps = [
+    { at_utc: "2026-12-08T12:00:05+00:00", happened: "down", level: 1, look_seconds: 0.1, automation_timing: "full", watching: "once a second while quiet", seconds_per_hour: 22.4, budget_used_percent: 112 },
+    { at_utc: "2026-12-08T13:00:05+00:00", happened: "up", level: 0, look_seconds: 0.1, automation_timing: "full", seconds_per_hour: 9.1, budget_used_percent: 45 }]; } } }));
+  await settle();
+  const watched = [...root.querySelectorAll(".details table")[1].querySelectorAll("tbody tr")];
+  check("The first step: the recorder and workers once a second while quiet", watched[0]
+    && text(watched[0].children[4]) === "Once a second while quiet", watched[0] && text(watched[0]));
+  check("A step without it: every look", watched[1] && text(watched[1].children[4]) === "Every look", watched[1] && text(watched[1]));
 
   console.log("From the Stalls list");
   opened = await open("full");
@@ -231,6 +241,22 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("A group chosen: only its lines", rows(root).length === 1 && text(rows(root)[0].children[2]).startsWith("History "),
     rows(root).map((r) => text(r.children[2])));
   check("The key names only that group", [...root.querySelectorAll(".key span")].map(text).join("|") === "Database");
+
+  console.log("What a stall was working on");
+  ({ root } = await open("full"));
+  const porch = stallRows(root).find((r) => text(r).includes("on Porch light"));
+  check("An entity by its name beside its stall, its ID when pointed at",
+    porch && porch.querySelector(".tag.working").title === "light.porch", porch && text(porch));
+  const scriptRow = stallRows(root).find((r) => text(r).includes("on script.morning"));
+  check("A service call by its domain and service", scriptRow !== undefined);
+  check("Only where one was found", stallRows(root).filter((r) => r.querySelector(".tag.working")).length === 2);
+  porch.querySelector("td.time a").click();
+  await settle();
+  await settle();
+  const workingKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("On Details: Working On, with its entity ID", workingKv["Working On"] === "Porch lightlight.porch", workingKv);
+  ({ root } = await open("full", { change: { today: (r) => { r.rows = r.rows.map((row) => row.slice(0, 10)); delete r.working_on; } } }));
+  check("An older reply with no names: drawn without them", stallRows(root).length > 0 && root.querySelector(".tag.working") === null);
 
   console.log("Events while a chip is set");
   ({ root } = await open("full"));

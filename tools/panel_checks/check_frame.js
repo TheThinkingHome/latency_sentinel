@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_frame.js, Version: 0.0.6 (2026-12-09)
+// File: tools/panel_checks/check_frame.js, Version: 0.0.7 (2026-12-14)
 // Panel checks: the frame Device Sentinel's users know. The bar with
 // print and the ⋮ menu whose Settings opens the integration's page, the
 // release at the foot, a view for each tab at its own address (rule
@@ -60,12 +60,12 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("The foot");
   ({ root } = await open("full"));
   let release = root.querySelector(".release a");
-  check("The release, linked to its notes", release !== null && text(release) === "Latency Sentinel 0.0.6"
-    && release.href === "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.6" && release.rel.includes("noopener"));
+  check("The release, linked to its notes", release !== null && text(release) === "Latency Sentinel 0.0.7"
+    && release.href === "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.7" && release.rel.includes("noopener"));
   ({ root } = await open("full", { change: { status: (reply) => { reply.release = { words: "Latency Sentinel 0.0.5-dev", url: null }; } } }));
   check("No release tag: words, no link", text(root.querySelector(".release")) === "Latency Sentinel 0.0.5-dev" && root.querySelector(".release a") === null);
   ({ root } = await open("full", { change: { status: (reply) => { reply.release.url = "https://example.com/x"; } } }));
-  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === "Latency Sentinel 0.0.6");
+  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === "Latency Sentinel 0.0.7");
 
   console.log("Refresh");
   opened = await open("full");
@@ -134,7 +134,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("Tabs");
   opened = await open("full");
   ({ root } = opened);
-  check("Five views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes|When|Automations|Details");
+  check("Six views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes|When|Automations|Devices|Details");
   check("Stalls at the bare address", selected(root).join() === "Stalls" && root.querySelector(".pane .list") !== null);
   [...root.querySelectorAll(".tab")][1].click();
   await settle();

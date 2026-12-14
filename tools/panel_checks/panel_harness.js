@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.6 (2026-12-10)
+// File: tools/panel_checks/panel_harness.js, Version: 0.0.7 (2026-12-14)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -110,6 +110,21 @@ async function open(house = "full", {
             ? (payloads[house].automations || {})[message.period === "day" ? `day:${message.day}` : message.period]
             : (payloads[house].stalls || {})[String(message.ended)];
           if (!source) throw Object.assign(new Error("not kept"), { code: kind === "stall" ? "not_found" : "not_kept" });
+          const reply = JSON.parse(JSON.stringify(source));
+          const changing = change && change[kind];
+          return changing ? changing(reply) || reply : reply;
+        }
+        // The Devices view's reply, and one device's answers (rule
+        // DASH-20), from the captures; a period with no capture of its own
+        // is answered from today's.
+        if (kind === "devices" || kind === "device_answers") {
+          const period = message.period === "day" ? `day:${message.day}` : message.period;
+          asked.push(`${kind}:${period}${kind === "device_answers" ? `|${message.device}` : ""}`);
+          const kept = payloads[house][kind] || {};
+          const source = kind === "devices"
+            ? kept[period] || kept.today
+            : kept[`${period}|${message.device}`] || kept[`today|${message.device}`];
+          if (!source) throw Object.assign(new Error("not kept"), { code: "not_kept" });
           const reply = JSON.parse(JSON.stringify(source));
           const changing = change && change[kind];
           return changing ? changing(reply) || reply : reply;

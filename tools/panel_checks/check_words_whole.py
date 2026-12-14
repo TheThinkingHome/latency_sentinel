@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/check_words_whole.py, Version: 0.0.6 (2026-12-10)
+# File: tools/panel_checks/check_words_whole.py, Version: 0.0.7 (2026-12-14)
 """Words stay whole in the dashboard's tables on a phone (rule DASH-12).
 
 jsdom lays nothing out, so this check runs the page in a real browser
@@ -33,7 +33,7 @@ WIDTHS = (360, 390)
 CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if pathlib.Path(p).exists()), None)
 VIEWS = (
     ("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"),
-    ("/when", "last_7_days"), ("/automations", "today"), ("/details", "today"),
+    ("/when", "last_7_days"), ("/automations", "today"), ("/devices", "today"), ("/details", "today"),
 )
 
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,6 +60,10 @@ panel.hass = {
       if (message.type === "latency_sentinel/status") return house.status;
       if (message.type === "latency_sentinel/automations") return JSON.parse(JSON.stringify(house.automations[message.period]));
       if (message.type === "latency_sentinel/stall") return JSON.parse(JSON.stringify(house.stalls[String(message.ended)]));
+      if (message.type === "latency_sentinel/devices") return JSON.parse(JSON.stringify(house.devices[message.period]));
+      if (message.type === "latency_sentinel/device_answers") {
+        return JSON.parse(JSON.stringify(house.device_answers[message.period + "|" + message.device]));
+      }
       const key = message.period === "day" ? "day:" + message.day : message.period;
       return JSON.parse(JSON.stringify(house.periods[key] || house.periods.today));
     },
@@ -74,7 +78,7 @@ MEASURE = """() => {
   root.append(probe);
   const broken = [];
   // Open each run, so its stages and steps are measured too.
-  for (const opener of root.querySelectorAll(".pane button.opener")) opener.click();
+  for (const opener of root.querySelectorAll(".pane .autos button.opener")) opener.click();
   const tables = root.querySelectorAll(".pane table");
   for (const table of tables) {
     for (const cell of table.querySelectorAll("th, td")) {
@@ -135,6 +139,14 @@ def main() -> int:
                     page.goto(f"http://127.0.0.1:{port}/page.html?p={path}&period={period}")
                     page.wait_for_function("window.done")
                     page.wait_for_timeout(600)
+                    if path == "/devices":
+                        # The slowest device opened, so its answers are
+                        # measured too; they are read when it opens.
+                        page.evaluate(
+                            "() => document.querySelector('latency-sentinel-panel').shadowRoot"
+                            ".querySelector('.devs button.opener').click()"
+                        )
+                        page.wait_for_timeout(600)
                     tables, broken, tab_in_view, page_wide = page.evaluate(MEASURE)
                     page.close()
                     label = f"{width}px {path or '/'} {period}: {tables} tables"
