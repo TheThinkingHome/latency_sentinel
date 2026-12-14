@@ -188,6 +188,11 @@ def _fill(hass: HomeAssistant, watch) -> None:
     run = AutomationRun(
         "automation.porch_lights", "Porch lights", started, 0.0003, 0.0002, 30.0, 0.0, 30.0, camera,
         normal_seconds=9.9, delayed_by=["hue"], slowest_steps=steps,
+        # What set it off and the stall that held it, at its step (rule
+        # AUTO-11): set off by motion, so felt (rule LOOP-18).
+        trigger="state of binary_sensor.porch_motion",
+        held=[{"by": "hue", "working_on": "entity:light.porch", "why": "reading the data it received", "seconds": 0.35,
+               "step": "action/1 light.turn_on", "caused": False}],
     )
     calm = [
         AutomationRun("automation.hall", "Hall", started - timedelta(minutes=m), None, 0.0001, 0.003, 0.0, 0.003, None,
@@ -208,7 +213,9 @@ def _fill(hass: HomeAssistant, watch) -> None:
     log.note(updates.WORKING, "zha", "switch.porch_light|144|85800000", at=hue[2].ended - timedelta(seconds=6))
     log.note(events.BACKUP_FINISHED, at=hue[2].ended - timedelta(seconds=5))
     log.note(
-        commands.HELD, "zha", "light.porch|device-1|automation.porch_lights|2300|0|100|400|hue|2200|0|0",
+        commands.HELD, "zha",
+        "light.porch|device-1|automation.porch_lights|2300|0|100|400|hue|2200|0|0"
+        "|entity:light.porch|reading the data it received|state of binary_sensor.porch_motion",
         at=hue[2].ended - timedelta(seconds=4),
     )
     _answers(hass, watch)

@@ -223,6 +223,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("A command Home Assistant held, in words, as a Commands line",
     command && text(command.children[2]) === "Command to light.porch from automation.porch_lights took 2.30 s: "
       + "0.10 s in Home Assistant, 2.20 s waiting for Zigbee Home Automation, up to 0.40 s of it held by Philips Hue"
+      + " (on Porch light), reading the data it received; felt everywhere"
     && command.children[2].classList.contains("g-commands"), command && text(command.children[2]));
   // Each group keeps its own colour, told apart side by side
   // (rule DASH-19).
@@ -257,6 +258,39 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("On Details: Working On, with its entity ID", workingKv["Working On"] === "Porch lightlight.porch", workingKv);
   ({ root } = await open("full", { change: { today: (r) => { r.rows = r.rows.map((row) => row.slice(0, 10)); delete r.working_on; } } }));
   check("An older reply with no names: drawn without them", stallRows(root).length > 0 && root.querySelector(".tag.working") === null);
+
+  console.log("Why, and what was felt");
+  ({ root } = await open("full"));
+  const feltFigure = [...root.querySelectorAll(".figure")].find((f) => text(f.querySelector(".label")) === "Felt by Someone");
+  check("Felt by someone: a figure, at a switch and everywhere", feltFigure && text(feltFigure.querySelector(".value")) === "2"
+    && text(feltFigure.querySelector(".sub")) === "1 at a switch, 1 everywhere"
+    && feltFigure.querySelector(".value").classList.contains("over"), feltFigure && text(feltFigure));
+  ({ root } = await open("empty"));
+  const noneFelt = [...root.querySelectorAll(".figure")].find((f) => text(f.querySelector(".label")) === "Felt by Someone");
+  check("Nothing felt: said", noneFelt && text(noneFelt.querySelector(".value")) === "None"
+    && text(noneFelt.querySelector(".sub")) === "No command or automation someone waited on was held");
+  ({ root } = await open("full", { change: { today: (r) => {
+    r.whys = ["starting a process"];
+    r.rows = r.rows.map((row, i) => (i === 0 ? [...row.slice(0, 11), 0] : row));
+  } } }));
+  const firstRow = stallRows(root)[0];
+  check("Why beside the stall", firstRow && firstRow.querySelector(".why") && text(firstRow.querySelector(".why")) === "starting a process",
+    firstRow && text(firstRow));
+  ({ root } = await open("full", { route: at("/details"), change: { stall: (r) => { r.why = "starting a process"; } } }));
+  await settle();
+  const whyKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("On Details: Why", whyKv.Why === "starting a process", whyKv);
+  ({ root } = await open("full", { route: at("/automations") }));
+  await settle();
+  const heldRun = [...root.querySelectorAll(".autos tr.run")].find((tr) => text(tr).includes("felt at a switch"));
+  check("A held run someone waited on: felt", heldRun && heldRun.querySelector(".tag.felt.mid") !== null, heldRun && text(heldRun));
+  heldRun.querySelector("button.opener").click();
+  await settle();
+  const partsText = text(root.querySelector(".autos tr.runparts"));
+  check("Opened: what set it off", partsText.includes("Set off by state of binary_sensor.porch_motion"), partsText);
+  check("Opened: what held it, on what, why and at which step",
+    partsText.includes("Held By") && partsText.includes("Philips Hue (on Porch light), reading the data it received")
+    && partsText.includes("action/1 light.turn_on"), partsText);
 
   console.log("Events while a chip is set");
   ({ root } = await open("full"));
