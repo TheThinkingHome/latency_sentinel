@@ -2,7 +2,7 @@
 
 *Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
-This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates and commands Home Assistant held, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
+This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates, commands Home Assistant held and every command kept, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
 ### LOOP-01 The Once-a-Second Check
 
@@ -197,3 +197,15 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **The list's colours are unchanged** (yellow from 0.5 s, red from 1 s): James, 14 December 2026: "yellow should not be moved to .25 seconds yet."
 
 *Proof:* [`test_commands.py`](../tests/test_commands.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### LOOP-19 Every Command Kept
+
+**Every command sent to an entity is kept for 14 days, whatever its integration: when it was sent, the entity and its device, its integration, the action asked for ("light.turn_on"), who sent it (a person, the automation or script, or not known), its whole time on Home Assistant's side, its turn, its own code, how long a stall can have held it and whose stall, and whether Home Assistant reported it failed.** James, 14 December 2026: "lights, fans, switches, dimmers, color, etc all should show here." So the Devices view lists every device that got a command, not only those Device Sentinel answers for (rule [DASH-20](Rulebook__13_DASH_Dashboard.md#dash-20-devices)).
+- **Names only.** The action's name comes from Home Assistant's own announcement of each call; what the call carried (a brightness, a colour, a code) is never read. `homeassistant.turn_off` is named by what Home Assistant passes it on as, `switch.turn_off`, as Device Sentinel names it.
+- **Home Assistant's side only.** How long the device itself took stays Device Sentinel's to measure (rule [LOOP-17](#loop-17-the-devices-answer-from-device-sentinel)); where it answered, its time is shown beside the command.
+- **Commands to automations and scripts are left out,** as before: their runs are timed as runs (rule [AUTO-02](Rulebook__03_AUTO_Automations_and_Scripts.md#auto-02-runs-are-timed-from-their-traces)).
+- **Each is judged a second after it ends,** with the stalls since shortly before it was sent, so a stall that ended with it is counted, as a held command is (rule [LOOP-16](#loop-16-commands-home-assistant-held)).
+- **Written with the hour's write,** at most 10,000 waiting; past that the oldest are let go and counted (`commands_let_go_unwritten`). Today's counts by integration are read back from the commands kept after a restart, so the diagnostics' day no longer starts again at each restart (rule [STOR-08](Rulebook__09_STOR_Storage.md#stor-08-today-comes-back-after-a-restart)).
+- **Its own cost,** measured on the build machine (14 December 2026): about 10 millionths of a second to judge and keep each command, a few stalls held that day; about 1.5 millionths for each action Home Assistant announces, to keep its name. In the file, about 200 bytes a command, and 0.7 ms of processor to write 200. A house sending 1,000 commands a day keeps about 2.8 MB over the 14 days.
+
+*Proof:* [`test_commands.py`](../tests/test_commands.py), [`test_database.py`](../tests/test_database.py), [`test_dashboard.py`](../tests/test_dashboard.py).
