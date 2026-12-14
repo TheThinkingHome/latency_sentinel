@@ -221,6 +221,7 @@ function expand(reply) {
   const libraries = reply.libraries || [];
   const doings = reply.doings || [];
   const working = reply.working_on || [];
+  const whys = reply.whys || [];
   const automations = reply.automations || [];
   const traces = reply.automation_links || [];
   reply.list = (reply.rows || []).map((row) => ({
@@ -241,6 +242,8 @@ function expand(reply) {
     doing: row[9] >= 0 ? doings[row[9]] || null : null,
     // The entity or service call it was working on (rule CAUSE-09).
     working: row.length > 10 && row[10] >= 0 ? working[row[10]] || null : null,
+    // Why, in plain words (rule CAUSE-10).
+    why: row.length > 11 && row[11] >= 0 ? whys[row[11]] || null : null,
   }));
   return reply;
 }
@@ -464,6 +467,9 @@ const STYLE = `
   .steptime { min-width: 6.5em; text-align: right; font-variant-numeric: tabular-nums; }
   table.kv { width: auto; }
   table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; vertical-align: top; }
+  .tag.felt.mid { color: var(--warning-color, #ffa600); border-color: currentColor; }
+  .tag.felt.long { color: var(--error-color, #db4437); border-color: currentColor; }
+  .why { margin-left: 8px; color: var(--secondary-text-color); font-style: italic; } /* why it stalled (rule CAUSE-10) */
   .doing { margin-left: 8px; color: var(--secondary-text-color); } /* what the integration was doing (rule DASH-06) */
   ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
   ol.where li { padding: 2px 0; }
@@ -1047,7 +1053,8 @@ class LatencySentinelPanel extends HTMLElement {
           this._paintAutos();
         } }, `${open ? "\u25BE" : "\u25B8"} ${fmtWhen(new Date(run.started), withDay)}`)),
         el("td", {}, this._traceLink(run.name, run.link),
-          run.called_by ? el("span", { class: "tag" }, `within ${run.called_by}`) : null),
+          run.called_by ? el("span", { class: "tag" }, `within ${run.called_by}`) : null,
+          run.felt ? el("span", { class: `tag felt ${run.felt === "felt everywhere" ? "long" : "mid"}` }, run.felt) : null),
         // Twice its usual time and half a second more is yellow.
         el("td", { class: `num ${run.normal_seconds !== null && run.own_seconds >= run.normal_seconds * 2
           && run.own_seconds - run.normal_seconds >= 0.5 ? "mid" : ""}` }, fmtRun(run.own_seconds)),
@@ -1092,7 +1099,17 @@ class LatencySentinelPanel extends HTMLElement {
         stage("Trigger to start", run.stages.trigger_to_start, run.stages.trigger_to_start_at_most),
         stage("Conditions", run.stages.conditions),
         stage("Actions", run.stages.actions), stage("Waiting on purpose", run.stages.waiting_on_purpose)),
-      run.slowest_steps.length ? el("div", { class: "steps" }, el("div", { class: "label" }, "Slowest Steps"), ...steps(run.slowest_steps, 0)) : null);
+      run.slowest_steps.length ? el("div", { class: "steps" }, el("div", { class: "label" }, "Slowest Steps"), ...steps(run.slowest_steps, 0)) : null,
+      // What set it off, and each stall that held it: at which step,
+      // whose, on what and why (rule AUTO-11).
+      (run.trigger || (run.held || []).length) ? el("div", { class: "steps" },
+        run.trigger ? el("div", { class: "label" }, `Set off by ${run.trigger}`) : null,
+        (run.held || []).length ? el("div", { class: "label" }, "Held By") : null,
+        ...(run.held || []).map((h) => el("div", { class: "step" },
+          el("span", { class: "steptime" }, fmtRun(h.seconds)),
+          el("span", {}, [h.caused ? "its own step, " : "", h.by,
+            h.working_on ? ` (on ${h.working_on})` : "", h.why ? `, ${h.why}` : ""].join("")),
+          h.step ? el("span", { class: "tag" }, h.step) : null))) : null);
   }
 
   // Devices (rule DASH-20): Device Sentinel's answers to commands, by
@@ -1368,6 +1385,7 @@ class LatencySentinelPanel extends HTMLElement {
       workers ? row("Jobs Waiting", `${stall.waiting_peak} jobs waiting for a worker at most`) : null,
       stall.working_on ? row("Working On", stall.working_on.name,
         stall.working_on.id !== stall.working_on.name ? el("span", { class: "tag" }, stall.working_on.id) : null) : null,
+      stall.why ? row("Why", stall.why) : null,
       stall.library ? row("Library", stall.library) : null,
       stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
       stall.cleared_seconds ? row("Memory Cleared Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python cleared out memory while this code ran`) : null,
@@ -1690,10 +1708,18 @@ class LatencySentinelPanel extends HTMLElement {
       cost = this._figure("Latency Sentinel's Own Cost", `${today.own_seconds_per_hour.toFixed(2)} s/h`,
         `${Math.round(used)}% of the ${today.budget_seconds_per_hour} s an hour budget`, bar, band);
     }
+    // What someone may have waited on that a stall held: commands and
+    // runs set off by a person or a device (rule LOOP-18).
+    const felt = today.felt || { at_a_switch: 0, everywhere: 0 };
+    const feltCount = felt.at_a_switch + felt.everywhere;
+    const feltFigure = this._figure("Felt by Someone", feltCount ? thousands(feltCount) : "None",
+      feltCount ? `${thousands(felt.at_a_switch)} at a switch, ${thousands(felt.everywhere)} everywhere`
+        : "No command or automation someone waited on was held", null, felt.everywhere ? "over" : felt.at_a_switch ? "near" : "");
     this._figures.replaceChildren(
       this._figure(period.count, thousands(today.stalls), startUp),
       this._figure("Time Held Up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
       this._figure("Longest Stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
+      feltFigure,
       cost);
     this._today = today;
     this._shownCount = this._pageSize || Infinity;
@@ -1935,6 +1961,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.doing ? el("span", { class: "doing" }, row.stall.doing) : null,
           row.stall.working ? el("span", { class: "tag working", title: row.stall.working.id }, `on ${row.stall.working.name}`) : null,
+          row.stall.why ? el("span", { class: "why" }, row.stall.why) : null,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
           row.stall.cleared ? el("span", { class: "tag" }, `memory cleared ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.workers ? el("span", { class: "tag" }, `workers busy, ${row.stall.waiting} jobs waiting`)
