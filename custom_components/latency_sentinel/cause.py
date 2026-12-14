@@ -2,14 +2,16 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.7 (2026-12-14)
 
 """What Home Assistant was running when it stalled.
 
 A snapshot is the event loop thread's stack at one moment, innermost
-first, kept as file, line and function names only (rule CAUSE-04). The
-cause is the integration whose code is innermost in it, and the
-library when a library's code is innermost (rule CAUSE-02).
+first, kept as file, line and function names only (rule CAUSE-04), and
+the one name it reads beyond them: the entity or service call the held
+code was working on (rule CAUSE-09). The cause is the integration whose
+code is innermost in it, and the library when a library's code is
+innermost (rule CAUSE-02).
 
 A pile-up is named differently: no one piece of work held the loop, so
 the cause is whose work was waiting its turn, read from what each
@@ -25,6 +27,9 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
+
+from homeassistant.core import ServiceCall
+from homeassistant.helpers.entity import Entity
 
 # The deepest a snapshot goes; a stack deeper than this is cut off at
 # its outer end, which holds only the event loop's own machinery.
@@ -50,6 +55,10 @@ class Cause:
     library: str | None
     where: tuple[str, ...]
     snapshots: int
+    # The entity or service call the held code was working on, as
+    # "entity:<entity_id>" or "service:<domain>.<service>"; None when
+    # none was found (rule CAUSE-09).
+    working_on: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the cause as plain data, unknown said as unknown
@@ -59,6 +68,7 @@ class Cause:
             "library": self.library,
             "where": list(self.where),
             "snapshots": self.snapshots,
+            "working_on": self.working_on,
         }
 
 
@@ -82,17 +92,64 @@ def take_snapshot(thread_id: int) -> list[Frame]:
     It reads the code objects' names and line numbers and nothing else:
     no source lines, no values (rule CAUSE-04).
     """
-    return snapshot_of(sys._current_frames().get(thread_id))
+    return snapshot_of(sys._current_frames().get(thread_id), working=True)
 
 
-def snapshot_of(frame: Any) -> list[Frame]:
-    """A stack from its innermost frame, names only (rule CAUSE-04)."""
+# A snapshot carries what the held code was working on as one more line
+# at its outer end, in this file's name, taken out again when the cause
+# is named (rule CAUSE-09).
+WORKING_ON = "<working on>"
+# The names a frame keeps the entity or the service call under.
+ENTITY_NAMES = ("self",)
+CALL_NAMES = ("call", "service", "service_call")
+
+
+def snapshot_of(frame: Any, working: bool = False) -> list[Frame]:
+    """A stack from its innermost frame, names only (rule CAUSE-04); with
+    `working`, the entity or service call it was working on after it
+    (rule CAUSE-09)."""
     frames: list[Frame] = []
+    first = frame
     while frame is not None and len(frames) < SNAPSHOT_DEPTH:
         code = frame.f_code
         frames.append((code.co_filename, frame.f_lineno or 0, code.co_name))
         frame = frame.f_back
+    if working and (subject := working_on(first)) is not None:
+        frames.append((WORKING_ON, 0, subject))
     return frames
+
+
+def working_on(frame: Any) -> str | None:
+    """The entity or service call the innermost frame that holds one was
+    working on (rule CAUSE-09): an entity by its entity ID, a service call
+    by its domain and service. Only an integration's own frames are read,
+    and only those names: never the service's data, a command or any
+    other value. Read from the watchdog's thread while the loop is held;
+    anything unexpected is passed over."""
+    depth = 0
+    while frame is not None and depth < SNAPSHOT_DEPTH:
+        depth += 1
+        code = frame.f_code
+        # Only an integration's own code is read; its file is under a
+        # components folder, which a test of the name alone tells apart.
+        if "components" not in code.co_filename:
+            frame = frame.f_back
+            continue
+        names = code.co_varnames
+        try:
+            if "self" in names:
+                found = frame.f_locals.get("self")
+                if isinstance(found, Entity) and isinstance(entity_id := found.entity_id, str):
+                    return f"entity:{entity_id}"
+            for name in CALL_NAMES:
+                if name in names:
+                    call = frame.f_locals.get(name)
+                    if isinstance(call, ServiceCall):
+                        return f"service:{call.domain}.{call.service}"
+        except Exception:  # noqa: BLE001 - a frame that cannot be read names nothing
+            return None
+        frame = frame.f_back
+    return None
 
 
 def short_path(filename: str) -> str:
@@ -143,6 +200,10 @@ def name_cause(snapshots: list[list[Frame]]) -> Cause:
     start of the stall (rule CAUSE-02). No snapshot, or none showing an
     integration, is said as unknown (rule CAUSE-05).
     """
+    working = Counter(
+        frame[2] for snapshot in snapshots for frame in snapshot[-1:] if frame[0] == WORKING_ON
+    )
+    snapshots = [[frame for frame in snapshot if frame[0] != WORKING_ON] for snapshot in snapshots]
     snapshots = [snapshot for snapshot in snapshots if snapshot]
     if not snapshots:
         return UNKNOWN
@@ -157,7 +218,10 @@ def name_cause(snapshots: list[list[Frame]]) -> Cause:
     if doing is not None and doing not in kept:
         kept.append(doing)
     where = tuple(f"{short_path(filename)}:{line} in {function}" for filename, line, function in kept)
-    return Cause(integration, library_of(first), where, len(snapshots))
+    # The entity or service call seen most often across the snapshots
+    # (rule CAUSE-09).
+    subject = working.most_common(1)[0][0] if working else None
+    return Cause(integration, library_of(first), where, len(snapshots), subject)
 
 
 def own_outermost(frames: list[Frame], integration: str | None) -> Frame | None:

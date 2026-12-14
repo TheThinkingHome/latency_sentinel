@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.4 (2026-12-08)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.7 (2026-12-14)
 
 """The budget: the processor time Latency Sentinel may use.
 
@@ -57,6 +57,13 @@ STEP_BACK_AFTER_SECONDS = 3600
 # (rule BUD-04).
 COARSER_LOOKS = (0.15, 0.2)
 
+# The first step, before any detection gives way: the recorder and the
+# worker threads looked at once a second while nothing waits, and every
+# look while something does (rule BUD-09).
+WATCHING_KIND = "watching"
+WATCHING_EVERY_LOOK = "every look"
+WATCHING_QUIETER = "once a second while quiet"
+
 # Steps kept for the diagnostics download, the newest last.
 STEPS_LISTED = 100
 
@@ -75,12 +82,13 @@ class Rung:
 
 
 def ladder(full_detail: list[str]) -> list[Rung]:
-    """The steps in the order they are taken: the kinds not kept at full
-    detail first, then those kept; within each, the built-in order
+    """The steps in the order they are taken: the lighter watch on the
+    recorder and the workers first (rule BUD-09); then the kinds not kept
+    at full detail, then those kept; within each, the built-in order
     (rule BUD-03)."""
     order = [kind for kind in DETECTION_KINDS if kind not in full_detail]
     order += [kind for kind in DETECTION_KINDS if kind in full_detail]
-    rungs: list[Rung] = []
+    rungs: list[Rung] = [Rung(WATCHING_KIND, WATCHING_QUIETER)]
     for kind in order:
         if kind == DETECTION_AUTOMATIONS:
             rungs += [Rung(kind, AUTOMATIONS_STALLED_ONLY), Rung(kind, AUTOMATIONS_PAUSED)]
@@ -101,6 +109,7 @@ class BudgetStep:
     automations: str
     seconds_per_hour: float
     used_percent: float
+    watching: str = WATCHING_EVERY_LOOK
 
     @property
     def local_date(self) -> str:
@@ -115,6 +124,7 @@ class BudgetStep:
             "level": self.level,
             "look_seconds": self.look_seconds,
             "automation_timing": self.automations,
+            "watching": self.watching,
             "seconds_per_hour": round(self.seconds_per_hour, 3),
             "budget_used_percent": round(self.used_percent, 1),
         }
@@ -170,6 +180,13 @@ class Budget:
         return float(looks[-1]) if looks else LOOK_SECONDS
 
     @property
+    def watching(self) -> str:
+        """How the recorder and the worker threads are looked at for the
+        current step (rule BUD-09)."""
+        quieter = any(rung.kind == WATCHING_KIND for rung in self.rungs[: self.level])
+        return WATCHING_QUIETER if quieter else WATCHING_EVERY_LOOK
+
+    @property
     def automations(self) -> str:
         """How much automation timing the current step leaves."""
         modes = [rung.setting for rung in self.rungs[: self.level] if rung.kind == DETECTION_AUTOMATIONS]
@@ -188,6 +205,7 @@ class Budget:
             "ladder": [f"{rung.kind}: {rung.setting}" for rung in self.rungs],
             "look_seconds": self.look_seconds,
             "automation_timing": self.automations,
+            "watching": self.watching,
             "steps_today": [step.as_dict() for step in self.steps_today[-STEPS_LISTED:]],
         }
 
@@ -313,12 +331,13 @@ class Budget:
         current step."""
         look = self.look_seconds
         self.watch.watchdog.look_seconds = None if look == LOOK_SECONDS else look
+        self.watch.watchdog.quieter = self.watching == WATCHING_QUIETER
         self.watch.automations.set_mode(self.automations)
 
     def _record(self, happened: str) -> BudgetStep:
         return BudgetStep(
             dt_util.utcnow(), happened, self.level, self.look_seconds, self.automations,
-            self.measured_per_hour or 0.0, self.used_percent or 0.0,
+            self.measured_per_hour or 0.0, self.used_percent or 0.0, self.watching,
         )
 
     @callback

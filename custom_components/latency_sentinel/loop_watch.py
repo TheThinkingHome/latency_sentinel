@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.7 (2026-12-13)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.7 (2026-12-14)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -72,7 +72,7 @@ from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch
-from .responses import ResponseWatch
+from .responses import Answer, ResponseDay, ResponseWatch
 from .updates import UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
 
@@ -118,13 +118,13 @@ class Stall:
         return StoredStall(
             self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
             cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
-            self.cleared_seconds, self.waiting_peak,
+            self.cleared_seconds, self.waiting_peak, cause.working_on,
         )
 
     @classmethod
     def from_stored(cls, stored: StoredStall) -> Stall:
         """A stall read back from the database."""
-        cause = Cause(stored.integration, stored.library, tuple(stored.where), stored.snapshots)
+        cause = Cause(stored.integration, stored.library, tuple(stored.where), stored.snapshots, stored.working_on)
         return cls(
             datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by,
             stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
@@ -802,6 +802,34 @@ class LoopWatch:
             return await self.hass.async_add_executor_job(use, unwritten)
         async with self._write_lock:
             return await self.database.async_with_runs(since, until, unwritten, use)
+
+    async def async_with_period_answers(
+        self, since: datetime, until: datetime, use: Callable[[list[Answer]], T]
+    ) -> T:
+        """Every answer to a command sent in a period, oldest first, those
+        written then those not yet, handed to `use` in a worker thread
+        (rule DASH-20)."""
+        low, high = dt_util.as_utc(since), dt_util.as_utc(until)
+        unwritten = [a for a in self.responses.unwritten if low <= datetime.fromisoformat(a.sent_utc) <= high]
+        if self.database is None or not self.database.is_open:
+            return await self.hass.async_add_executor_job(use, unwritten)
+        async with self._write_lock:
+            return await self.database.async_with_answers(since, until, unwritten, use)
+
+    async def async_period_answer_days(self, first: date, last: date) -> list[ResponseDay]:
+        """Each integration's answers for each day from `first` to `last`.
+        The days still held here are the most complete, so they replace
+        the file's copy of the same day (rule DASH-20)."""
+        held = {
+            (day.local_date, day.integration): day
+            for day in self.responses.snapshot()
+            if first.isoformat() <= day.local_date <= last.isoformat()
+        }
+        written: list[ResponseDay] = []
+        if self.database is not None and self.database.is_open:
+            async with self._write_lock:
+                written = await self.database.async_load_answer_days_between(first, last)
+        return [*(day for day in written if (day.local_date, day.integration) not in held), *held.values()]
 
     async def async_period_steps(self, since: datetime, until: datetime) -> list[BudgetStep]:
         """The budget's steps in a period, oldest first (rule DASH-18)."""

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.7 (2026-12-13)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.7 (2026-12-14)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -109,6 +109,9 @@ OWNERS_READ = 200
 # Whether the recorder has stopped is asked once every so many looks,
 # about once a second (rule LOOP-14).
 STOPPED_CHECK_LOOKS = 10
+# On the budget's first step, the recorder and the worker threads are
+# looked at on one look in this many while nothing waits (rule BUD-09).
+QUIET_EVERY_LOOKS = 10
 QUEUE_ATTRIBUTE = "_ready"
 
 type PileUp = tuple[float, int, list[tuple[str, int]]]
@@ -274,6 +277,9 @@ class Watchdog:
         # The look the budget asks for; None is the finest, LOOK_SECONDS.
         # Read by the thread at each look (rule BUD-04).
         self.look_seconds: float | None = None
+        # Set by the budget: the recorder and the workers looked at once a
+        # second while nothing waits (rule BUD-09).
+        self.quieter = False
 
     @property
     def look(self) -> float:
@@ -369,6 +375,8 @@ class Watchdog:
         since_full = 0
         last_full_look = last_full_look_before = previous_look
         skipped_before = False
+        quiet_turn = 0
+        workers_looked = previous_look
         while not stopping[0]:
             look = self.look
             held_after = HELD_LOOK_SECONDS * look / LOOK_SECONDS
@@ -477,16 +485,26 @@ class Watchdog:
                 if piled is not None and not self._report_piled(piled):
                     return
             workers_from = clock()
+            # On the budget's first step, a quiet look leaves the workers
+            # and the recorder alone unless a wait has begun (rule BUD-09).
+            quiet_turn = quiet_turn + 1 if quiet_turn + 1 < QUIET_EVERY_LOOKS else 0
+            every = not self.quieter or quiet_turn == 0
             workers = self.workers
             if workers is None:
-                self._watch_workers()
-            else:
-                busy = workers.look(now, previous_look, gap >= held_after)
+                if every:
+                    self._watch_workers()
+            elif every or workers.sightings:
+                busy = workers.look(now, workers_looked, gap >= held_after)
+                workers_looked = now
                 if busy is not None and not self._report_workers(busy):
                     return
             recorder_from = clock()
             recorder = self.recorder
-            if recorder is not None and not self._watch_recorder(recorder, gap >= held_after):
+            if (
+                recorder is not None
+                and (every or recorder.going or recorder.in_line)
+                and not self._watch_recorder(recorder, gap >= held_after)
+            ):
                 return
             recorder_to = clock()
             callback_seen = callback is not None

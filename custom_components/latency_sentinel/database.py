@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-13)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-14)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -53,8 +53,11 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # trigger to start is "at most"; layout 10 keeps how much work was
 # waiting its turn in a pile-up; layout 11 keeps each integration's
 # updates for each day; layout 12 keeps each answer from Device Sentinel
-# and each integration's answers for each day.
-LAYOUT_VERSION = 12
+# and each integration's answers for each day; layout 13 keeps how the
+# recorder and the worker threads were watched at each budget step, and
+# where a stall held each answer; layout 14 keeps the entity or service
+# call each stall was working on.
+LAYOUT_VERSION = 14
 
 T = TypeVar("T")
 
@@ -81,7 +84,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     snapshots INTEGER NOT NULL,
     look_seconds REAL,
     cleared_seconds REAL,
-    waiting_peak INTEGER
+    waiting_peak INTEGER,
+    working_on TEXT
 );
 CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
 CREATE TABLE IF NOT EXISTS daily_totals (
@@ -137,7 +141,8 @@ CREATE TABLE IF NOT EXISTS budget_steps (
     look_seconds REAL NOT NULL,
     automation_timing TEXT NOT NULL,
     seconds_per_hour REAL NOT NULL,
-    budget_used_percent REAL NOT NULL
+    budget_used_percent REAL NOT NULL,
+    watching TEXT NOT NULL DEFAULT 'every look'
 );
 CREATE INDEX IF NOT EXISTS budget_steps_by_date ON budget_steps (local_date);
 CREATE TABLE IF NOT EXISTS events (
@@ -179,7 +184,9 @@ CREATE TABLE IF NOT EXISTS answers (
     from_set_message INTEGER NOT NULL,
     upstream_down TEXT NOT NULL,
     late INTEGER NOT NULL,
-    told INTEGER NOT NULL
+    told INTEGER NOT NULL,
+    home_held_ms INTEGER,
+    answer_held_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS answers_by_date ON answers (local_date);
 CREATE TABLE IF NOT EXISTS answer_days (
@@ -228,6 +235,9 @@ class StoredStall:
     # None for any other stall, or one kept before layout 10
     # (rule LOOP-12).
     waiting_peak: int | None = None
+    # The entity or service call it was working on; None when none was
+    # found, or for a stall kept before layout 14 (rule CAUSE-09).
+    working_on: str | None = None
     # For a period's list, where it was as the file keeps it, read into
     # lines only for the stalls listed (rule DASH-06).
     where_kept: str | None = None
@@ -305,6 +315,26 @@ def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE stalls ADD COLUMN cleared_seconds REAL")
     if "waiting_peak" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN waiting_peak INTEGER")
+    if "working_on" not in columns:
+        connection.execute("ALTER TABLE stalls ADD COLUMN working_on TEXT")
+
+
+def _bring_answers_up_to_date(connection: sqlite3.Connection) -> None:
+    """An older layout's answers given where a stall held them, left
+    empty: not known before layout 13 (rule STOR-10)."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(answers)")}
+    for name in ("home_held_ms", "answer_held_ms"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE answers ADD COLUMN {name} INTEGER")  # nosec B608
+
+
+def _bring_steps_up_to_date(connection: sqlite3.Connection) -> None:
+    """An older layout's budget steps given how the recorder and the
+    worker threads were watched: every look, the only way before
+    layout 13 (rule STOR-10)."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_steps)")}
+    if "watching" not in columns:
+        connection.execute("ALTER TABLE budget_steps ADD COLUMN watching TEXT NOT NULL DEFAULT 'every look'")
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
@@ -381,6 +411,8 @@ class StallDatabase:
                 connection.execute("BEGIN")
                 _bring_runs_up_to_date(connection)
                 _bring_stalls_up_to_date(connection)
+                _bring_steps_up_to_date(connection)
+                _bring_answers_up_to_date(connection)
                 connection.execute("UPDATE meta SET value = ? WHERE key = 'layout'", (str(LAYOUT_VERSION),))
                 connection.execute("COMMIT")
             saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
@@ -432,10 +464,10 @@ class StallDatabase:
         """Read one day's stalls back, oldest first (rule STOR-08)."""
         connection = self._open_connection()
         return [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak FROM stalls"
+                " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on FROM stalls"
                 " WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
@@ -445,10 +477,10 @@ class StallDatabase:
         """Read one day's budget steps back, oldest first (rule BUD-07)."""
         connection = self._open_connection()
         return [
-            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6])
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7])
             for r in connection.execute(
                 "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-                " budget_used_percent FROM budget_steps WHERE local_date = ? ORDER BY id",
+                " budget_used_percent, watching FROM budget_steps WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -463,12 +495,12 @@ class StallDatabase:
             for stall in batch.stalls:
                 connection.execute(
                     "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
-                    " library, where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " library, where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
-                        stall.look_seconds, stall.cleared_seconds, stall.waiting_peak,
+                        stall.look_seconds, stall.cleared_seconds, stall.waiting_peak, stall.working_on,
                     ),
                 )
                 connection.execute(
@@ -511,10 +543,11 @@ class StallDatabase:
             for step in batch.steps:
                 connection.execute(
                     "INSERT INTO budget_steps (local_date, at_utc, happened, level, look_seconds,"
-                    " automation_timing, seconds_per_hour, budget_used_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    " automation_timing, seconds_per_hour, budget_used_percent, watching)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         step.local_date, step.at.isoformat(), step.happened, step.level, step.look_seconds,
-                        step.automations, step.seconds_per_hour, step.used_percent,
+                        step.automations, step.seconds_per_hour, step.used_percent, step.watching,
                     ),
                 )
             for happening in batch.happenings:
@@ -540,12 +573,14 @@ class StallDatabase:
                 connection.execute(
                     "INSERT INTO answers (local_date, sent_utc, entity_id, device_id, integration, service, outcome,"
                     " sent_by, home_ms, device_ms, usual_ms, waited_ms, held_ms, held_by, from_set_message,"
-                    " upstream_down, late, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " upstream_down, late, told, home_held_ms, answer_held_ms)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         answer.local_date, answer.sent_utc, answer.entity_id, answer.device_id, answer.integration,
                         answer.service, answer.outcome, answer.who, answer.home_ms, answer.device_ms,
                         answer.usual_ms, answer.waited_ms, answer.held_ms, answer.held_by,
                         int(answer.from_set_message), answer.upstream_down, int(answer.late), int(answer.told),
+                        answer.home_held_ms, answer.answer_held_ms,
                     ),
                 )
             for answers in batch.answer_days:
@@ -677,16 +712,25 @@ class StallDatabase:
         """One day's answers from Device Sentinel for each integration,
         read back in a worker thread (rules LOOP-17, STOR-08)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_answer_days_sync, local_date.isoformat())
+            day = local_date.isoformat()
+            return await self.hass.async_add_executor_job(self._load_answer_days_sync, day, day)
 
-    def _load_answer_days_sync(self, local_date: str) -> list[ResponseDay]:
+    async def async_load_answer_days_between(self, first: date, last: date) -> list[ResponseDay]:
+        """Each integration's answers for each day from `first` to `last`,
+        read in a worker thread for the Devices view (rule DASH-20)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(
+                self._load_answer_days_sync, first.isoformat(), last.isoformat()
+            )
+
+    def _load_answer_days_sync(self, first: str, last: str) -> list[ResponseDay]:
         if self._connection is None:
             return []
         rows = self._connection.execute(
             "SELECT local_date, integration, events, paired, confirmed, no_response, failed, superseded, touched,"
             " touched_under_half_second, touched_half_to_one_second, touched_one_second_or_more, told, device_ms"
-            " FROM answer_days WHERE local_date = ?",
-            (local_date,),
+            " FROM answer_days WHERE local_date BETWEEN ? AND ? ORDER BY local_date",
+            (first, last),
         ).fetchall()
         found = []
         for row in rows:
@@ -721,10 +765,10 @@ class StallDatabase:
             return since <= datetime.fromisoformat(at) <= until
 
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10], r[11])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10], r[12], r[11])
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " snapshots, look_seconds, cleared_seconds, waiting_peak, where_lines FROM stalls"
+                " snapshots, look_seconds, cleared_seconds, waiting_peak, where_lines, working_on FROM stalls"
                 " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
@@ -755,6 +799,37 @@ class StallDatabase:
             (first, last, AUTOMATIONS_PAUSED),
         ).fetchone() is not None
         return PeriodRecord(stalls, runs, happenings, paused)
+
+    async def async_with_answers(
+        self, since: datetime, until: datetime, more: list[Answer], use: Callable[[list[Answer]], T]
+    ) -> T:
+        """Every answer to a command sent from `since` to `until`, oldest
+        first, with `more` after them, handed to `use` in a worker thread;
+        only what `use` makes comes back (rule DASH-20)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(
+                lambda: use([*self._load_answers_sync(since, until), *more])
+            )
+
+    def _load_answers_sync(self, since: datetime, until: datetime) -> list[Answer]:
+        connection = self._open_connection()
+        first = dt_util.as_local(since).date().isoformat()
+        last = dt_util.as_local(until).date().isoformat()
+        low, high = dt_util.as_utc(since), dt_util.as_utc(until)
+        found = []
+        for r in connection.execute(
+            "SELECT local_date, sent_utc, entity_id, device_id, integration, service, outcome, sent_by, home_ms,"
+            " device_ms, usual_ms, waited_ms, held_ms, held_by, from_set_message, upstream_down, late, told,"
+            " home_held_ms, answer_held_ms FROM answers WHERE local_date BETWEEN ? AND ? ORDER BY id",
+            (first, last),
+        ):
+            answer = Answer(
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13],
+                bool(r[14]), r[15], bool(r[16]), bool(r[17]), r[18], r[19],
+            )
+            if low <= datetime.fromisoformat(answer.sent_utc) <= high:
+                found.append(answer)
+        return found
 
     async def async_with_runs(
         self, since: datetime, until: datetime, more: list[AutomationRun], use: Callable[[list[AutomationRun]], T]
@@ -795,10 +870,10 @@ class StallDatabase:
         first = dt_util.as_local(since).date().isoformat()
         last = dt_util.as_local(until).date().isoformat()
         steps = [
-            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6])
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7])
             for r in connection.execute(
                 "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-                " budget_used_percent FROM budget_steps WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                " budget_used_percent, watching FROM budget_steps WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
         ]
@@ -845,9 +920,9 @@ class StallDatabase:
         connection = self._open_connection()
         row = connection.execute(
             "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-            " budget_used_percent FROM budget_steps ORDER BY id DESC LIMIT 1"
+            " budget_used_percent, watching FROM budget_steps ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        return BudgetStep(datetime.fromisoformat(row[0]), row[1], row[2], row[3], row[4], row[5], row[6]) if row else None
+        return BudgetStep(datetime.fromisoformat(row[0]), row[1], row[2], row[3], row[4], row[5], row[6], row[7]) if row else None
 
     async def async_last_budget_step(self) -> BudgetStep | None:
         """Read the last budget step recorded in a worker thread

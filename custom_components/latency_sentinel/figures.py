@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.7 (2026-12-14)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -20,12 +20,15 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from awesomeversion import AwesomeVersion, AwesomeVersionException
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
 from . import commands, events, responses, updates
 from .automations import AutomationRun
+from .responses import Answer, ResponseDay
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS
 from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN
@@ -541,6 +544,9 @@ async def async_period(
         "causes": built["causes"],
         "libraries": built["libraries"],
         "doings": built["doings"],
+        # What each stall was working on, by the name Home Assistant
+        # shows (rule CAUSE-09).
+        "working_on": [working_on_name(hass, subject) for subject in built["working_on"]],
         "automations": built["automations"],
         "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names),
@@ -670,6 +676,203 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------ devices
+
+# Device Sentinel's domain, and the first version whose answers carry
+# all the Devices view shows (rule DASH-20).
+DEVICE_SENTINEL = "device_sentinel"
+DEVICE_SENTINEL_FROM = "0.31.6"
+DEVICE_SENTINEL_URL = "https://github.com/TheThinkingHome/device_sentinel"
+# A device's answers a reply lists at most, newest first.
+ANSWERS_LISTED_AT_MOST = 500
+
+
+def _median(values: list[int]) -> int | None:
+    return round(statistics.median(values)) if values else None
+
+
+async def async_device_sentinel(hass: HomeAssistant) -> dict[str, Any]:
+    """Whether Device Sentinel is set up here, at a version whose answers
+    the Devices view can show (rule DASH-20)."""
+    version: str | None = None
+    if hass.config_entries.async_entries(DEVICE_SENTINEL):
+        try:
+            version = str((await async_get_integration(hass, DEVICE_SENTINEL)).version or "") or None
+        except IntegrationNotFound:
+            version = None
+    ready = False
+    if version is not None:
+        try:
+            ready = bool(AwesomeVersion(version) >= AwesomeVersion(DEVICE_SENTINEL_FROM))
+        except AwesomeVersionException:
+            ready = False
+    return {"version": version, "ready": ready, "needed": DEVICE_SENTINEL_FROM, "url": DEVICE_SENTINEL_URL}
+
+
+def _device_key(answer: Answer) -> str:
+    """A device by its id in Home Assistant, or by its entity when it has
+    none."""
+    return answer.device_id or answer.entity_id
+
+
+def _totals(days: list[ResponseDay]) -> list[dict[str, Any]]:
+    """Each integration's answers over the days, from the daily counts,
+    most answers first (rule DASH-20)."""
+    by: dict[str, ResponseDay] = {}
+    times: dict[str, list[int]] = {}
+    for day in days:
+        total = by.setdefault(day.integration, ResponseDay(integration=day.integration))
+        total.add(day)
+        times.setdefault(day.integration, []).extend(day.device_ms)
+    found = [
+        {
+            "integration": integration,
+            "answers": total.events,
+            "typical_ms": _median(times[integration]),
+            "no_answer": total.no_response,
+            "failed": total.failed,
+            "held_under_half_second": total.touched_under_half_second,
+            "held_half_to_one_second": total.touched_half_to_one_second,
+            "held_one_second_or_more": total.touched_one_second_or_more,
+        }
+        for integration, total in by.items()
+    ]
+    found.sort(key=lambda t: (-by[str(t["integration"])].events, str(t["integration"])))
+    return found
+
+
+def _build_devices(answers: list[Answer]) -> list[dict[str, Any]]:
+    """One row for each device that got commands, slowest first (rule
+    DASH-20). Run in a worker thread."""
+    by: dict[str, list[Answer]] = {}
+    for answer in answers:
+        by.setdefault(_device_key(answer), []).append(answer)
+    rows: list[dict[str, Any]] = []
+    order: dict[str, int | None] = {}
+    for key, own in by.items():
+        device = [a.device_ms for a in own if a.device_ms is not None]
+        order[key] = _median(device)
+        rows.append({
+            "device": key,
+            "device_id": own[-1].device_id,
+            "entity_id": own[-1].entity_id,
+            "integration": own[-1].integration,
+            "commands": len(own),
+            "typical_ms": _median(device),
+            "longest_ms": max(device) if device else None,
+            "home_typical_ms": _median([a.home_ms for a in own]),
+            "held": sum(1 for a in own if a.held_ms),
+            "no_answer": sum(1 for a in own if a.outcome == responses.NO_RESPONSE),
+            "failed": sum(1 for a in own if a.outcome == responses.FAILED),
+            "last_sent": own[-1].sent_utc,
+        })
+    rows.sort(key=lambda r: (order[r["device"]] is None, -(order[r["device"]] or 0), r["device"]))
+    return rows
+
+
+def _device_names(hass: HomeAssistant, rows: list[dict[str, Any]]) -> None:
+    """Each device by the name Home Assistant shows, with the page it
+    opens on (rules DASH-04, DASH-15)."""
+    devices = dr.async_get(hass)
+    for row in rows:
+        found = devices.async_get(row["device_id"]) if row["device_id"] else None
+        if found is not None:
+            row["name"] = found.name_by_user or found.name or row["entity_id"]
+            row["link"] = f"/config/devices/device/{found.id}"
+        else:
+            state = hass.states.get(row["entity_id"])
+            row["name"] = str(state.attributes.get("friendly_name") or row["entity_id"]) if state else row["entity_id"]
+            row["link"] = None
+
+
+async def async_devices(
+    hass: HomeAssistant, watch: LoopWatch, period: str = "today", day: str | None = None
+) -> dict[str, Any]:
+    """Each integration's answers from Device Sentinel in a period, from
+    the daily counts, then one row for each device that got commands,
+    slowest first (rule DASH-20). Read only when the Devices view asks
+    (rule DASH-02)."""
+    period, wanted, since, until, now = _window(period, day)
+    first, last = dt_util.as_local(since).date(), dt_util.as_local(until).date()
+    days = await watch.async_period_answer_days(first, last)
+    rows = await watch.async_with_period_answers(since, until, _build_devices)
+    totals = _totals(days)
+    names = await async_names(hass, {t["integration"] for t in totals} | {r["integration"] for r in rows})
+    for total in totals:
+        total["name"] = names.get(total["integration"], total["integration"])
+    for row in rows:
+        row["integration_name"] = names.get(row["integration"], row["integration"])
+    _device_names(hass, rows)
+    return {
+        "period": period,
+        **_steps(period, wanted, now),
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        # The daily counts run from midnight to midnight, so over the
+        # last 24 hours they cover yesterday and today whole.
+        "totals_from": first.isoformat(),
+        "totals_to": last.isoformat(),
+        "device_sentinel": await async_device_sentinel(hass),
+        "totals": totals,
+        "devices": rows,
+    }
+
+
+def _answer_row(answer: Answer) -> dict[str, Any]:
+    """One answer, with the parts of its bar: Home Assistant's own part,
+    a stall's hold and the device's time. Where a stall held it is not
+    known for answers kept before, so their hold is not shown apart."""
+    known = answer.home_held_ms is not None
+    stall = (answer.home_held_ms or 0) + (answer.answer_held_ms or 0) if known else None
+    return {
+        "sent": answer.sent_utc,
+        "entity_id": answer.entity_id,
+        "who": answer.who,
+        "service": answer.service,
+        "outcome": answer.outcome,
+        "home_ms": max(answer.home_ms - (answer.home_held_ms or 0), 0) if known else answer.home_ms,
+        "stall_ms": stall,
+        "held_ms": answer.held_ms,
+        "held_by": answer.held_by,
+        "device_ms": answer.device_ms,
+        "usual_ms": answer.usual_ms,
+        "waited_ms": answer.waited_ms,
+        "late": answer.late,
+        "upstream_down": answer.upstream_down,
+    }
+
+
+async def async_device_answers(
+    hass: HomeAssistant, watch: LoopWatch, device: str, period: str = "today", day: str | None = None
+) -> dict[str, Any]:
+    """One device's answers in a period, newest first, read when the
+    device is opened (rules DASH-02, DASH-20)."""
+    period, _wanted, since, until, _now = _window(period, day)
+
+    def build(answers: list[Answer]) -> dict[str, Any]:
+        own = [a for a in answers if _device_key(a) == device]
+        return {
+            "answers_total": len(own),
+            "answers": [_answer_row(a) for a in reversed(own[-ANSWERS_LISTED_AT_MOST:])],
+        }
+
+    built = await watch.async_with_period_answers(since, until, build)
+    domains = {a["held_by"] for a in built["answers"] if a["held_by"]}
+    domains |= {a["upstream_down"] for a in built["answers"] if a["upstream_down"]}
+    names = await async_names(hass, domains)
+    for answer in built["answers"]:
+        answer["held_by"] = names.get(answer["held_by"], answer["held_by"]) if answer["held_by"] else ""
+        answer["upstream_down"] = (
+            names.get(answer["upstream_down"], answer["upstream_down"]) if answer["upstream_down"] else ""
+        )
+    return {
+        "period": period,
+        "device": device,
+        "listed_at_most": ANSWERS_LISTED_AT_MOST,
+        **built,
+    }
+
+
 async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> dict[str, Any] | None:
     """One stall in full: where Home Assistant was held, how it was seen,
     and how long Python cleared memory inside it (rule DASH-18)."""
@@ -703,7 +906,21 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
         "cleared_seconds": stall.cleared_seconds,
         "waiting_peak": stall.waiting_peak,
         "waiting_owners": [{"name": names[owner], "count": count} for owner, count in owners],
+        "working_on": working_on_name(hass, stall.working_on) if stall.working_on else None,
     }
+
+
+def working_on_name(hass: HomeAssistant, subject: str) -> dict[str, str]:
+    """What a stall was working on, as Home Assistant shows it (rules
+    CAUSE-09, DASH-04): an entity by its name, with its entity ID beside
+    it; a service call by its domain and service."""
+    kind, _, value = subject.partition(":")
+    if kind == "entity":
+        state = hass.states.get(value)
+        found = er.async_get(hass).async_get(value)
+        name = (state.name if state is not None else None) or (found.name or found.original_name if found else None)
+        return {"name": str(name or value), "id": value}
+    return {"name": value, "id": value}
 
 
 def _add_links(hass: HomeAssistant, built: dict[str, Any]) -> None:
@@ -828,6 +1045,8 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
     automation_index: dict[str, int] = {}
     doings: list[str] = []
     doing_index: dict[str, int] = {}
+    working: list[str] = []
+    working_index: dict[str, int] = {}
 
     def index(table: list, lookup: dict, key: str, entry: Any) -> int:
         if key not in lookup:
@@ -871,6 +1090,9 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             index(doings, doing_index, doing, doing)
             if stall.seen_by != SEEN_BY_WORKERS and not stall.waiting_peak
             and (doing := doing_of(domain, stall.where_lines())) else -1,
+            # The entity or service call it was working on, or -1
+            # (rule CAUSE-09).
+            index(working, working_index, stall.working_on, stall.working_on) if stall.working_on else -1,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
@@ -901,6 +1123,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
         "causes": causes,
         "libraries": libraries,
         "doings": doings,
+        "working_on": working,
         "automations": [name for name, _ in automations],
         "automation_entities": [entity_id for _, entity_id in automations],
     }

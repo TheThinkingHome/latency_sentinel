@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/responses.py, Version: 0.0.7 (2026-12-13)
+# File: custom_components/latency_sentinel/responses.py, Version: 0.0.7 (2026-12-14)
 
 """Device Sentinel's measure of a device's answer (rule LOOP-17).
 
@@ -135,6 +135,10 @@ class Answer:
     upstream_down: str
     late: bool
     told: bool
+    # Where a stall held it: inside Home Assistant's part, and while the
+    # answer waited to be read. Not known for answers kept before.
+    home_held_ms: int | None = None
+    answer_held_ms: int | None = None
 
 
 class ResponseWatch:
@@ -320,6 +324,7 @@ class ResponseWatch:
         held = min(waiting, max(0.0, held - command.running))
         home = command.turn + command.running + held
         device: float | None = None
+        held_answer = 0.0
         if reported is not None:
             if set_message is not None:
                 device = (reported - set_message).total_seconds()
@@ -367,6 +372,7 @@ class ResponseWatch:
                 round(touched_seconds * 1000) if outcome == CONFIRMED and reported is not None else None,
                 touched if touched_seconds > 0 else "", set_message is not None,
                 str(data.get("upstream_down") or ""), late, tell,
+                round(held * 1000), round(held_answer * 1000) if device is not None else None,
             )
         )
         if not tell:
