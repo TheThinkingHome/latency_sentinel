@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.7 (2026-12-13)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -464,6 +464,7 @@ class Watchdog:
                 first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
                 snapshots = []
                 next_snapshot = 0.0
+            queue_from = clock()
             queue = self.queue
             # Nothing waiting and nothing watched, the usual look, costs a
             # length read and no more (rule LOOP-12).
@@ -475,6 +476,7 @@ class Watchdog:
                 piled = queue.look(now, previous_look, covered)
                 if piled is not None and not self._report_piled(piled):
                     return
+            workers_from = clock()
             workers = self.workers
             if workers is None:
                 self._watch_workers()
@@ -482,14 +484,19 @@ class Watchdog:
                 busy = workers.look(now, previous_look, gap >= held_after)
                 if busy is not None and not self._report_workers(busy):
                     return
+            recorder_from = clock()
             recorder = self.recorder
             if recorder is not None and not self._watch_recorder(recorder, gap >= held_after):
                 return
+            recorder_to = clock()
             callback_seen = callback is not None
             del loop_frame, callback
             parts.loop_clock += clocked - woke
             parts.reading_positions += read - clocked
             parts.walking_stack += walked - read
+            parts.queue += workers_from - queue_from
+            parts.workers += recorder_from - workers_from
+            parts.recorder += recorder_to - recorder_from
             if callback_seen:
                 parts.busy_looks += 1
             parts.overslept += max(gap - look, 0.0) if self.looks else 0.0
@@ -677,6 +684,9 @@ class LookParts:
     reading_positions: int = 0
     walking_stack: int = 0
     loop_clock: int = 0
+    queue: int = 0
+    workers: int = 0
+    recorder: int = 0
     awake: int = 0
     busy_looks: int = 0
     full_looks: int = 0
@@ -684,16 +694,24 @@ class LookParts:
 
     def as_dict(self, looks: int, processor_seconds: float) -> dict[str, Any]:
         """Each part per look, in microseconds. The rest of a look's
-        processor time is the thread going to sleep and waking."""
+        processor time is the thread going to sleep and waking; the rest
+        of its time awake is its own bookkeeping."""
         if not looks:
             return {}
         per_look = processor_seconds * 1e6 / looks
         awake = self.awake / 1e3 / looks
+        named = (
+            self.reading_positions + self.walking_stack + self.loop_clock + self.queue + self.workers + self.recorder
+        ) / 1e3 / looks
         return {
             "processor_per_look": round(per_look, 2),
             "reading_every_threads_position": round(self.reading_positions / 1e3 / looks, 2),
             "walking_the_loops_stack": round(self.walking_stack / 1e3 / looks, 2),
             "reading_the_loops_processor_clock": round(self.loop_clock / 1e3 / looks, 2),
+            "watching_the_queue": round(self.queue / 1e3 / looks, 2),
+            "watching_the_workers": round(self.workers / 1e3 / looks, 2),
+            "watching_the_recorder": round(self.recorder / 1e3 / looks, 2),
+            "the_rest_of_the_look": round(max(awake - named, 0.0), 2),
             "awake_in_python": round(awake, 2),
             "sleeping_and_waking": round(max(per_look - awake, 0.0), 2),
             "busy_looks_share": round(self.busy_looks / looks, 4),

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-13)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -36,6 +36,7 @@ from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .const import AUTOMATIONS_PAUSED, LOGGER
 from .events import Happening, happenings_from_rows
+from .responses import Answer, ResponseDay
 from .updates import UpdateDay, update_day_from_row
 
 FOLDER = "latency_sentinel"
@@ -51,8 +52,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # cleared out memory inside a stall; layout 9 keeps whether a run's
 # trigger to start is "at most"; layout 10 keeps how much work was
 # waiting its turn in a pile-up; layout 11 keeps each integration's
-# updates for each day.
-LAYOUT_VERSION = 11
+# updates for each day; layout 12 keeps each answer from Device Sentinel
+# and each integration's answers for each day.
+LAYOUT_VERSION = 12
 
 T = TypeVar("T")
 
@@ -158,6 +160,45 @@ CREATE TABLE IF NOT EXISTS update_days (
     usual_seconds REAL,
     PRIMARY KEY (local_date, integration)
 );
+CREATE TABLE IF NOT EXISTS answers (
+    id INTEGER PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    sent_utc TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    service TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    sent_by TEXT NOT NULL,
+    home_ms INTEGER NOT NULL,
+    device_ms INTEGER,
+    usual_ms INTEGER,
+    waited_ms INTEGER,
+    held_ms INTEGER,
+    held_by TEXT NOT NULL,
+    from_set_message INTEGER NOT NULL,
+    upstream_down TEXT NOT NULL,
+    late INTEGER NOT NULL,
+    told INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS answers_by_date ON answers (local_date);
+CREATE TABLE IF NOT EXISTS answer_days (
+    local_date TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    events INTEGER NOT NULL,
+    paired INTEGER NOT NULL,
+    confirmed INTEGER NOT NULL,
+    no_response INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    superseded INTEGER NOT NULL,
+    touched INTEGER NOT NULL,
+    touched_under_half_second INTEGER NOT NULL,
+    touched_half_to_one_second INTEGER NOT NULL,
+    touched_one_second_or_more INTEGER NOT NULL,
+    told INTEGER NOT NULL,
+    device_ms TEXT NOT NULL,
+    PRIMARY KEY (local_date, integration)
+);
 """
 
 
@@ -225,6 +266,8 @@ class Batch:
     steps: list[BudgetStep] = field(default_factory=list)
     happenings: list[Happening] = field(default_factory=list)
     update_days: list[UpdateDay] = field(default_factory=list)
+    answers: list[Answer] = field(default_factory=list)
+    answer_days: list[ResponseDay] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -493,6 +536,38 @@ class StallDatabase:
                         updates.longest_seconds, updates.total_seconds, updates.usual_seconds,
                     ),
                 )
+            for answer in batch.answers:
+                connection.execute(
+                    "INSERT INTO answers (local_date, sent_utc, entity_id, device_id, integration, service, outcome,"
+                    " sent_by, home_ms, device_ms, usual_ms, waited_ms, held_ms, held_by, from_set_message,"
+                    " upstream_down, late, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        answer.local_date, answer.sent_utc, answer.entity_id, answer.device_id, answer.integration,
+                        answer.service, answer.outcome, answer.who, answer.home_ms, answer.device_ms,
+                        answer.usual_ms, answer.waited_ms, answer.held_ms, answer.held_by,
+                        int(answer.from_set_message), answer.upstream_down, int(answer.late), int(answer.told),
+                    ),
+                )
+            for answers in batch.answer_days:
+                connection.execute(
+                    "INSERT INTO answer_days (local_date, integration, events, paired, confirmed, no_response,"
+                    " failed, superseded, touched, touched_under_half_second, touched_half_to_one_second,"
+                    " touched_one_second_or_more, told, device_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (local_date, integration) DO UPDATE SET events = excluded.events,"
+                    " paired = excluded.paired, confirmed = excluded.confirmed,"
+                    " no_response = excluded.no_response, failed = excluded.failed,"
+                    " superseded = excluded.superseded, touched = excluded.touched,"
+                    " touched_under_half_second = excluded.touched_under_half_second,"
+                    " touched_half_to_one_second = excluded.touched_half_to_one_second,"
+                    " touched_one_second_or_more = excluded.touched_one_second_or_more,"
+                    " told = excluded.told, device_ms = excluded.device_ms",
+                    (
+                        answers.local_date, answers.integration, answers.events, answers.paired, answers.confirmed,
+                        answers.no_response, answers.failed, answers.superseded, answers.touched_by_stall,
+                        answers.touched_under_half_second, answers.touched_half_to_one_second,
+                        answers.touched_one_second_or_more, answers.told, json.dumps(answers.device_ms),
+                    ),
+                )
             for day in batch.days:
                 connection.execute(
                     "INSERT INTO days (local_date, checks, lateness, processor_seconds) VALUES (?, ?, ?, ?)"
@@ -509,6 +584,8 @@ class StallDatabase:
             connection.execute("DELETE FROM daily_totals WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM days WHERE local_date < ?", (days_from,))
             connection.execute("DELETE FROM update_days WHERE local_date < ?", (days_from,))
+            connection.execute("DELETE FROM answers WHERE local_date < ?", (stalls_from,))
+            connection.execute("DELETE FROM answer_days WHERE local_date < ?", (days_from,))
             # The time of this write, kept in the file so it survives a
             # restart or a power cut (rule STOR-12).
             connection.execute(
@@ -559,6 +636,8 @@ class StallDatabase:
             "budget_steps_kept": connection.execute("SELECT COUNT(*) FROM budget_steps").fetchone()[0],
             "events_kept": connection.execute("SELECT COUNT(*) FROM events").fetchone()[0],
             "update_days_kept": connection.execute("SELECT COUNT(*) FROM update_days").fetchone()[0],
+            "answers_kept": connection.execute("SELECT COUNT(*) FROM answers").fetchone()[0],
+            "answer_days_kept": connection.execute("SELECT COUNT(*) FROM answer_days").fetchone()[0],
         }
 
     def _close_sync(self) -> None:
@@ -593,6 +672,38 @@ class StallDatabase:
             (local_date,),
         ).fetchall()
         return [update_day_from_row(row) for row in rows]
+
+    async def async_load_answer_days(self, local_date: date) -> list[ResponseDay]:
+        """One day's answers from Device Sentinel for each integration,
+        read back in a worker thread (rules LOOP-17, STOR-08)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_answer_days_sync, local_date.isoformat())
+
+    def _load_answer_days_sync(self, local_date: str) -> list[ResponseDay]:
+        if self._connection is None:
+            return []
+        rows = self._connection.execute(
+            "SELECT local_date, integration, events, paired, confirmed, no_response, failed, superseded, touched,"
+            " touched_under_half_second, touched_half_to_one_second, touched_one_second_or_more, told, device_ms"
+            " FROM answer_days WHERE local_date = ?",
+            (local_date,),
+        ).fetchall()
+        found = []
+        for row in rows:
+            try:
+                times = json.loads(row[13])
+            except ValueError:
+                times = []
+            found.append(
+                ResponseDay(
+                    local_date=row[0], integration=row[1], events=row[2], paired=row[3], confirmed=row[4],
+                    no_response=row[5], failed=row[6], superseded=row[7], touched_by_stall=row[8],
+                    touched_under_half_second=row[9], touched_half_to_one_second=row[10],
+                    touched_one_second_or_more=row[11], told=row[12],
+                    device_ms=[t for t in times if isinstance(t, int)] if isinstance(times, list) else [],
+                )
+            )
+        return found
 
     async def async_load_period(self, since: datetime, until: datetime) -> PeriodRecord:
         """Read what fell from `since` to `until` in a worker thread, for

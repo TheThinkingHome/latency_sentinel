@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/responses.py, Version: 0.0.6 (2026-12-13)
+# File: custom_components/latency_sentinel/responses.py, Version: 0.0.7 (2026-12-13)
 
 """Device Sentinel's measure of a device's answer (rule LOOP-17).
 
@@ -50,6 +50,13 @@ SAME_SEND_SECONDS = 2.0
 # command the device did not answer or refused (rule LOOP-17).
 TOLD_SECONDS = 1.0
 LINES_PER_DAY = 500
+# Answers waiting for the next write are at most this many; past it the
+# oldest are let go and counted, so a file that cannot be written does
+# not fill memory.
+UNWRITTEN_AT_MOST = 10_000
+# A stall's hold on an answer is counted by length: under the first,
+# up to the second, and the second or more.
+HOLD_LENGTHS = (0.5, 1.0)
 # The happening kept, and the outcomes Device Sentinel sends.
 RESPONSE = "device_response"
 KINDS = (RESPONSE,)
@@ -76,8 +83,11 @@ RECENT_SECONDS = 5.0
 
 @dataclass(slots=True)
 class ResponseDay:
-    """One integration's answers today, as Device Sentinel told them."""
+    """One integration's answers on one day, as Device Sentinel told
+    them, kept in the file for a year (rule STOR-06)."""
 
+    local_date: str = ""
+    integration: str = ""
     events: int = 0
     paired: int = 0
     confirmed: int = 0
@@ -85,8 +95,46 @@ class ResponseDay:
     failed: int = 0
     superseded: int = 0
     touched_by_stall: int = 0
+    touched_under_half_second: int = 0
+    touched_half_to_one_second: int = 0
+    touched_one_second_or_more: int = 0
     told: int = 0
     device_ms: list[int] = field(default_factory=list)
+
+    def add(self, other: ResponseDay) -> None:
+        """Another record of the same day added in, as after a restart."""
+        for name in (
+            "events", "paired", "confirmed", "no_response", "failed", "superseded", "touched_by_stall",
+            "touched_under_half_second", "touched_half_to_one_second", "touched_one_second_or_more", "told",
+        ):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+        self.device_ms = [*other.device_ms, *self.device_ms][-TIMES_KEPT:]
+
+
+@dataclass(slots=True)
+class Answer:
+    """One answer from Device Sentinel paired with its command, kept in
+    the file for 14 days (rules LOOP-17, STOR-06). Times in
+    milliseconds; None where it cannot be known."""
+
+    local_date: str
+    sent_utc: str
+    entity_id: str
+    device_id: str
+    integration: str
+    service: str
+    outcome: str
+    who: str
+    home_ms: int
+    device_ms: int | None
+    usual_ms: int | None
+    waited_ms: int | None
+    held_ms: int | None
+    held_by: str
+    from_set_message: bool
+    upstream_down: str
+    late: bool
+    told: bool
 
 
 class ResponseWatch:
@@ -108,6 +156,11 @@ class ResponseWatch:
         self._unsub: CALLBACK_TYPE | None = None
         self._unsub_settled: CALLBACK_TYPE | None = None
         self.today: dict[str, ResponseDay] = {}
+        self.today_date = dt_util.now().date().isoformat()
+        # Yesterday's counts until they are written.
+        self.finished: list[ResponseDay] = []
+        self.unwritten: list[Answer] = []
+        self.let_go = 0
         self.unpaired = 0
         self.dropped = 0
         self.unreadable = 0
@@ -148,9 +201,37 @@ class ResponseWatch:
         return self._unsub is not None
 
     def new_day(self) -> None:
-        """At midnight: today's counts start again."""
+        """At midnight: yesterday's counts wait to be written and today's
+        start again."""
+        today = dt_util.now().date().isoformat()
+        if today == self.today_date:
+            return
+        self.finished.extend(self.today.values())
         self.today = {}
+        self.today_date = today
         self.unpaired = self.dropped = self.unreadable = self.lines_today = 0
+
+    def restore(self, days: list[ResponseDay]) -> None:
+        """Today's counts read back after a restart (rule STOR-08)."""
+        for kept in days:
+            if kept.local_date != self.today_date:
+                continue
+            day = self.today.get(kept.integration)
+            if day is None:
+                self.today[kept.integration] = kept
+            else:
+                day.add(kept)
+
+    def snapshot(self) -> list[ResponseDay]:
+        """Every day's counts still to be written: yesterday's, if not yet
+        written, and today's so far."""
+        return [*self.finished, *self.today.values()]
+
+    def written(self, finished: int, answers: int) -> None:
+        """The first `finished` of yesterday's counts and the first
+        `answers` answers are in the file."""
+        del self.finished[:finished]
+        del self.unwritten[:answers]
 
     # ------------------------------------------------------- each command
 
@@ -213,7 +294,7 @@ class ResponseWatch:
         integration = str(data.get("integration") or "unknown")
         day = self.today.get(integration)
         if day is None:
-            day = self.today[integration] = ResponseDay()
+            day = self.today[integration] = ResponseDay(self.today_date, integration)
         day.events += 1
         if outcome == CONFIRMED:
             day.confirmed += 1
@@ -261,21 +342,43 @@ class ResponseWatch:
             touched, touched_seconds = stall_overlap(stalls, sent, reported)
         if touched_seconds > 0:
             day.touched_by_stall += 1
-        if outcome in (CONFIRMED, SUPERSEDED) and (device is None or device < TOLD_SECONDS):
-            return
-        if outcome == SUPERSEDED or self.lines_today >= LINES_PER_DAY:
-            return
-        self.lines_today += 1
-        day.told += 1
+            if touched_seconds < HOLD_LENGTHS[0]:
+                day.touched_under_half_second += 1
+            elif touched_seconds < HOLD_LENGTHS[1]:
+                day.touched_half_to_one_second += 1
+            else:
+                day.touched_one_second_or_more += 1
+        tell = not (
+            (outcome in (CONFIRMED, SUPERSEDED) and (device is None or device < TOLD_SECONDS))
+            or outcome == SUPERSEDED
+            or self.lines_today >= LINES_PER_DAY
+        )
         waited = (gave_up - sent).total_seconds() if gave_up is not None else None
         late = reported is not None and (reported - sent).total_seconds() > CONTEXT_SECONDS
         usual = data.get("usual_ms")
+        usual_ms = usual if isinstance(usual, int) and not isinstance(usual, bool) else None
+        who = command.who()
+        self._keep(
+            Answer(
+                dt_util.as_local(command.sent).date().isoformat(), dt_util.as_utc(sent).isoformat(), entity_id,
+                str(data.get("device_id") or ""), integration, str(data.get("service") or ""), outcome, who,
+                round(home * 1000), None if device is None else round(device * 1000), usual_ms,
+                None if waited is None else round(waited * 1000),
+                round(touched_seconds * 1000) if outcome == CONFIRMED and reported is not None else None,
+                touched if touched_seconds > 0 else "", set_message is not None,
+                str(data.get("upstream_down") or ""), late, tell,
+            )
+        )
+        if not tell:
+            return
+        self.lines_today += 1
+        day.told += 1
         detail = "|".join(
             (
-                entity_id, str(data.get("device_id") or ""), command.who(), outcome,
+                entity_id, str(data.get("device_id") or ""), who, outcome,
                 str(round(home * 1000)),
                 "" if device is None else str(round(device * 1000)),
-                str(usual) if isinstance(usual, int) and not isinstance(usual, bool) else "",
+                "" if usual_ms is None else str(usual_ms),
                 "" if waited is None else str(round(waited * 1000)),
                 touched if touched_seconds > 0 else "",
                 "1" if set_message is not None else "0",
@@ -287,6 +390,14 @@ class ResponseWatch:
         # Kept in UTC, as every other line is; Device Sentinel's times
         # carry the house's own offset.
         self.on_line(RESPONSE, integration, detail, dt_util.as_utc(until))
+
+    def _keep(self, answer: Answer) -> None:
+        """Keep an answer for the next write; the oldest let go past the
+        most kept."""
+        self.unwritten.append(answer)
+        if len(self.unwritten) > UNWRITTEN_AT_MOST:
+            del self.unwritten[0]
+            self.let_go += 1
 
     # ------------------------------------------------------------- figures
 
@@ -302,6 +413,9 @@ class ResponseWatch:
                 "failed": day.failed,
                 "superseded": day.superseded,
                 "touched_by_stall": day.touched_by_stall,
+                "touched_under_half_second": day.touched_under_half_second,
+                "touched_half_to_one_second": day.touched_half_to_one_second,
+                "touched_one_second_or_more": day.touched_one_second_or_more,
                 "told": day.told,
                 "device_ms_typical": round(statistics.median(day.device_ms)) if day.device_ms else None,
                 "device_ms_longest": max(day.device_ms) if day.device_ms else None,

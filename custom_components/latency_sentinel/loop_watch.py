@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.6 (2026-12-13)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.7 (2026-12-13)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -849,11 +849,18 @@ class LoopWatch:
             happenings = list(self.happenings.unwritten)
             update_days = self.updates.snapshot()
             finished = len(self.updates.finished)
+            answers = list(self.responses.unwritten)
+            answer_days = self.responses.snapshot()
+            answers_finished = len(self.responses.finished)
             written = await database.async_write(
-                Batch([stall.stored() for stall in stalls], days, runs, steps, happenings, update_days)
+                Batch(
+                    [stall.stored() for stall in stalls], days, runs, steps, happenings, update_days,
+                    answers, answer_days,
+                )
             )
             if written:
                 self.updates.written(finished)
+                self.responses.written(answers_finished, len(answers))
                 del self.happenings.unwritten[: len(happenings)]
                 del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]
