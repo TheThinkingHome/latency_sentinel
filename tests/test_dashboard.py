@@ -131,12 +131,16 @@ def test_the_colour_bands(tmp_path) -> None:
 
 def test_the_page_asks_on_no_timer() -> None:
     """A page left open costs nothing between presses (rule DASH-02).
-    The one timer clears the bar's note in the page, asking Home
-    Assistant nothing (rule DASH-12)."""
+    One timer clears the bar's note, asking Home Assistant nothing (rule
+    DASH-12); the other is live's, set only while live and only once the
+    server has said something new (rule DASH-10)."""
     source = MODULE.read_text()
     assert "setInterval" not in source
     timers = [line.strip() for line in source.splitlines() if "setTimeout(" in line]
-    assert timers == ['this._noteTimer = setTimeout(() => { this._moreNote.textContent = ""; }, NOTE_SECONDS * 1000);']
+    assert timers == [
+        'this._noteTimer = setTimeout(() => { this._moreNote.textContent = ""; }, NOTE_SECONDS * 1000);',
+        "this._liveTimer = setTimeout(async () => {",
+    ]
 
 
 # ---------------------------------------------------------------- the commands
