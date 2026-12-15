@@ -825,34 +825,48 @@ class _Pair:
         return self.command if self.command is not None else self.answer  # type: ignore[return-value]
 
 
-def _pairs(commands: list[KeptCommand], answers: list[Answer]) -> list[_Pair]:
+def _pairs(commands: list[KeptCommand], answers: list[Answer], device: str | None = None) -> list[_Pair]:
     """Each command with its answer, if Device Sentinel sent one, and
     each answer whose command was not kept (those before layout 16), oldest
-    first. Only commands to an entity on a device are listed: a helper
-    such as a timer is not a device."""
-    by_entity: dict[str, list[_Pair]] = {}
+    first; only one device's when `device` is given. Only commands to an
+    entity on a device are listed: a helper such as a timer is not a
+    device. Each entity's commands and answers are walked once in time
+    order, each answer taking the nearest command not yet answered within
+    2 seconds."""
     pairs: list[_Pair] = []
+    commands_of: dict[str, list[tuple[datetime, _Pair]]] = {}
     for command in commands:
-        if not command.device_id:
+        if not command.device_id or (device is not None and _device_key(command) != device):
             continue
         pair = _Pair(command, None)
         pairs.append(pair)
-        by_entity.setdefault(command.entity_id, []).append(pair)
+        commands_of.setdefault(command.entity_id, []).append((datetime.fromisoformat(command.sent_utc), pair))
+    answers_of: dict[str, list[tuple[datetime, Answer]]] = {}
     for answer in answers:
-        sent = datetime.fromisoformat(answer.sent_utc)
-        best: _Pair | None = None
-        nearest = SAME_COMMAND_SECONDS
-        for pair in by_entity.get(answer.entity_id, ()):
-            if pair.answer is not None or pair.command is None:
-                continue
-            apart = abs((datetime.fromisoformat(pair.command.sent_utc) - sent).total_seconds())
-            if apart <= nearest:
-                best, nearest = pair, apart
-        if best is not None:
-            best.answer = answer
-        else:
-            pairs.append(_Pair(None, answer))
-    pairs.sort(key=lambda pair: pair.sent_utc)
+        if device is not None and _device_key(answer) != device:
+            continue
+        answers_of.setdefault(answer.entity_id, []).append((datetime.fromisoformat(answer.sent_utc), answer))
+    apart_at_most = timedelta(seconds=SAME_COMMAND_SECONDS)
+    for entity_id, own_answers in answers_of.items():
+        own_answers.sort(key=lambda item: item[0])
+        own_commands = sorted(commands_of.get(entity_id, ()), key=lambda item: item[0])
+        first = 0
+        for sent, answer in own_answers:
+            while first < len(own_commands) and own_commands[first][0] < sent - apart_at_most:
+                first += 1
+            best: _Pair | None = None
+            nearest = apart_at_most
+            i = first
+            while i < len(own_commands) and own_commands[i][0] <= sent + apart_at_most:
+                at, pair = own_commands[i]
+                if pair.answer is None and abs(at - sent) <= nearest:
+                    best, nearest = pair, abs(at - sent)
+                i += 1
+            if best is not None:
+                best.answer = answer
+            else:
+                pairs.append(_Pair(None, answer))
+    pairs.sort(key=lambda pair: datetime.fromisoformat(pair.sent_utc))
     return pairs
 
 
@@ -1052,7 +1066,7 @@ async def async_device_answers(
     period, _wanted, since, until, _now = _window(period, day)
 
     def build(commands: list[KeptCommand], answers: list[Answer]) -> dict[str, Any]:
-        own = [p for p in _pairs(commands, answers) if _device_key(p.item) == device]
+        own = _pairs(commands, answers, device)
         return {
             "answers_total": len(own),
             "answers": [_answer_row(p) for p in reversed(own[-ANSWERS_LISTED_AT_MOST:])],

@@ -53,7 +53,8 @@ HELD_SECONDS = 0.5
 # with it has been recorded first, as an automation run is (rule AUTO-08).
 SETTLED_SECONDS = 1.0
 # At most this many lines a day, and this many commands waiting to be
-# judged at once.
+# judged at once; past it the oldest is judged at once rather than lost
+# (rule LOOP-19).
 LINES_PER_DAY = 500
 WAITING_AT_MOST = 2000
 # Commands waiting for the next write are at most this many; past it the
@@ -226,7 +227,7 @@ class CommandWatch:
         self.installed = False
         self.unreadable: list[str] = []
         self._original: tuple[Any, str, Any, Any] | None = None
-        self._ended: deque[_Ended] = deque(maxlen=WAITING_AT_MOST)
+        self._ended: deque[_Ended] = deque()
         self._unsub_judge: CALLBACK_TYPE | None = None
         self.today: dict[str, CommandDay] = {}
         self.lines_today = 0
@@ -343,6 +344,8 @@ class CommandWatch:
             )
         running = stretches.running
         device = getattr(entity, "device_entry", None)
+        if len(self._ended) >= WAITING_AT_MOST:
+            self._judge_now(self._ended.popleft())
         self._ended.append(
             _Ended(
                 integration, entity_id, getattr(device, "id", None) or "",
@@ -399,6 +402,18 @@ class CommandWatch:
             # Back as the next one settles.
             due = (self._ended[0].ended - settled_before).total_seconds()
             self._unsub_judge = async_call_later(self.hass, max(due, 0.05), self._judge_ended)
+
+    def _judge_now(self, command: _Ended) -> None:
+        """Judge a command before its second is up, when too many wait: a
+        stall that ends with it may then go uncounted, but the command is
+        kept (rule LOOP-19)."""
+        began = command.ended - timedelta(
+            seconds=command.turn + command.running + command.waiting + RECENT_SECONDS
+        )
+        with contextlib.suppress(Exception):
+            self._judge(command, list(self._stalls(began)))
+        if self.on_kept is not None:
+            self.on_kept()
 
     def _judge(self, command: _Ended, stalls: list[Stall]) -> None:
         """Held: its turn, its own code, and the most a stall that
