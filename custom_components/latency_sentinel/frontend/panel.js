@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.7 (2026-12-14)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.7 (2026-12-15)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -250,6 +250,8 @@ function expand(reply) {
     working: row.length > 10 && row[10] >= 0 ? working[row[10]] || null : null,
     // Why, in plain words (rule CAUSE-10).
     why: row.length > 11 && row[11] >= 0 ? whys[row[11]] || null : null,
+    // It overlapped one of Home Assistant's own backups (rule DASH-21).
+    backup: row.length > 12 && row[12] === 1,
   }));
   return reply;
 }
@@ -515,6 +517,7 @@ const STYLE = `
   .pill:disabled { opacity: 0.6; cursor: default; }
   .pill.new { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .pill.reading { opacity: 0.6; }
+  .tag.backup { color: var(--info-color, #039be5); }
   .pill.refresh { touch-action: manipulation; }
   .pill.live::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 4px; margin-right: 6px; background: var(--success-color, #43a047); }
   .pill:hover { background: var(--secondary-background-color, rgba(127,127,127,0.1)); }
@@ -840,7 +843,10 @@ class LatencySentinelPanel extends HTMLElement {
           el("td", { class: "startonly", colspan: "5" }, "Only while Home Assistant was starting"));
       }
       return el("tr", {},
-        el("td", {}, link, row.start_up_stalls ? el("span", { class: "tag" }, `and ${row.start_up_stalls} while starting`) : null),
+        el("td", {}, link, row.start_up_stalls ? el("span", { class: "tag" }, `and ${row.start_up_stalls} while starting`) : null,
+          // How many of its stalls fell during a backup (rule DASH-21).
+          row.during_backups ? el("span", { class: "tag backup" },
+            row.during_backups === row.stalls ? "all during backups" : `${thousands(row.during_backups)} during backups`) : null),
         el("td", { class: "num" }, thousands(row.stalls)),
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.held_seconds) : "None"),
         el("td", {}, el("div", { class: "share" }, bar, el("span", { class: "pct" }, `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`))),
@@ -1266,7 +1272,12 @@ class LatencySentinelPanel extends HTMLElement {
           }
         } }, `${open ? "\u25BE" : "\u25B8"} ${d.name}`),
         el("span", { class: "tag" }, d.integration_name),
-        d.link ? el("span", { class: "tag" }, this._link("Device page", d.link)) : null),
+        d.link ? el("span", { class: "tag" }, this._link("Device page", d.link)) : null,
+        // What Device Sentinel says of it now (rule LOOP-20).
+        d.device_sentinel_now ? el("span", {
+          class: `tag ds ${d.device_sentinel_now.stopped ? "long" : ""}`,
+          title: "From Device Sentinel, now",
+        }, `${d.device_sentinel_now.words} since ${fmtWhen(new Date(d.device_sentinel_now.since), true)}`) : null),
         el("td", { class: "num" }, thousands(d.commands)),
         el("td", { class: "num" }, d.answered ? ms(d.typical_ms) : notTimed()),
         el("td", { class: "num" }, d.answered ? ms(d.longest_ms) : notTimed()),
@@ -1328,10 +1339,13 @@ class LatencySentinelPanel extends HTMLElement {
       else if (a.device_ms !== null) words.push(`${fmtRun(a.device_ms / 1000)} for the device`);
       if (a.usual_ms) words.push(`usually ${fmtRun(a.usual_ms / 1000)}`);
       if (a.upstream_down) words.push(`while ${a.upstream_down} was down`);
+      else if (a.device_state) words.push(`${a.device_state} (Device Sentinel)`);
       bar.setAttribute("aria-label", words.join(", "));
       return el("tr", {},
         el("td", { class: "time" }, fmtWhen(new Date(a.sent), withDay)),
-        el("td", {}, sentBy(a), a.service ? el("span", { class: "tag" }, a.service) : null),
+        el("td", {}, sentBy(a), a.service ? el("span", { class: "tag" }, a.service) : null,
+          // The step of the run that sent it (rule LOOP-19).
+          a.step ? el("span", { class: "tag step" }, `at ${a.step}`) : null),
         el("td", {}, bar, el("div", { class: "answerwords" }, words.join(", "),
           a.late && a.outcome !== "no_response" && a.outcome !== "failed"
             ? el("span", { class: "tag" }, "may include a press on the switch") : null)));
@@ -1397,6 +1411,10 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   _stallParts(stall, why) {
+    // The listed stall it is, for what the list knows of it: whether a
+    // backup was running (rule DASH-21).
+    const endedAt = Date.parse(stall.ended);
+    const listed = ((this._today && this._today.list) || []).find((s) => Math.abs(s.ended - endedAt) < 2);
     const at = new Date(stall.ended);
     const seen = {
       watchdog: "The watchdog found the loop busy with one piece of work at two looks or more.",
@@ -1420,6 +1438,7 @@ class LatencySentinelPanel extends HTMLElement {
       stall.why ? row("Why", stall.why) : null,
       stall.library ? row("Library", stall.library) : null,
       stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
+      listed && listed.backup ? row("During a Backup", "Yes: one of Home Assistant's own backups was running") : null,
       stall.cleared_seconds ? row("Memory Cleared Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python cleared out memory while this code ran`) : null,
       row("Seen By", seen),
       stall.look_seconds ? row("Watchdog's Look", `every ${stall.look_seconds} s`) : null,
@@ -2043,7 +2062,8 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "what g-workers" }, this._link(workersWords(row.stall), this._stallPath(row.at))))
       : el("tr", {},
         el("td", { class: "time" }, this._link(fmtWhen(new Date(row.at), withDay), this._stallPath(row.at)),
-          row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null),
+          row.stall.during_start_up ? el("span", { class: "tag" }, "while starting") : null,
+          row.stall.backup ? el("span", { class: "tag backup" }, "during a backup") : null),
         el("td", { class: `num ${lengthBand(row.stall.seconds)}` }, fmtSeconds(row.stall.seconds)),
         el("td", {}, row.stall.link ? this._link(row.stall.cause, row.stall.link) : row.stall.cause,
           row.stall.doing ? el("span", { class: "doing" }, row.stall.doing) : null,
