@@ -184,6 +184,10 @@ const SPANS = [
 // name in the key (rule DASH-19).
 // A stall's row names this many runs it fell in, then counts the rest.
 const RUNS_NAMED_IN_A_ROW = 3;
+// Two presses of Refresh this close turn live on; while live the page
+// reads again at most this often (rule DASH-10).
+const LIVE_DOUBLE_PRESS_MS = 500;
+const LIVE_EVERY_MS = 5000;
 const GROUPS = [
   { key: "home_assistant", label: "Home Assistant" },
   { key: "integrations", label: "Integrations" },
@@ -510,6 +514,9 @@ const STYLE = `
     background: var(--card-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); }
   .pill:disabled { opacity: 0.6; cursor: default; }
   .pill.new { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+  .pill.reading { opacity: 0.6; }
+  .pill.refresh { touch-action: manipulation; }
+  .pill.live::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 4px; margin-right: 6px; background: var(--success-color, #43a047); }
   .pill:hover { background: var(--secondary-background-color, rgba(127,127,127,0.1)); }
   h2 { font-size: 16px; font-weight: 500; margin: 0; padding: 4px 10px 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 15px; }
@@ -578,6 +585,12 @@ class LatencySentinelPanel extends HTMLElement {
     this._updated = false;
     this._latestMarker = null;
     this._shownMarker = null;
+    // Live: off at every start; a double press of Refresh turns it on
+    // (rule DASH-10).
+    this._live = false;
+    this._lastPress = 0;
+    this._liveTimer = null;
+    this._liveReadAt = 0;
     this._recall();
     this._shownCount = this._pageSize || Infinity;
     this._onOutside = () => {
@@ -651,6 +664,7 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._setLive(false);
     if (this._unsubscribe) {
       this._unsubscribe();
       this._unsubscribe = null;
@@ -691,7 +705,7 @@ class LatencySentinelPanel extends HTMLElement {
       el("button", { class: "pill", type: "button", onclick: () => window.location.reload() }, "Reload"));
     this._notice = el("div", { class: "card notice warn", hidden: "" });
     this._statusRow = el("section", { class: "status", "aria-label": "Status" });
-    this._refreshButton = el("button", { class: "pill", type: "button", onclick: () => this._refresh() }, "Refresh");
+    this._refreshButton = el("button", { class: "pill refresh", type: "button", onclick: () => this._pressRefresh() }, "Refresh");
     this._monitorButton = el("button", { class: "pill", type: "button", hidden: "", onclick: () => this._monitoring() }, "");
     this._asOf = el("span", { class: "asof" });
     this._refused = el("span", { class: "refused", role: "status" });
@@ -1585,11 +1599,62 @@ class LatencySentinelPanel extends HTMLElement {
 
   // Refresh lights as "Refresh: new data" once the server has kept
   // something the page has not read: a stall, something that happened, a
-  // command, a device's answer or an automation run (rule DASH-10). The page itself changes only when Refresh is pressed.
+  // command, a device's answer or an automation run (rule DASH-10). The
+  // page itself changes only when Refresh is pressed, or while it is live.
   _paintRefresh() {
     const fresh = this._latestMarker !== null && this._shownMarker !== null && this._latestMarker > this._shownMarker;
-    this._refreshButton.classList.toggle("new", fresh);
-    this._refreshButton.textContent = fresh ? "Refresh: new data" : "Refresh";
+    this._refreshButton.classList.toggle("new", fresh && !this._live);
+    this._refreshButton.classList.toggle("live", this._live);
+    this._refreshButton.textContent = this._live ? "Live" : fresh ? "Refresh: new data" : "Refresh";
+    this._refreshButton.title = this._live
+      ? "Live: this page reads new figures as they come. Press to stop."
+      : this._day ? "Press to read the figures again." : "Press twice to keep this page live.";
+  }
+
+  // One press reads the page again; a second within half a second turns
+  // live on, and a press while live turns it off. A past day never
+  // changes, so it is never live (rule DASH-10).
+  _pressRefresh() {
+    const now = Date.now();
+    if (this._live) {
+      this._setLive(false);
+      return;
+    }
+    if (now - this._lastPress < LIVE_DOUBLE_PRESS_MS && !this._day) {
+      this._lastPress = 0;
+      this._setLive(true);
+      return;
+    }
+    this._lastPress = now;
+    this._refresh();
+  }
+
+  _setLive(on) {
+    this._live = Boolean(on);
+    if (this._liveTimer) {
+      clearTimeout(this._liveTimer);
+      this._liveTimer = null;
+    }
+    if (this._live) {
+      this._liveReadAt = Date.now();
+      this._liveRead();
+    }
+    if (this._refreshButton) this._paintRefresh();
+  }
+
+  // While live, the page reads again when the server has kept something
+  // new, at most once every 5 seconds.
+  _liveRead() {
+    if (!this._live || this._liveTimer) return;
+    if (this._latestMarker === null || this._shownMarker === null || this._latestMarker <= this._shownMarker) return;
+    const wait = Math.max(0, LIVE_EVERY_MS - (Date.now() - this._liveReadAt));
+    this._liveTimer = setTimeout(async () => {
+      this._liveTimer = null;
+      if (!this._live) return;
+      this._liveReadAt = Date.now();
+      await this._refresh();
+      this._liveRead();
+    }, wait);
   }
 
   async _call(message) {
@@ -1621,7 +1686,9 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   async _refresh() {
-    this._refreshButton.disabled = true;
+    // Reading: greyed, but still pressable, so a second press can turn
+    // live on (rule DASH-10).
+    this._refreshButton.classList.add("reading");
     try {
       const [status, today, stored] = await Promise.all([
         this._call({ type: "latency_sentinel/status" }),
@@ -1654,7 +1721,7 @@ class LatencySentinelPanel extends HTMLElement {
           : "The figures could not be read. Press Refresh to try again.");
       this._notice.hidden = false;
     } finally {
-      this._refreshButton.disabled = false;
+      this._refreshButton.classList.remove("reading");
       this._paintRefresh();
     }
   }
@@ -1668,6 +1735,7 @@ class LatencySentinelPanel extends HTMLElement {
           if (Number.isFinite(event.marker)) {
             this._latestMarker = event.marker;
             this._paintRefresh();
+            this._liveRead();
           }
         },
         { type: "latency_sentinel/subscribe_changes" },
@@ -1849,6 +1917,7 @@ class LatencySentinelPanel extends HTMLElement {
     this._open = null;
     this._period = "today";
     this._day = day;
+    if (day) this._setLive(false);
     this._remember();
     this._asOf.textContent = "Reading\u2026";
     this._paintPeriod();
