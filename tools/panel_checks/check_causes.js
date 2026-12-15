@@ -33,6 +33,13 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   const withOthers = today.by_cause.findIndex((row) => row.start_up_stalls > 0 && row.stalls > 0);
   check("While starting, beside the name", starting >= 0 && withOthers >= 0
     && text(list[withOthers].querySelector(".tag")) === `and ${today.by_cause[withOthers].start_up_stalls} while starting`);
+  // How many of a cause's stalls fell in a backup (rule DASH-21).
+  const backedUp = today.by_cause.findIndex((row) => row.during_backups > 0);
+  check("During backups, beside the name", backedUp >= 0 && list[backedUp].querySelector(".tag.backup") !== null
+    && /^(all|\d+) during backups$/.test(text(list[backedUp].querySelector(".tag.backup"))),
+  backedUp >= 0 && text(list[backedUp]));
+  check("Not beside a cause with none", list.filter((row) => row.querySelector(".tag.backup")).length
+    === today.by_cause.filter((row) => row.during_backups > 0).length);
   const onlyStarting = today.by_cause.findIndex((row) => row.stalls === 0);
   check("The house has a cause seen only while starting", onlyStarting >= 0);
   if (onlyStarting >= 0) {

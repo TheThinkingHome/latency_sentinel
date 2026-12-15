@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.7 (2026-12-14)
+// File: tools/panel_checks/check_views.js, Version: 0.0.7 (2026-12-15)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -219,6 +219,13 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     && working && text(working.children[2]) === "Zigbee Home Automation updating switch.porch_light again, after 144 failures over 23 h 50 min"
     && failing.children[2].classList.contains("g-updates") && working.children[2].classList.contains("g-updates"),
     [failing && text(failing.children[2]), working && text(working.children[2])]);
+  // An outage Device Sentinel announced, and its end (rule LOOP-20).
+  const down = lineOf("Zigbee2MQTT bridge down");
+  const back = lineOf("Zigbee2MQTT bridge back");
+  check("Device Sentinel's outage and its end, in words, as Problems lines",
+    down && text(down.children[2]) === "Zigbee2MQTT bridge down, 12 devices (Device Sentinel)"
+    && back && text(back.children[2]) === "Zigbee2MQTT bridge back after 1 min 35 s, 12 devices (Device Sentinel)"
+    && down.children[2].classList.contains("g-problems"), [down && text(down.children[2]), back && text(back.children[2])]);
   const command = lineOf("Command to ");
   check("A command Home Assistant held, in words, as a Commands line",
     command && text(command.children[2]) === "Command to light.porch from automation.porch_lights took 2.30 s: "
@@ -258,6 +265,16 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("On Details: Working On, with its entity ID", workingKv["Working On"] === "Porch lightlight.porch", workingKv);
   ({ root } = await open("full", { change: { today: (r) => { r.rows = r.rows.map((row) => row.slice(0, 10)); delete r.working_on; } } }));
   check("An older reply with no names: drawn without them", stallRows(root).length > 0 && root.querySelector(".tag.working") === null);
+
+  console.log("During a backup");
+  ({ root } = await open("full"));
+  const backedUp = stallRows(root).find((r) => r.querySelector(".tag.backup"));
+  check("A stall marked during a backup to open", backedUp !== undefined);
+  if (backedUp) backedUp.querySelector("td.time a").click();
+  await settle();
+  await settle();
+  const backupKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("On Details: during a backup", backupKv["During a Backup"] === "Yes: one of Home Assistant's own backups was running", backupKv);
 
   console.log("Why, and what was felt");
   ({ root } = await open("full"));

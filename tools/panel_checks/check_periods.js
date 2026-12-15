@@ -60,7 +60,7 @@ const daysBack = (n) => {
   const yesterday = periodOf("full", `day:${daysBack(1)}`);
   check("That day's stalls only", stallRows(root).length === yesterday.list.length, [stallRows(root).length, yesterday.list.length]);
   check("Its title", text(root.querySelector(".list h2")) === `Stalls on ${dayName(root)}`, text(root.querySelector(".list h2")));
-  const times = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
+  const times = stallRows(root).map((r) => text(r.children[0]).replace(/(\s*(while starting|during a backup))+$/, ""));
   check("One Day: the time alone on each row", times.every((w) => /^\d{1,2}:\d{2}:\d{2} [AP]M$/.test(w)), times.slice(0, 3));
   button(root, "Forward").click();
   await settle();
@@ -113,16 +113,16 @@ const daysBack = (n) => {
   check("The chips count the period", menuItems(root)[0].count === week.list.length, menuItems(root)[0].count);
   chip(root, "Kind").click();
   await settle();
-  const when = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
+  const when = stallRows(root).map((r) => text(r.children[0]).replace(/(\s*(while starting|during a backup))+$/, ""));
   check("Over several days: the day, month first in English", when.every((w) => /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}:\d{2} [AP]M$/.test(w)), when.slice(0, 3));
   await choose(root, "Last 7 Days", "Last 24 Hours");
   check("The last 24 hours: from a time to now", /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s?[AP]M to now\.$/.test(covers(root)), covers(root));
   ({ root } = await open("full", { stored: { language: "en", time_format: "24", date_format: "DMY" } }));
   await choose(root, "One Day", "Last 14 Days");
-  const dayFirst = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
+  const dayFirst = stallRows(root).map((r) => text(r.children[0]).replace(/(\s*(while starting|during a backup))+$/, ""));
   check("Day before month as the profile chose", dayFirst.every((w) => /^\d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}:\d{2}$/.test(w)), dayFirst.slice(0, 3));
   await choose(root, "Last 14 Days", "One Day");
-  const todayOnly = stallRows(root).map((r) => text(r.children[0]).replace(/\s*while starting$/, ""));
+  const todayOnly = stallRows(root).map((r) => text(r.children[0]).replace(/(\s*(while starting|during a backup))+$/, ""));
   check("Today: the time alone", todayOnly.every((w) => /^\d{2}:\d{2}:\d{2}$/.test(w)), todayOnly.slice(0, 3));
 
   console.log("Remembered");

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.7 (2026-12-14)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.7 (2026-12-15)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -40,7 +40,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.latency_sentinel import commands, events, figures, updates
+from custom_components.latency_sentinel import commands, device_states, events, figures, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.commands import KeptCommand
 from custom_components.latency_sentinel.cause import (
@@ -221,6 +221,9 @@ def _fill(hass: HomeAssistant, watch) -> None:
         "|entity:light.porch|reading the data it received|state of binary_sensor.porch_motion",
         at=hue[2].ended - timedelta(seconds=4),
     )
+    # A bridge Device Sentinel saw go down and come back (rule LOOP-20).
+    log.note(device_states.UPSTREAM_DOWN, "Zigbee2MQTT bridge", "bridge|12", at=hue[2].ended - timedelta(seconds=3))
+    log.note(device_states.UPSTREAM_RESTORED, "Zigbee2MQTT bridge", "bridge|12|95", at=hue[2].ended - timedelta(seconds=2))
     _answers(hass, watch)
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6
@@ -282,6 +285,15 @@ def _answers(hass: HomeAssistant, watch) -> None:
         command(8, "fan.attic", fan.id, "esphome", "fan.turn_on", "person"),
         command(2, "fan.attic", fan.id, "esphome", "fan.set_percentage", "person", failed=True),
     ])
+    # Device Sentinel says the attic fan stopped reporting, and the failed
+    # command was sent while it had (rule LOOP-20).
+    watch.commands.unwritten[-1].device_state = "frozen"
+    # The step of the run that sent the held command (rule LOOP-19).
+    watch.commands.unwritten[-4].step = "action/1 light.turn_on"
+    watch.device_states._read(device_states.EVENT_FAULT, {
+        "device_id": fan.id, "name": "Attic fan", "kinds": ["frozen"],
+        "since": (now - timedelta(minutes=9)).isoformat(),
+    })
     today = dt_util.now().date().isoformat()
     watch.responses.today_date = today
     watch.responses.today = {

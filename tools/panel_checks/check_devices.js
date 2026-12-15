@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_devices.js, Version: 0.0.7 (2026-12-14)
+// File: tools/panel_checks/check_devices.js, Version: 0.0.7 (2026-12-15)
 // Panel checks: Devices (rules DASH-20, LOOP-19). Every command to a
 // device, with Device Sentinel's answer where it sent one, by integration
 // and by device, read each time the view opens; a device Device Sentinel
@@ -91,6 +91,12 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Commands: most first", deviceName(deviceRows(root)[0]) === "Porch light");
   check("Sorting reads nothing again", opened.asked.filter((a) => a.startsWith("devices:")).length === 2);
 
+  // What Device Sentinel says of a device now (rule LOOP-20).
+  const said = list.find((row) => deviceName(row) === "Attic fan").querySelector(".tag.ds");
+  check("Device Sentinel's word beside a device that stopped reporting", said && /^stopped reporting since /.test(text(said))
+    && said.classList.contains("long"), said && text(said));
+  check("Nothing beside a device it says nothing of", list.find((row) => deviceName(row) === "Kitchen plug").querySelector(".tag.ds") === null);
+
   console.log("A device's commands");
   opened = await open("full", { route: AT });
   ({ root } = opened);
@@ -127,6 +133,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("Kept before where a stall held it was known: told in words, no part of its own",
     before && text(before.querySelector(".answerwords")).includes("held by Philips Hue for 0.21 s") && before.querySelector(".answerbar .stall") === null,
     before && text(before));
+  check("The step of the run that sent it", answers.some((row) => text(row.children[1]).includes("at action/1 light.turn_on")));
   deviceRows(root)[0].querySelector("button.opener").click();
   await settle();
   check("Closes again", box(root).querySelector("table.answers") === null);

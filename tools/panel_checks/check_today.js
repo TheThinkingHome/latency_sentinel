@@ -47,6 +47,12 @@ function figure(root, label) {
   check("Newest first", text(stallRows(root)[0].children[2]).startsWith("MQTT"), text(stallRows(root)[0]));
   check("Work piling up is said, with how much was waiting", text(stallRows(root)[0].children[2]).includes("work piling up, 447 waiting"), text(stallRows(root)[0]));
   check("A stall while starting is marked", stallRows(root).some((row) => text(row.children[0]).endsWith("while starting")));
+  // A stall during one of Home Assistant's own backups (rule DASH-21).
+  const duringBackup = stallRows(root).filter((row) => row.querySelector(".tag.backup"));
+  check("A stall during a backup is marked, and not every stall", duringBackup.length > 0
+    && duringBackup.length < stallRows(root).filter((row) => !row.classList.contains("event")).length
+    && duringBackup.every((row) => text(row.children[0]).endsWith("during a backup")), duringBackup.length);
+  check("The marked ones are those that overlap a backup", duringBackup.length === full.rows.filter((row) => row[12] === 1).length);
   check("A stall during an automation names it", stallRows(root).some((row) => text(row.children[2]).includes("during Porch lights")));
   check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
