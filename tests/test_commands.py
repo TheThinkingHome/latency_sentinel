@@ -630,3 +630,19 @@ async def test_the_diagnostics_carry_the_commands_waiting(hass: HomeAssistant, l
     diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
     assert diagnostics["commands_today"]["commands_waiting_to_be_written"] == 1
     assert diagnostics["commands_today"]["commands_let_go_unwritten"] == 0
+
+
+async def test_a_storm_past_the_waiting_line_loses_no_command(
+    hass: HomeAssistant, loaded_entry, device, monkeypatch
+) -> None:
+    """More commands at once than may wait their second: the oldest is
+    judged at once, so every command is kept and none is lost uncounted
+    (rule LOOP-19)."""
+    monkeypatch.setattr(commands, "WAITING_AT_MOST", 3)
+    device.wait = 0.0
+    for _ in range(8):
+        await _send(hass, device)
+    watch = loaded_entry.runtime_data
+    assert len(watch.commands.unwritten) == 5 and len(watch.commands._ended) == 3
+    await _settle(hass)
+    assert len(watch.commands.unwritten) == 8 and watch.commands.let_go == 0

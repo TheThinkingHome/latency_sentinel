@@ -1078,6 +1078,41 @@ async def test_a_devices_commands_name_who_sent_them(hass: HomeAssistant, loaded
     assert (person["who"], person["who_name"], person["answered"]) == ("person", None, False)
 
 
+def test_matching_commands_to_answers_takes_one_pass() -> None:
+    """20,000 commands to one device and their 20,000 answers are matched,
+    each to its own, in well under a second; one device asked for alone
+    gives the same (rule DASH-20)."""
+    import time  # noqa: PLC0415
+
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    from custom_components.latency_sentinel import figures  # noqa: PLC0415
+    from custom_components.latency_sentinel.commands import KeptCommand  # noqa: PLC0415
+    from custom_components.latency_sentinel.responses import Answer  # noqa: PLC0415
+
+    now = dt_util.utcnow()
+    sent = [now - timedelta(seconds=i * 60) for i in range(20000)]
+    commands = [
+        KeptCommand("2026-12-14", at.isoformat(), "switch.relay", "relay", "tasmota", "switch.turn_on", "person",
+                    40, 5, 20, 0, "", False) for at in sent
+    ]
+    answers = [
+        Answer("2026-12-14", (at + timedelta(milliseconds=10)).isoformat(), "switch.relay", "relay", "tasmota",
+               "switch.turn_on", "confirmed", "person", 30, i, 210, None, 0, "", True, "", False, False, 0, 0)
+        for i, at in enumerate(sent)
+    ]
+    other = KeptCommand("2026-12-14", now.isoformat(), "light.hall", "hall", "zha", "light.turn_on", "person",
+                        40, 5, 20, 0, "", False)
+    started = time.perf_counter()
+    pairs = figures._pairs([*commands, other], answers)
+    assert time.perf_counter() - started < 2.0
+    assert len(pairs) == 20001
+    assert all(p.answer.device_ms == commands.index(p.command) for p in pairs[:50] if p.answer is not None)
+    assert sum(1 for p in pairs if p.command is not None and p.answer is not None) == 20000
+    alone = figures._pairs([*commands, other], answers, "relay")
+    assert len(alone) == 20000 and all(p.item.device_id == "relay" for p in alone)
+
+
 async def test_an_answer_or_a_run_kept_lights_refresh(hass: HomeAssistant, loaded_entry) -> None:
     """Keeping a device's answer or an automation run moves the change
     marker, so an open dashboard says there is new data (rule DASH-10)."""
