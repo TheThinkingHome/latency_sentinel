@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_dashboard.py, Version: 0.0.7 (2026-12-15)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -534,9 +534,9 @@ async def test_each_causes_share(hass: HomeAssistant, loaded_entry, hass_ws_clie
     result = (await _period(await hass_ws_client(hass)))["result"]
     shares = [{**row, "cause": result["causes"][row["cause"]]["name"]} for row in result["by_cause"]]
     assert shares == [
-        {"cause": "Philips Hue", "stalls": 3, "start_up_stalls": 1, "held_seconds": 1.2,
+        {"cause": "Philips Hue", "stalls": 3, "during_backups": 0, "start_up_stalls": 1, "held_seconds": 1.2,
          "longest_seconds": 0.5, "typical_seconds": 0.4},
-        {"cause": "Python, clearing out memory", "stalls": 1, "start_up_stalls": 0, "held_seconds": 1.2,
+        {"cause": "Python, clearing out memory", "stalls": 1, "during_backups": 0, "start_up_stalls": 0, "held_seconds": 1.2,
          "longest_seconds": 1.2, "typical_seconds": 1.2},
     ]
 

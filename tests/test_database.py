@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_database.py, Version: 0.0.7 (2026-12-15)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -644,6 +644,32 @@ async def test_a_file_of_the_fifteenth_layout_is_brought_up_to_date(hass: HomeAs
     assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
     assert _rows(hass, "SELECT COUNT(*) FROM commands") == [(0,)]
     assert _rows(hass, "SELECT entity_id FROM answers") == [("light.porch",)]
+
+
+async def test_a_file_of_the_sixteenth_layout_is_brought_up_to_date(hass: HomeAssistant) -> None:
+    """A file kept before commands kept their step and Device Sentinel's
+    state: its commands gain both, empty, and keep all they held (rules
+    LOOP-19, LOOP-20, STOR-10)."""
+    from custom_components.latency_sentinel.commands import KeptCommand
+
+    entry = await _set_up(hass)
+    watch = entry.runtime_data
+    now = dt_util.utcnow()
+    watch.commands.unwritten.append(KeptCommand(
+        dt_util.as_local(now).date().isoformat(), now.isoformat(), "light.porch", "dev1", "zha", "light.turn_on",
+        "automation.porch", 40, 5, 20, 0, "", False,
+    ))
+    await watch.async_write()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE commands DROP COLUMN step")
+        connection.execute("ALTER TABLE commands DROP COLUMN device_state")
+        connection.execute("UPDATE meta SET value = '16' WHERE key = 'layout'")
+    connection.close()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION),)]
+    assert _rows(hass, "SELECT entity_id, step, device_state FROM commands") == [("light.porch", "", "")]
 
 
 async def test_commands_are_kept_fourteen_days(hass: HomeAssistant) -> None:
