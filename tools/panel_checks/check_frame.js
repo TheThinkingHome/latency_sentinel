@@ -10,7 +10,7 @@
 // Run with: node check_frame.js [path/to/panel.js]
 const { check, open, text, rows, stallRows, settle, finish } = require("./panel_harness");
 
-const refresh = (root) => [...root.querySelectorAll(".actions button.pill")].find((b) => text(b).startsWith("Refresh"));
+const refresh = (root) => root.querySelector(".actions button.pill.refresh");
 const monitor = (root) => [...root.querySelectorAll(".actions button.pill")].find((b) => text(b).includes("Monitoring"));
 const tile = (root, label) => {
   const part = [...root.querySelectorAll(".part")].find((node) => text(node.querySelector(".label")) === label);
@@ -97,6 +97,48 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   await settle();
   check("Pressed, caught up: Refresh", text(refresh(root)) === "Refresh" && !refresh(root).classList.contains("new"));
   check("Ready again once read", !refresh(root).disabled);
+
+  console.log("Live");
+  opened = await open("full", { marker: 100 });
+  ({ root } = opened);
+  const periodReads = () => opened.asked.filter((type) => type === "latency_sentinel/period").length;
+  check("Refresh says a double press keeps the page live", refresh(root).title === "Press twice to keep this page live.");
+  check("Off at the start", text(refresh(root)) === "Refresh" && !refresh(root).classList.contains("live"));
+  let readBefore = periodReads();
+  refresh(root).click();
+  refresh(root).click();
+  await settle();
+  check("A double press: Live, read once", text(refresh(root)) === "Live" && refresh(root).classList.contains("live")
+    && periodReads() === readBefore + 1, `${text(refresh(root))} ${periodReads() - readBefore}`);
+  check("Live says how to stop", refresh(root).title === "Live: this page reads new figures as they come. Press to stop.");
+  readBefore = periodReads();
+  opened.panel._liveReadAt = 0;
+  opened.subscriptions[0].callback({ marker: 101 });
+  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
+  check("Something kept: read again by itself, still Live", periodReads() === readBefore + 1 && text(refresh(root)) === "Live",
+    `${periodReads() - readBefore} ${text(refresh(root))}`);
+  readBefore = periodReads();
+  opened.subscriptions[0].callback({ marker: 102 });
+  await settle();
+  check("Within 5 seconds: waits, no second read", periodReads() === readBefore);
+  refresh(root).click();
+  await settle();
+  check("One press while live: off", text(refresh(root)) === "Refresh: new data" && !refresh(root).classList.contains("live"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  check("Off: the waiting read is dropped", periodReads() === readBefore && opened.panel._liveTimer === null);
+  opened.panel._lastPress = 0;
+  refresh(root).click();
+  refresh(root).click();
+  await settle();
+  opened.panel._goDay("2026-12-13");
+  await settle();
+  check("A past day: live goes off", !opened.panel._live && text(refresh(root)) !== "Live");
+  refresh(root).click();
+  refresh(root).click();
+  await settle();
+  check("A past day never goes live", !opened.panel._live && refresh(root).title === "Press to read the figures again.");
 
   console.log("Monitoring");
   opened = await open("off");
