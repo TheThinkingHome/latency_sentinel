@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.7 (2026-12-15)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -21,12 +21,13 @@ import asyncio
 import bisect
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, TypeVar
 
-from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
+from homeassistant.const import EVENT_COMPONENT_LOADED
+from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
@@ -73,7 +74,8 @@ from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
 from .responses import Answer, ResponseDay, ResponseWatch
-from .updates import UpdateWatch
+from .device_states import DeviceStates
+from .updates import OWN_TIMER_INTEGRATION, UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
 
 T = TypeVar("T")
@@ -153,6 +155,12 @@ class Tally:
         }
 
 
+
+@callback
+def _is_own_timer_integration(data: Mapping[str, Any]) -> bool:
+    """Only Command Line, or one of its platforms, loading (rule LOOP-15)."""
+    return str(data.get("component", "")).split(".")[0] == OWN_TIMER_INTEGRATION
+
 class LoopWatch:
     """Watches how late Home Assistant's event loop runs, while on."""
 
@@ -221,6 +229,7 @@ class LoopWatch:
         # Integrations' updates, timed while monitoring is on (rule LOOP-15).
         self.updates = UpdateWatch(self._update_line)
         self._updates_unreadable_said = False
+        self._unsub_component: CALLBACK_TYPE | None = None
         # Commands Home Assistant held, timed while monitoring is on
         # (rule LOOP-16).
         self.commands = CommandWatch(
@@ -231,10 +240,15 @@ class LoopWatch:
         # Device Sentinel's measure of each device's answer, heard while
         # monitoring is on (rule LOOP-17).
         self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
+        # What Device Sentinel says of each device now (rule LOOP-20).
+        self.device_states = DeviceStates(hass, self._device_sentinel_line)
         self.commands.on_command = self.responses.note
         # A command, an answer or an automation run kept lights Refresh on
         # an open dashboard (rule DASH-10).
         self.commands.on_kept = self.mark_changed
+        self.commands.state_of = self.device_states.state_of
+        # The step of the run that sent each command (rule LOOP-19).
+        self.automations.on_steps = self.commands.name_steps
         self.responses.on_kept = self.mark_changed
         self.automations.on_kept = self.mark_changed
 
@@ -262,6 +276,7 @@ class LoopWatch:
         self._time_updates()
         self._time_commands()
         self.responses.start()
+        self.device_states.start()
         self.watchdog.start()
         self.automations.start()
         self.budget.start()
@@ -321,8 +336,15 @@ class LoopWatch:
 
     def _time_updates(self) -> None:
         """Put the stopwatch around integrations' updates (rule LOOP-15).
-        A place not as expected is left alone, said once in the log."""
+        A place not as expected is left alone, said once in the log.
+        Command Line's own timer is timed once Command Line is loaded."""
         self.updates.install()
+        if OWN_TIMER_INTEGRATION in self.hass.config.components:
+            self.updates.install_own_timers()
+        elif self._unsub_component is None:
+            self._unsub_component = self.hass.bus.async_listen(
+                EVENT_COMPONENT_LOADED, self._component_loaded, event_filter=_is_own_timer_integration
+            )
         if self.updates.unreadable and not self._updates_unreadable_said:
             self._updates_unreadable_said = True
             LOGGER.warning(
@@ -331,6 +353,20 @@ class LoopWatch:
                 " Please report this at %s with your Home Assistant version.",
                 " and ".join(self.updates.unreadable), ISSUES_URL,
             )
+
+    @callback
+    def _device_sentinel_line(self, kind: str, subject: str, detail: str) -> None:
+        """An outage Device Sentinel announced, or its end, kept for the
+        Stalls list while monitoring (rule LOOP-20)."""
+        if self.monitoring:
+            self.happenings.note(kind, subject, detail)
+
+    @callback
+    def _component_loaded(self, _event: Event) -> None:
+        """Command Line, or one of its platforms, has loaded: time its
+        own timer, if updates are being timed."""
+        if self.updates.entities:
+            self.updates.install_own_timers()
 
     def _time_commands(self) -> None:
         """Put the stopwatch around commands (rule LOOP-16). A place not
@@ -379,8 +415,12 @@ class LoopWatch:
         watchdog to stop: nothing is left scheduled, listening or
         running (rule LOOP-06)."""
         self.updates.uninstall()
+        if self._unsub_component is not None:
+            self._unsub_component()
+            self._unsub_component = None
         self.commands.uninstall()
         self.responses.stop()
+        self.device_states.stop()
         self.budget.stop()
         self.watchdog.stop()
         self.automations.stop()
@@ -906,7 +946,7 @@ class LoopWatch:
             written = await database.async_write(
                 Batch(
                     [stall.stored() for stall in stalls], days, runs, steps, happenings, update_days,
-                    answers, answer_days, commands,
+                    answers, answer_days, commands, self.device_states.dumps(),
                 )
             )
             if written:

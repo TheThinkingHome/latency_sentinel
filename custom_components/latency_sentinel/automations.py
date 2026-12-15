@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.7 (2026-12-15)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -30,6 +30,7 @@ stall is judged (rule AUTO-09).
 
 from __future__ import annotations
 
+import contextlib
 import statistics
 import time
 from collections import deque
@@ -251,6 +252,9 @@ class AutomationWatch:
         # Told as each run is kept, so an open dashboard can light Refresh
         # (rule DASH-10).
         self.on_kept: Callable[[], None] | None = None
+        # Told each run as it is read, with its working steps, so the
+        # commands it sent can be given their step (rule LOOP-19).
+        self.on_steps: Callable[[AutomationRun], None] | None = None
         self.runs_read = 0
         self.runs_let_go = 0
         self.processor_seconds = 0.0
@@ -490,6 +494,9 @@ class AutomationWatch:
         """Count the run and put it in line for the database."""
         self._count(run)
         self.unwritten.append(run)
+        if self.on_steps is not None:
+            with contextlib.suppress(Exception):
+                self.on_steps(run)
         if self.on_kept is not None:
             self.on_kept()
 

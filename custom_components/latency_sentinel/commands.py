@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-15)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -178,6 +178,11 @@ class KeptCommand:
     held_ms: int
     held_by: str
     failed: bool
+    # The step of the run that sent it, once the run is read, and what
+    # Device Sentinel said of the device when it was sent (rules LOOP-19,
+    # LOOP-20).
+    step: str = ""
+    device_state: str = ""
 
     @property
     def home_ms(self) -> int:
@@ -239,6 +244,8 @@ class CommandWatch:
         self.unwritten: list[KeptCommand] = []
         self.let_go = 0
         self.on_kept: Callable[[], None] | None = None
+        # What Device Sentinel says of a device now (rule LOOP-20).
+        self.state_of: Callable[[str], str] | None = None
         # The action each context asked for lately, by entity domain.
         self._actions: dict[str, dict[str, str]] = {}
         self._unsub_actions: CALLBACK_TYPE | None = None
@@ -437,6 +444,7 @@ class CommandWatch:
                 command.service or self._action_of(command.context, command.entity_id), who,
                 round(total * 1000), round(command.turn * 1000), round(command.running * 1000),
                 round(held_by_stall * 1000), held_by if held_by_stall > 0 else "", command.failed,
+                "", self._state(command.device_id),
             )
         )
         if command.turn + command.running + held_by_stall < HELD_SECONDS:
@@ -468,6 +476,34 @@ class CommandWatch:
             )
         )
         self.on_line(HELD, command.integration, detail, command.ended)
+
+    def _state(self, device_id: str) -> str:
+        if self.state_of is None or not device_id:
+            return ""
+        try:
+            return self.state_of(device_id)
+        except Exception:  # noqa: BLE001 - a fault here must not lose the command
+            return ""
+
+    def name_steps(self, run: Any) -> None:
+        """A run has been read: each command it sent that is still waiting
+        to be written is given the step that sent it, the one running
+        when it was sent (rule LOOP-19)."""
+        steps = getattr(run, "working_steps", None) or []
+        who = getattr(run, "entity_id", "")
+        if not steps or not who:
+            return
+        earliest = min(start for start, _end, _label in steps)
+        for command in reversed(self.unwritten):
+            sent = datetime.fromisoformat(command.sent_utc)
+            if sent < earliest - timedelta(seconds=1):
+                break
+            if command.who != who or command.step:
+                continue
+            for start, end, label in steps:
+                if start - timedelta(milliseconds=5) <= sent <= end + timedelta(milliseconds=5):
+                    command.step = label
+                    break
 
     def _keep(self, command: KeptCommand) -> None:
         """Keep a command for the next write; the oldest let go past the

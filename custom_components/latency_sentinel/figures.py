@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.7 (2026-12-15)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -15,6 +15,8 @@ the event loop.
 
 from __future__ import annotations
 
+import bisect
+import math
 import statistics
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -27,7 +29,7 @@ from awesomeversion import AwesomeVersion, AwesomeVersionException
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import commands, events, responses, updates
+from . import commands, device_states, events, responses, updates
 from .automations import AutomationRun, someone_waiting
 from .commands import KeptCommand
 from .responses import Answer, ResponseDay
@@ -249,7 +251,7 @@ def _update_words(kind: str, name: str, detail: str) -> str:
     return f"{name} updates"
 
 
-def _command_words(name: str, detail: str, names: dict[str, str] | None = None) -> str:
+def _command_words(name: str, detail: str, names: dict[str, str] | None = None, step: str = "") -> str:
     """A command Home Assistant held, in words (rule LOOP-16): who sent
     it, its time in Home Assistant, its wait for the integration, and how
     much of that wait a stall can have held. Kept to the millisecond as
@@ -270,6 +272,10 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None) 
         words += " from a person"
     elif who:
         words += f" from {who}"
+        # The step of the run that sent it, once the run is read (rule
+        # LOOP-19).
+        if step:
+            words += f" at {step}"
     words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
     if turn * 1000 >= commands.TURN_NAMED_MS:
         words += f" ({fmt_length(turn)} waiting its turn)"
@@ -388,7 +394,20 @@ GROUPS: dict[str, str] = {
     updates.USUAL_PACE: "updates",
     commands.HELD: "commands",
     responses.RESPONSE: "commands",
+    device_states.UPSTREAM_DOWN: "problems",
+    device_states.UPSTREAM_RESTORED: "problems",
 }
+
+
+def _upstream_words(kind: str, name: str, detail: str) -> str:
+    """An outage Device Sentinel announced, or its end, in words (rule
+    LOOP-20): "Zigbee2MQTT bridge down, 12 devices (Device Sentinel)"."""
+    parts = (detail.split("|") + ["", "", ""])[:3]
+    count = f", {parts[1]} device{'s' if parts[1] != '1' else ''}" if parts[1] else ""
+    if kind == device_states.UPSTREAM_DOWN:
+        return f"{name} down{count} (Device Sentinel)"
+    lasted = f" after {fmt_length(int(parts[2]))}" if parts[2].isdigit() else ""
+    return f"{name} back{lasted}{count} (Device Sentinel)"
 
 
 def _held_by(detail: str) -> str:
@@ -551,6 +570,7 @@ async def async_period(
     domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
+    held_steps = await _held_steps(watch, record.happenings)
     # What a stall that held a command was working on, by its name
     # (rule CAUSE-09).
     for happening in record.happenings:
@@ -561,7 +581,9 @@ async def async_period(
     used = budget.used_percent
     # Building the rows takes the longest, so it is done in a worker
     # thread, on data no one else holds (rule DASH-02).
-    built = await hass.async_add_executor_job(_build_rows, record.stalls, record.runs, names)
+    built = await hass.async_add_executor_job(
+        _build_rows, record.stalls, record.runs, names, backup_windows(record.happenings)
+    )
     _add_links(hass, built)
     steps = _with_starts(await watch.async_period_steps(since, until), record.happenings)
     return {
@@ -596,13 +618,51 @@ async def async_period(
         "whys": built["whys"],
         "automations": built["automations"],
         "automation_links": built["automation_links"],
-        "events": _events_in_words(record.happenings, names),
+        "events": _events_in_words(record.happenings, names, held_steps),
         # What someone may have waited on that a stall held: commands and
         # runs set off by a person or a device (rule LOOP-18).
         "felt": _felt(record.happenings, record.runs),
         # The budget's steps in the period, oldest first (rule DASH-18).
         "budget_steps": [step.as_dict() for step in steps],
     }
+
+
+async def _held_steps(watch: LoopWatch, happenings: list[Happening]) -> dict[int, str]:
+    """The step that sent each held command an automation or script sent,
+    from the commands kept, by the happening it is told in (rule
+    LOOP-19)."""
+    wanted: list[tuple[int, str, str, datetime]] = []
+    for happening in happenings:
+        if happening.kind != commands.HELD:
+            continue
+        parts = happening.detail.split("|")
+        if len(parts) < 4 or not parts[2].startswith(("automation.", "script.")) or not parts[3].isdigit():
+            continue
+        wanted.append((id(happening), parts[0], parts[2], happening.at - timedelta(milliseconds=int(parts[3]))))
+    if not wanted:
+        return {}
+    found: dict[int, str] = {}
+    later: list[tuple[int, str, str, datetime]] = []
+    for key, entity_id, who, sent in wanted:
+        step = next(
+            (
+                c.step for c in reversed(watch.commands.unwritten)
+                if c.step and c.entity_id == entity_id and c.who == who
+                and abs((datetime.fromisoformat(c.sent_utc) - sent).total_seconds()) <= SAME_COMMAND_SECONDS
+            ),
+            "",
+        )
+        if step:
+            found[key] = step
+        else:
+            later.append((key, entity_id, who, sent))
+    if later and watch.database is not None and watch.database.is_open:
+        apart = timedelta(seconds=SAME_COMMAND_SECONDS)
+        steps = await watch.database.async_command_steps(
+            [(e, w, dt_util.as_utc(s - apart).isoformat(), dt_util.as_utc(s + apart).isoformat()) for _k, e, w, s in later]
+        )
+        found.update({key: step for (key, *_rest), step in zip(later, steps, strict=True) if step})
+    return found
 
 
 def _felt(happenings: list[Happening], runs: list[StoredRunSpan]) -> dict[str, int]:
@@ -986,6 +1046,8 @@ async def async_devices(
         total["name"] = names.get(total["integration"], total["integration"])
     for row in rows:
         row["integration_name"] = names.get(row["integration"], row["integration"])
+        # What Device Sentinel says of the device now (rule LOOP-20).
+        row["device_sentinel_now"] = watch.device_states.now_of(row["device_id"]) if row["device_id"] else None
     _device_names(hass, rows)
     return {
         "period": period,
@@ -1038,6 +1100,10 @@ def _answer_row(pair: _Pair) -> dict[str, Any]:
         "waited_ms": answer.waited_ms if answer is not None else None,
         "late": bool(answer is not None and answer.late),
         "upstream_down": answer.upstream_down if answer is not None else "",
+        # The step of the run that sent it, and what Device Sentinel said
+        # of the device then (rules LOOP-19, LOOP-20).
+        "step": command.step if command is not None else "",
+        "device_state": device_states.stopped_words(command.device_state) if command is not None else "",
     }
 
 
@@ -1170,7 +1236,9 @@ def _add_links(hass: HomeAssistant, built: dict[str, Any]) -> None:
 SLOWEST_NAMED = 3
 
 
-def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list[dict[str, str]]:
+def _events_in_words(
+    happenings: list[Happening], names: dict[str, str], steps: dict[int, str] | None = None
+) -> list[dict[str, str]]:
     """What happened, newest first, in plain words (rule EVT-02). The
     integrations slow to set up are told with the start they belong to,
     slowest first, so a restart is one line, not twenty."""
@@ -1229,9 +1297,11 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
         if happening.kind == events.RECORDER_BEHIND:
             words = _recorder_words(subject, happening.detail, names)
         elif happening.kind == commands.HELD:
-            words = _command_words(subject, happening.detail, names)
+            words = _command_words(subject, happening.detail, names, (steps or {}).get(id(happening), ""))
         elif happening.kind == responses.RESPONSE:
             words = _response_words(happening.detail, names)
+        elif happening.kind in (device_states.UPSTREAM_DOWN, device_states.UPSTREAM_RESTORED):
+            words = _upstream_words(happening.kind, happening.subject, happening.detail)
         else:
             words = _event_words(happening.kind, subject, happening.detail)
         if happening.kind == events.STARTED and slow.get(happening.at):
@@ -1250,9 +1320,38 @@ def _events_in_words(happenings: list[Happening], names: dict[str, str]) -> list
     return told
 
 
-def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dict[str, str]) -> dict[str, Any]:
+def backup_windows(happenings: list[Happening], now: float | None = None) -> list[tuple[float, float]]:
+    """When each of Home Assistant's own backups ran, from its start to
+    its finish, in seconds since 1970; one not yet finished runs to now
+    (rule DASH-21)."""
+    windows: list[tuple[float, float]] = []
+    began: float | None = None
+    for happening in sorted(happenings, key=lambda h: h.at):
+        if happening.kind == events.BACKUP_STARTED:
+            began = happening.at.timestamp()
+        elif happening.kind == events.BACKUP_FINISHED and began is not None:
+            windows.append((began, happening.at.timestamp()))
+            began = None
+    if began is not None:
+        windows.append((began, now if now is not None else dt_util.utcnow().timestamp()))
+    return windows
+
+
+def _during_backup(windows: list[tuple[float, float]], ended: float, seconds: float) -> bool:
+    """Whether a stall overlapped a backup. The backups are in order and
+    one at a time, so only the last to start before the stall ended can
+    overlap it, found by halving rather than by reading each."""
+    at = bisect.bisect_right(windows, (ended, math.inf)) - 1
+    return at >= 0 and windows[at][1] >= ended - seconds
+
+
+def _build_rows(
+    stalls: list[StoredStall], runs: list[StoredRunSpan], names: dict[str, str],
+    backups: list[tuple[float, float]] | None = None,
+) -> dict[str, Any]:
     """The period's figures and its rows, newest first, each pointing
     into lists of names sent once (rule DASH-09). Run in a worker thread."""
+    backups = backups or []
     # Waits for the worker threads are listed but are not stalls: Home
     # Assistant still responded (rule LOOP-13).
     workers = [stall for stall in stalls if stall.seen_by == SEEN_BY_WORKERS]
@@ -1284,12 +1383,18 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
     # counted apart, as everywhere else.
     by_domain: dict[str, list[float]] = {}
     starting: dict[str, int] = {}
+    # Each cause's stalls that overlapped a backup (rule DASH-21).
+    in_backups: dict[str, int] = {}
     for stall in stalls:
         domain = stall.integration or "unknown"
         if stall.during_start_up:
             starting[domain] = starting.get(domain, 0) + 1
         else:
             by_domain.setdefault(domain, []).append(stall.seconds)
+            if backups and _during_backup(
+                backups, datetime.fromisoformat(stall.ended_utc).timestamp(), stall.seconds
+            ):
+                in_backups[domain] = in_backups.get(domain, 0) + 1
 
     rows = []
     for stall in reversed(listed[-LISTED_AT_MOST:]):
@@ -1323,6 +1428,9 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
             index(whys, why_index, why, why)
             if stall.seen_by != SEEN_BY_WORKERS
             and (why := why_of(stall.where_lines(), stall.integration)) else -1,
+            # 1 if it overlapped one of Home Assistant's own backups
+            # (rule DASH-21).
+            1 if backups and _during_backup(backups, ended, stall.seconds) else 0,
         ])
     by_cause = []
     for domain in by_domain.keys() | starting.keys():
@@ -1330,6 +1438,7 @@ def _build_rows(stalls: list[StoredStall], runs: list[StoredRunSpan], names: dic
         by_cause.append({
             "cause": index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(domain), "domain": domain}),
             "stalls": len(lengths),
+            "during_backups": in_backups.get(domain, 0),
             "start_up_stalls": starting.get(domain, 0),
             "held_seconds": round(sum(lengths), 3),
             "longest_seconds": round(lengths[-1], 3) if lengths else 0.0,

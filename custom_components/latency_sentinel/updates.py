@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/updates.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/updates.py, Version: 0.0.7 (2026-12-15)
 
 """Integrations' updates that are slow or fail (rule LOOP-15).
 
@@ -49,6 +49,17 @@ USUAL_AFTER = 10
 # The two places an update runs, as Home Assistant names them.
 FETCHER_PLACE = ("homeassistant.helpers.update_coordinator", "DataUpdateCoordinator", "_async_refresh")
 ENTITY_PLACE = ("homeassistant.helpers.entity", "Entity", "async_device_update")
+# Command Line runs each entity's command on its own timer rather than
+# Home Assistant's polling, so its updates are timed where that timer
+# lands, once Command Line is loaded (rule LOOP-15).
+OWN_TIMER_INTEGRATION = "command_line"
+OWN_TIMER_PLACES = tuple(
+    (f"homeassistant.components.command_line.{platform}", class_name, "_update_entity_state")
+    for platform, class_name in (
+        ("sensor", "CommandSensor"), ("binary_sensor", "CommandBinarySensor"),
+        ("cover", "CommandCover"), ("switch", "CommandSwitch"),
+    )
+)
 # The happenings kept (rule LOOP-15).
 FAILING = "updates_failing"
 WORKING = "updates_working"
@@ -111,6 +122,8 @@ class UpdateWatch:
         self.on_line = on_line
         self.fetchers = False
         self.entities = False
+        # How many of Command Line's own-timer places are timed.
+        self.own_timers = 0
         self._originals: dict[str, Any] = {}
         self._sources: weakref.WeakKeyDictionary[Any, _Source] = weakref.WeakKeyDictionary()
         self.today: dict[str, UpdateDay] = {}
@@ -139,19 +152,32 @@ class UpdateWatch:
                 setattr(owner, name, original)
             del self._originals[key]
         self.fetchers = self.entities = False
+        self.own_timers = 0
         self.running.clear()
 
-    def _wrap(self, place: tuple[str, str, str], make: Callable[[Any], Any]) -> bool:
+    def install_own_timers(self) -> None:
+        """Put the stopwatch where Command Line's own timer lands, once it
+        is loaded; a place not as expected is left alone, since Command
+        Line's own code may change between releases (rule LOOP-15)."""
+        for place in OWN_TIMER_PLACES:
+            if f"{place[1]}.{place[2]}" not in self._originals and self._wrap(
+                place, self._timed_own_update, quiet=True
+            ):
+                self.own_timers += 1
+
+    def _wrap(self, place: tuple[str, str, str], make: Callable[[Any], Any], quiet: bool = False) -> bool:
         module_name, class_name, name = place
         try:
             module = __import__(module_name, fromlist=[class_name])
             owner = getattr(module, class_name)
             original = owner.__dict__[name]
         except (ImportError, AttributeError, KeyError):
-            self.unreadable.append(f"{class_name}.{name}")
+            if not quiet:
+                self.unreadable.append(f"{class_name}.{name}")
             return False
         if not inspect.iscoroutinefunction(original):
-            self.unreadable.append(f"{class_name}.{name}")
+            if not quiet:
+                self.unreadable.append(f"{class_name}.{name}")
             return False
         ours = functools.wraps(original)(make(original))
         setattr(owner, name, ours)
@@ -194,6 +220,29 @@ class UpdateWatch:
 
         return timed
 
+    def _timed_own_update(self, original: Any) -> Any:
+        watch = self
+
+        async def timed(entity: Any, *args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            failed = False
+            watch.running.add(id(entity))
+            try:
+                return await original(entity, *args, **kwargs)
+            except Exception:
+                failed = True
+                raise
+            finally:
+                watch.running.discard(id(entity))
+                with contextlib.suppress(Exception):
+                    interval = getattr(entity, "_scan_interval", None)
+                    watch._entity_updated(
+                        entity, time.monotonic() - started, failed,
+                        interval.total_seconds() if interval is not None else None, own_timer=True,
+                    )
+
+        return timed
+
     def updating(self, entity: Any) -> bool:
         """Whether this entity's own update, or its fetcher's, is running
         now (rule LOOP-16)."""
@@ -229,18 +278,21 @@ class UpdateWatch:
         interval = coordinator.update_interval
         self._judge(source, seconds, failed, interval.total_seconds() if interval else None)
 
-    def _entity_updated(self, entity: Any, seconds: float, failed: bool) -> None:
-        """A polled entity's update has ended."""
-        if not (hasattr(entity, "async_update") or hasattr(entity, "update")):
+    def _entity_updated(
+        self, entity: Any, seconds: float, failed: bool, interval_seconds: float | None = None, own_timer: bool = False
+    ) -> None:
+        """A polled entity's update has ended, or one on its own timer."""
+        if not own_timer and not (hasattr(entity, "async_update") or hasattr(entity, "update")):
             return
         source = self._sources.get(entity)
         if source is None:
             platform = getattr(entity, "platform", None)
             integration = getattr(platform, "platform_name", None) or domain_of_module(type(entity).__module__)
             source = self._sources[entity] = _Source(integration or "unknown", entity.entity_id or "")
-        platform = getattr(entity, "platform", None)
-        interval = getattr(platform, "scan_interval", None)
-        self._judge(source, seconds, FAILED if failed else None, interval.total_seconds() if interval else None)
+        if not own_timer:
+            interval = getattr(getattr(entity, "platform", None), "scan_interval", None)
+            interval_seconds = interval.total_seconds() if interval else None
+        self._judge(source, seconds, FAILED if failed else None, interval_seconds)
 
     def _judge(self, source: _Source, seconds: float, failed: str | None, interval: float | None) -> None:
         """Count one update, and tell a source starting or ending a time

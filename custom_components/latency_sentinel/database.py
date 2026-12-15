@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-15)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -59,8 +59,9 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # where a stall held each answer; layout 14 keeps the entity or service
 # call each stall was working on; layout 15 keeps what set off each
 # automation run and each stall that held it; layout 16 keeps every
-# command sent to an entity.
-LAYOUT_VERSION = 16
+# command sent to an entity; layout 17 keeps the step that sent each
+# command and what Device Sentinel said of its device then.
+LAYOUT_VERSION = 17
 
 T = TypeVar("T")
 
@@ -208,7 +209,9 @@ CREATE TABLE IF NOT EXISTS commands (
     running_ms INTEGER NOT NULL,
     held_ms INTEGER NOT NULL,
     held_by TEXT NOT NULL,
-    failed INTEGER NOT NULL
+    failed INTEGER NOT NULL,
+    step TEXT NOT NULL DEFAULT '',
+    device_state TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS commands_by_date ON commands (local_date);
 CREATE TABLE IF NOT EXISTS answer_days (
@@ -301,6 +304,8 @@ class Batch:
     answers: list[Answer] = field(default_factory=list)
     answer_days: list[ResponseDay] = field(default_factory=list)
     commands: list[KeptCommand] = field(default_factory=list)
+    # What Device Sentinel says of each device now (rule LOOP-20).
+    device_states: str | None = None
 
 
 @dataclass(slots=True)
@@ -352,6 +357,16 @@ def _bring_answers_up_to_date(connection: sqlite3.Connection) -> None:
     for name in ("home_held_ms", "answer_held_ms"):
         if name not in columns:
             connection.execute(f"ALTER TABLE answers ADD COLUMN {name} INTEGER")  # nosec B608
+
+
+def _bring_commands_up_to_date(connection: sqlite3.Connection) -> None:
+    """Layout 16's commands given the step that sent each and what Device
+    Sentinel said of its device, left empty: not kept before layout 17
+    (rules LOOP-19, LOOP-20)."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(commands)")}
+    for name in ("step", "device_state"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE commands ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # nosec B608
 
 
 def _bring_steps_up_to_date(connection: sqlite3.Connection) -> None:
@@ -441,6 +456,7 @@ class StallDatabase:
                 _bring_stalls_up_to_date(connection)
                 _bring_steps_up_to_date(connection)
                 _bring_answers_up_to_date(connection)
+                _bring_commands_up_to_date(connection)
                 connection.execute("UPDATE meta SET value = ? WHERE key = 'layout'", (str(LAYOUT_VERSION),))
                 connection.execute("COMMIT")
             saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
@@ -614,12 +630,13 @@ class StallDatabase:
             for command in batch.commands:
                 connection.execute(
                     "INSERT INTO commands (local_date, sent_utc, entity_id, device_id, integration, service,"
-                    " sent_by, total_ms, turn_ms, running_ms, held_ms, held_by, failed)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " sent_by, total_ms, turn_ms, running_ms, held_ms, held_by, failed, step, device_state)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         command.local_date, command.sent_utc, command.entity_id, command.device_id,
                         command.integration, command.service, command.who, command.total_ms, command.turn_ms,
                         command.running_ms, command.held_ms, command.held_by, int(command.failed),
+                        command.step, command.device_state,
                     ),
                 )
             for answers in batch.answer_days:
@@ -661,6 +678,12 @@ class StallDatabase:
             connection.execute("DELETE FROM answers WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM commands WHERE local_date < ?", (stalls_from,))
             connection.execute("DELETE FROM answer_days WHERE local_date < ?", (days_from,))
+            if batch.device_states is not None:
+                connection.execute(
+                    "INSERT INTO meta (key, value) VALUES ('device_states', ?)"
+                    " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (batch.device_states,),
+                )
             # The time of this write, kept in the file so it survives a
             # restart or a power cut (rule STOR-12).
             connection.execute(
@@ -897,12 +920,44 @@ class StallDatabase:
         found = []
         for r in connection.execute(
             "SELECT local_date, sent_utc, entity_id, device_id, integration, service, sent_by, total_ms, turn_ms,"
-            " running_ms, held_ms, held_by, failed FROM commands WHERE local_date BETWEEN ? AND ? ORDER BY id",
+            " running_ms, held_ms, held_by, failed, step, device_state FROM commands"
+            " WHERE local_date BETWEEN ? AND ? ORDER BY id",
             (first, last),
         ):
-            command = KeptCommand(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], bool(r[12]))
+            command = KeptCommand(
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], bool(r[12]), r[13], r[14]
+            )
             if low <= datetime.fromisoformat(command.sent_utc) <= high:
                 found.append(command)
+        return found
+
+    async def async_load_device_states(self) -> str | None:
+        """What Device Sentinel last said of each device, as kept at the
+        last write (rule LOOP-20)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._load_meta_sync, "device_states")
+
+    def _load_meta_sync(self, key: str) -> str | None:
+        row = self._open_connection().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return str(row[0]) if row else None
+
+    async def async_command_steps(self, wanted: list[tuple[str, str, str, str]]) -> list[str]:
+        """The step that sent each command asked for, by its entity, who
+        sent it and when it was sent (between two times), or empty (rule
+        LOOP-19)."""
+        async with self._lock:
+            return await self.hass.async_add_executor_job(self._command_steps_sync, wanted)
+
+    def _command_steps_sync(self, wanted: list[tuple[str, str, str, str]]) -> list[str]:
+        connection = self._open_connection()
+        found = []
+        for entity_id, who, low, high in wanted:
+            row = connection.execute(
+                "SELECT step FROM commands WHERE entity_id = ? AND sent_by = ? AND sent_utc BETWEEN ? AND ?"
+                " AND step != '' ORDER BY id LIMIT 1",
+                (entity_id, who, low, high),
+            ).fetchone()
+            found.append(str(row[0]) if row else "")
         return found
 
     async def async_load_command_days(self, local_date: date) -> dict[str, CommandDay]:
