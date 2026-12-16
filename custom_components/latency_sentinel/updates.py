@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/updates.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/updates.py, Version: 0.0.7 (2026-12-16)
 
 """Integrations' updates that are slow or fail (rule LOOP-15).
 
@@ -54,7 +54,7 @@ ENTITY_PLACE = ("homeassistant.helpers.entity", "Entity", "async_device_update")
 # lands, once Command Line is loaded (rule LOOP-15).
 OWN_TIMER_INTEGRATION = "command_line"
 OWN_TIMER_PLACES = tuple(
-    (f"homeassistant.components.command_line.{platform}", class_name, "_update_entity_state")
+    (f"homeassistant.components.command_line.{platform}", class_name, "_async_update")
     for platform, class_name in (
         ("sensor", "CommandSensor"), ("binary_sensor", "CommandBinarySensor"),
         ("cover", "CommandCover"), ("switch", "CommandSwitch"),
