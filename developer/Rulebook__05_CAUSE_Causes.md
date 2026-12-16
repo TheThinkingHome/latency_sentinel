@@ -16,6 +16,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 ### CAUSE-02 Named by Integration
 
 **A cause is named by the integration whose code was running: the innermost code in a snapshot that belongs to a custom integration (`custom_components/<name>/`) or to one of Home Assistant's own (`homeassistant/components/<name>/`).** When more than one snapshot was taken, the integration seen most often is named.
+- **Latency Sentinel's stopwatches are passed over.** The code that times another integration's updates and commands wraps that work, so it is on the stack whenever the work holds the loop; it is never the cause. A tester's stall on 15 December 2026 was named Latency Sentinel because the stopwatch was the only integration's code on the stack. Latency Sentinel's own work, such as reading the dashboard's figures, is still named Latency Sentinel.
 - **Home Assistant's core:** when only Home Assistant's own code outside any integration is there, such as its template engine, the cause is named `homeassistant`, Home Assistant's own name for its core.
 - **The library is named too:** walking out from the innermost line, the first library's package under `site-packages` met before any integration's or Home Assistant's own code. Python's own lines, such as `<frozen abc>` or its JSON decoder, are passed over.
 - **Where:** the innermost five lines of the snapshot, as file, line and function, with each file named from its package, never its full path. After them, the named integration's own line nearest the event loop when it is not among the five: the job it was running, such as Marketplace's `async_get_category_repositories_from_catalog` (James, 12 December 2026: "Marketplace, what was being done? Automations: what automation?"). Names only, as every line (rule [CAUSE-04](#cause-04-names-never-values)).
@@ -24,7 +25,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-03 Every Integration Is Named the Same Way
 
-**Latency Sentinel and Device Sentinel are named like any other integration, with no special treatment either way.** If Latency Sentinel is the cause of a stall, it says so.
+**Latency Sentinel and Device Sentinel are named by the same test as every other integration: whose code was running.** If Latency Sentinel's own work is the cause of a stall, it says so. Its stopwatches around another integration's work are not its work, and are passed over (rule [CAUSE-02](#cause-02-named-by-integration)). James, 16 December 2026: "good. This is good."
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py).
 
@@ -68,7 +69,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 ### CAUSE-09 The Entity or Service Call It Was Working On
 
 **Each stall names the entity or service call the held code was working on, when one is found: an entity by its entity ID, a service call by its domain and service ("shell_command.backup_db").** James, 14 December 2026, on a tester's question: "is there any way that LS could identify which specific 'command line' command, or 'shell command' command it is reporting about". That tester's house had 83 Command Line stalls in eight hours, all held at the same line, with nothing to tell the sensors apart.
-- **How:** each snapshot taken while a stall lasts reads, walking out from the innermost frame, the first frame of an integration's own code whose `self` is an entity, or which holds a service call. The name seen most often across the stall's snapshots is kept.
+- **How:** each snapshot taken while a stall lasts reads, walking out from the innermost frame, the first frame of an integration's own code whose `self` is an entity, or which holds a service call. Latency Sentinel's stopwatch keeps the entity it times as `entity`, which is read the same way, so a stall held in Home Assistant's own update code names the entity being updated. The name seen most often across the stall's snapshots is kept.
 - **Names only:** the entity ID, or the domain and service, and nothing else: never a service's data, a command, a template or any other value, which could hold a password. Only an integration's own frames are read; Home Assistant's core, libraries and Python itself are passed over.
 - **Shown:** beside the stall in the Stalls list ("on Garage temperature", its entity ID when pointed at), and as "Working On" on Details, an entity by the name Home Assistant shows (rule [DASH-04](Rulebook__13_DASH_Dashboard.md#dash-04-names-as-home-assistant-shows-them-set-as-text)), and in the diagnostics download as `working_on`.
 - **Not read** for a stall seen at one look only, so that the look that first finds the loop busy, much the most common, costs nothing more; nor for a pile-up or a wait for the workers, which have no one piece of the loop's work to name. A hold of all of Python named from the snapshot taken on waking (rule [CAUSE-06](#cause-06-a-hold-of-all-of-python-is-named-on-waking)) is named for what it was working on too.
