@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.7 (2026-12-16)
 
 """What Home Assistant was running when it stalled.
 
@@ -102,7 +102,7 @@ def take_snapshot(thread_id: int) -> list[Frame]:
 # is named (rule CAUSE-09).
 WORKING_ON = "<working on>"
 # The names a frame keeps the entity or the service call under.
-ENTITY_NAMES = ("self",)
+ENTITY_NAMES = ("self", "entity")
 CALL_NAMES = ("call", "service", "service_call")
 
 
@@ -139,10 +139,11 @@ def working_on(frame: Any) -> str | None:
             continue
         names = code.co_varnames
         try:
-            if "self" in names:
-                found = frame.f_locals.get("self")
-                if isinstance(found, Entity) and isinstance(entity_id := found.entity_id, str):
-                    return f"entity:{entity_id}"
+            for name in ENTITY_NAMES:
+                if name in names:
+                    found = frame.f_locals.get(name)
+                    if isinstance(found, Entity) and isinstance(entity_id := found.entity_id, str):
+                        return f"entity:{entity_id}"
             for name in CALL_NAMES:
                 if name in names:
                     call = frame.f_locals.get(name)
@@ -165,10 +166,23 @@ def short_path(filename: str) -> str:
 CORE = "homeassistant"
 
 
+# Latency Sentinel's own stopwatches around another integration's update
+# or command. They only time the work they wrap, so a stall inside one is
+# never Latency Sentinel's (rule CAUSE-02).
+OWN_WRAPPER_FILES = re.compile(r"[/\\]latency_sentinel[/\\](?:updates|commands)\.py$")
+OWN_WRAPPER_FUNCTIONS = frozenset({"timed", "__await__"})
+
+
+def own_wrapper(frame: Frame) -> bool:
+    """Whether a frame is one of Latency Sentinel's stopwatches."""
+    return frame[2] in OWN_WRAPPER_FUNCTIONS and bool(OWN_WRAPPER_FILES.search(frame[0]))
+
+
 def integration_of(frames: list[Frame]) -> str | None:
     """The integration whose code is innermost in a snapshot, or
     Home Assistant's core when only its own code is there (rules
-    CAUSE-02, CAUSE-03)."""
+    CAUSE-02, CAUSE-03). Latency Sentinel's stopwatches are passed over."""
+    frames = [frame for frame in frames if not own_wrapper(frame)]
     for filename, _line, _function in frames:
         match = INTEGRATION_PATH.search(filename)
         if match:

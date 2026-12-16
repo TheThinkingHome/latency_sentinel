@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-16)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -242,6 +242,9 @@ class CommandWatch:
         # Every command, kept for the next write, and told as it is kept
         # so an open dashboard can light Refresh (rules LOOP-19, DASH-10).
         self.unwritten: list[KeptCommand] = []
+        # The step spans of the runs read lately, for a command kept after
+        # its run was read (rule LOOP-19).
+        self._runs_read: deque[tuple[str, list[tuple[datetime, datetime, str]]]] = deque(maxlen=RUNS_REMEMBERED)
         self.let_go = 0
         self.on_kept: Callable[[], None] | None = None
         # What Device Sentinel says of a device now (rule LOOP-20).
@@ -493,6 +496,7 @@ class CommandWatch:
         who = getattr(run, "entity_id", "")
         if not steps or not who:
             return
+        self._runs_read.append((who, list(steps)))
         earliest = min(start for start, _end, _label in steps)
         for command in reversed(self.unwritten):
             sent = datetime.fromisoformat(command.sent_utc)
@@ -500,14 +504,19 @@ class CommandWatch:
                 break
             if command.who != who or command.step:
                 continue
-            for start, end, label in steps:
-                if start - timedelta(milliseconds=5) <= sent <= end + timedelta(milliseconds=5):
-                    command.step = label
-                    break
+            command.step = _step_that_sent(steps, sent, command.service)
 
     def _keep(self, command: KeptCommand) -> None:
         """Keep a command for the next write; the oldest let go past the
-        most kept."""
+        most kept. A command whose run was read before it was kept is given
+        its step here."""
+        if not command.step and command.who.startswith(("automation.", "script.")):
+            sent = datetime.fromisoformat(command.sent_utc)
+            for who, steps in reversed(self._runs_read):
+                if who == command.who:
+                    command.step = _step_that_sent(steps, sent, command.service)
+                    if command.step:
+                        break
         self.unwritten.append(command)
         if len(self.unwritten) > UNWRITTEN_AT_MOST:
             del self.unwritten[0]
@@ -592,3 +601,26 @@ def stall_overlapping(stalls: Iterable[Stall], began: datetime, ended: datetime)
             total += (end - start).total_seconds()
         reached = end if reached is None else max(reached, end)
     return named, total
+
+
+STEP_LEEWAY = timedelta(milliseconds=5)
+RUNS_REMEMBERED = 200
+
+
+def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime, service: str) -> str:
+    """The step that sent a command (rule LOOP-19). Home Assistant
+    announces a command a moment before its trace stamps the step, and
+    each step runs to the next one's start, so the step before can also
+    hold the moment. The step whose action is the command's wins; failing
+    that, the latest to start."""
+    held = [(start, label) for start, end, label in steps
+            if start <= sent + STEP_LEEWAY and sent - STEP_LEEWAY <= end]
+    if not held:
+        return ""
+    wanted = service.partition(".")[2]
+    for start, label in sorted(held, reverse=True):
+        kind = label.rsplit(" ", 1)[-1]
+        if kind == service or (wanted and kind.partition(".")[2] == wanted):
+            return label
+    return max(held)[1]
+
