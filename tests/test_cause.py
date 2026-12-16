@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_cause.py, Version: 0.0.7 (2026-12-16)
 
 """Naming what was running: by integration, the library too, where in
 short paths, names never values, unknown said as unknown, and the
@@ -26,6 +26,7 @@ from custom_components.latency_sentinel.cause import (
     library_of,
     name_cause,
     short_path,
+    snapshot_of,
     take_snapshot,
     why_of,
     working_on,
@@ -373,3 +374,44 @@ def test_why_a_stall_happened_in_plain_words(where, integration, why) -> None:
 def test_a_process_outranks_the_lines_around_it() -> None:
     lines = ["subprocess.py:1943 in _execute_child", "pathlib.py:1 in read_text", "__init__.py:1 in emit"]
     assert why_of(lines) == "starting a process"
+
+
+def test_a_stall_inside_latency_sentinels_stopwatch_is_not_its_own() -> None:
+    """A tester's stall held inside an entity's update, with Latency
+    Sentinel's stopwatch around it, is Home Assistant's, never Latency
+    Sentinel's; the entity it was timing is what it was working on (rules
+    CAUSE-02, CAUSE-09)."""
+    snapshot = [
+        ("/usr/src/homeassistant/homeassistant/helpers/entity.py", 1420, "async_device_update"),
+        ("/config/custom_components/latency_sentinel/updates.py", 181, "timed"),
+        ("/usr/src/homeassistant/homeassistant/helpers/entity.py", 1036, "async_update_ha_state"),
+        ("/usr/src/homeassistant/homeassistant/util/async_.py", 43, "create_eager_task"),
+        ("/usr/src/homeassistant/homeassistant/core.py", 893, "async_create_task_internal"),
+        (WORKING_ON, 0, "entity:sensor.solar_illuminance"),
+    ]
+    cause = name_cause([snapshot])
+    assert cause.integration == "homeassistant"
+    assert cause.working_on == "entity:sensor.solar_illuminance"
+    assert name_cause([[("/config/custom_components/latency_sentinel/figures.py", 12, "_build_rows")]]).integration == (
+        "latency_sentinel")
+
+
+async def test_the_entity_a_stopwatch_times_is_read(hass: HomeAssistant) -> None:
+    """Snapshotted from inside Latency Sentinel's real stopwatch, the
+    entity it is timing is named (rule CAUSE-09)."""
+    from custom_components.latency_sentinel.updates import UpdateWatch  # noqa: PLC0415
+
+    class Polled(Entity):
+        entity_id = "sensor.polled"
+        should_poll = True
+
+    seen: list = []
+
+    async def update(entity: Entity) -> None:
+        seen.append(snapshot_of(sys._getframe(), working=True))
+
+    timed = UpdateWatch(lambda *line: None)._timed_entity_update(update)
+    await timed(Polled())
+    (snapshot,) = seen
+    assert snapshot[-1] == (WORKING_ON, 0, "entity:sensor.polled")
+    assert name_cause([snapshot]).integration != "latency_sentinel"

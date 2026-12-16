@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.7 (2026-12-15)
+# File: tests/test_device_states.py, Version: 0.0.7 (2026-12-16)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -14,6 +14,7 @@ import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
@@ -170,6 +171,109 @@ def test_a_run_gives_its_commands_the_step_that_sent_them(hass: HomeAssistant) -
     ])
     watch.name_steps(run)
     assert [c.step for c in watch.unwritten] == ["action/0 light.turn_on", "Lights: action/1 light.turn_on", ""]
+
+
+def test_the_step_is_the_one_whose_action_sent_it(hass: HomeAssistant) -> None:
+    """Home Assistant announces a command a moment before its trace stamps
+    the step, so the condition before it also holds the moment. The light
+    gets its own step, not the condition, and the timer started next gets
+    its own, not the light's; a command from a step that names no action
+    gets the latest step to start (rule LOOP-19). The times are a Master
+    Closet run on a tester's house."""
+    from custom_components.latency_sentinel.commands import CommandWatch  # noqa: PLC0415
+
+    watch = CommandWatch(hass, lambda *a: None, lambda since: [], lambda *a: None, lambda e: False)
+    at = datetime(2026, 12, 16, 11, 53, 25, 520000, tzinfo=dt_util.UTC)
+
+    def ms(value: float) -> datetime:
+        return at + timedelta(milliseconds=value)
+
+    def kept(sent: datetime, entity: str, service: str) -> KeptCommand:
+        return KeptCommand("2026-12-16", sent.isoformat(), entity, "", "mqtt", service,
+                           "automation.light_control_master_closet", 1, 0, 1, 0, "", False)
+
+    watch.unwritten = [
+        kept(ms(4.990), "switch.master_closet_lights", "switch.turn_on"),
+        kept(ms(10.781), "timer.master_closet_occupancy_timer", "timer.start"),
+        kept(ms(20.100), "light.closet_strip", "light.turn_on"),
+    ]
+    run = SimpleNamespace(entity_id="automation.light_control_master_closet", working_steps=[
+        (ms(4.8), ms(5.1), "action/0/choose/0/conditions/0 step"),
+        (ms(5.1), ms(10.9), "action/0/choose/0/sequence/1 switch.turn_on"),
+        (ms(10.9), ms(18.0), "action/0/choose/0/sequence/2 timer.start"),
+        (ms(18.0), ms(20.0), "action/0/choose/0/sequence/3 step"),
+        (ms(20.2), ms(25.0), "action/0/choose/0/sequence/4 step"),
+    ])
+    watch.name_steps(run)
+    assert [c.step for c in watch.unwritten] == [
+        "action/0/choose/0/sequence/1 switch.turn_on",
+        "action/0/choose/0/sequence/2 timer.start",
+        "action/0/choose/0/sequence/4 step",
+    ]
+
+
+def test_a_command_through_homeassistant_gets_its_step(hass: HomeAssistant) -> None:
+    """homeassistant.turn_off reaches a switch as switch.turn_off; its step
+    is still the one that asked."""
+    from custom_components.latency_sentinel import commands as commands_module  # noqa: PLC0415
+
+    at = datetime(2026, 12, 16, 12, 0, tzinfo=dt_util.UTC)
+    steps = [
+        (at, at + timedelta(milliseconds=3), "action/3/choose/1/sequence/3 input_boolean.turn_on"),
+        (at + timedelta(milliseconds=3), at + timedelta(milliseconds=40), "action/3/choose/1/sequence/4 homeassistant.turn_off"),
+    ]
+    assert commands_module._step_that_sent(steps, at + timedelta(milliseconds=2.9), "switch.turn_off") == (
+        "action/3/choose/1/sequence/4 homeassistant.turn_off")
+    assert commands_module._step_that_sent(steps, at + timedelta(seconds=5), "switch.turn_off") == ""
+
+
+@pytest.mark.parametrize("read_after", [0.05, 2.5], ids=["run read first", "commands kept first"])
+async def test_a_real_run_gives_each_command_its_own_step(hass: HomeAssistant, loaded_entry, monkeypatch, read_after) -> None:
+    """A real automation shaped like a tester's Master Closet one: a choose
+    whose condition is checked just before its actions. Each command gets
+    the step that sent it, one sent through homeassistant.turn_off and one
+    inside a called script too, whether the run is read before its
+    commands are kept or after (rule LOOP-19)."""
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    from custom_components.latency_sentinel import automations  # noqa: PLC0415
+
+    monkeypatch.setattr(automations, "READ_AFTER_SECONDS", read_after)
+    monkeypatch.setattr(automations, "SETTLED_SECONDS", 0.3)
+    watch = loaded_entry.runtime_data
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert await async_setup_component(hass, "input_boolean", {"input_boolean": {
+        "closet_light": {}, "closet_fan": {"initial": True}, "closet_strip": {}}})
+    assert await async_setup_component(hass, "timer", {"timer": {"closet": {"duration": 60}}})
+    assert await async_setup_component(hass, "script", {"script": {"closet_extra": {"sequence": [
+        {"action": "input_boolean.toggle", "target": {"entity_id": "input_boolean.closet_strip"}}]}}})
+    assert await async_setup_component(hass, "automation", {"automation": [{
+        "id": "closet", "alias": "Closet", "triggers": [{"trigger": "event", "event_type": "ls_test"}],
+        "actions": [{"choose": [{
+            "conditions": [{"condition": "template", "value_template": "{{ true }}"}],
+            "sequence": [
+                {"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.closet_light"}},
+                {"action": "timer.start", "target": {"entity_id": "timer.closet"}},
+                {"action": "homeassistant.turn_off", "target": {"entity_id": "input_boolean.closet_fan"}},
+                {"action": "script.closet_extra"},
+            ]}]}],
+    }]})
+    await hass.async_block_till_done()
+    hass.bus.async_fire("ls_test")
+    await hass.async_block_till_done()
+    await asyncio.sleep(read_after + 1.5)
+    await _settle(hass)
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    steps = {c.entity_id: (c.who, c.step) for c in watch.commands.unwritten}
+    assert steps == {
+        "input_boolean.closet_light": ("automation.closet", "action/0/choose/0/sequence/0 input_boolean.turn_on"),
+        "timer.closet": ("automation.closet", "action/0/choose/0/sequence/1 timer.start"),
+        "input_boolean.closet_fan": ("automation.closet", "action/0/choose/0/sequence/2 homeassistant.turn_off"),
+        "input_boolean.closet_strip": ("script.closet_extra", "sequence/0 input_boolean.toggle"),
+    }
+    await hass.services.async_call("timer", "cancel", {"entity_id": "timer.closet"}, blocking=True)
+    await hass.async_block_till_done()
 
 
 async def test_a_held_command_names_the_step_that_sent_it(hass: HomeAssistant, loaded_entry) -> None:
