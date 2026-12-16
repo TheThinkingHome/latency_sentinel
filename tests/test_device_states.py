@@ -298,30 +298,55 @@ async def test_a_held_command_names_the_step_that_sent_it(hass: HomeAssistant, l
 
 # -------------------------------------------------- Command Line's own timer
 
-async def test_command_line_runs_are_counted_as_updates(hass: HomeAssistant, loaded_entry) -> None:
-    """Command Line runs each entity's command on its own timer; each run
-    is counted with the integration's updates, with its own interval
-    (rule LOOP-15)."""
+async def _command_line_then_latency_sentinel(hass: HomeAssistant, name: str, scan_interval: int):
+    """As on a house: Command Line's sensor is set up, and its timer
+    started, before Latency Sentinel is."""
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
+    from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
 
-    watch = loaded_entry.runtime_data
+    from custom_components.latency_sentinel.const import DOMAIN, NAME  # noqa: PLC0415
+
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "command_line", {"command_line": [
-        {"sensor": {"name": "Garage temperature", "command": "echo 21", "scan_interval": 3600}},
+        {"sensor": {"name": name, "command": "echo 21", "scan_interval": scan_interval}},
     ]})
     await hass.async_block_till_done()
-    await asyncio.sleep(0.2)
-    assert watch.updates.own_timers >= 1
+    entry = MockConfigEntry(domain=DOMAIN, title=NAME)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _command_line_timer_runs(hass: HomeAssistant, seconds: int) -> None:
+    """Let Command Line's own timer run its command once."""
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed  # noqa: PLC0415
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds + 1))
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.3)
+    await hass.async_block_till_done()
+
+
+async def test_command_lines_own_timer_is_counted(hass: HomeAssistant, quick_checks) -> None:
+    """Command Line runs each sensor's command on a timer of its own, which
+    holds the method it was given when the sensor was added. On a house the
+    sensor is added before Latency Sentinel starts, so each run is timed
+    where Command Line looks it up afresh; a run its timer starts is
+    counted with Command Line's updates (rule LOOP-15)."""
+    entry = await _command_line_then_latency_sentinel(hass, "Garage temperature", 30)
+    watch = entry.runtime_data
+    assert watch.updates.own_timers == 4
     before = watch.updates.today.get("command_line")
     counted = before.updates if before else 0
-    await hass.services.async_call(
-        "homeassistant", "update_entity", {"entity_id": "sensor.garage_temperature"}, blocking=True
-    )
-    await hass.async_block_till_done()
+    await _command_line_timer_runs(hass, 30)
     assert watch.updates.today["command_line"].updates == counted + 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_command_line_loaded_later_is_timed_too(hass: HomeAssistant, loaded_entry) -> None:
+async def test_command_line_loaded_after_latency_sentinel_is_counted_too(hass: HomeAssistant, loaded_entry) -> None:
+    """Command Line loaded once Latency Sentinel is running is timed as
+    soon as it loads (rule LOOP-15)."""
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
 
     watch = loaded_entry.runtime_data
@@ -330,11 +355,14 @@ async def test_command_line_loaded_later_is_timed_too(hass: HomeAssistant, loade
     assert watch.updates.own_timers == 0
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "command_line", {"command_line": [
-        {"sensor": {"name": "Shed", "command": "echo 1", "scan_interval": 3600}},
+        {"sensor": {"name": "Shed", "command": "echo 1", "scan_interval": 30}},
     ]})
     await hass.async_block_till_done()
-    assert watch.updates.own_timers >= 1
-
+    assert watch.updates.own_timers == 4
+    before = watch.updates.today.get("command_line")
+    counted = before.updates if before else 0
+    await _command_line_timer_runs(hass, 30)
+    assert watch.updates.today["command_line"].updates == counted + 1
 
 
 async def test_a_command_line_run_longer_than_its_interval_is_listed(hass: HomeAssistant, loaded_entry) -> None:
