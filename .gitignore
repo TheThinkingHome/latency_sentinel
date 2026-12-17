@@ -228,5 +228,8 @@ config/
 # diagnostics download from Home Assistant is named with the entry's
 # id, which starts 01.
 recording_aliases.json
+house_aliases.json
 config_entry-latency_sentinel-01*.json
 *.db
+# The anonymized real houses the suite reads (rule CODE-16).
+!tests/houses/*/latency_sentinel.db
