@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_automations.py, Version: 0.0.8 (2026-12-17)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -484,6 +484,8 @@ def test_what_each_step_is_read_from_the_configuration() -> None:
             {"if": [], "then": [{"service": "switch.turn_off"}]},
             {"repeat": {"count": 2, "sequence": [{"event": "x"}]}},
             {"variables": {"a": 1}},
+            {"action": "homeassistant.turn_{{ states('input_boolean.away') }}"},
+            {"action": "{% if is_state('sun.sun', 'below_horizon') %}light.turn_on{% endif %}"},
         ]
     }
     assert step_kind(config, "action/0") == "wait"
@@ -494,6 +496,8 @@ def test_what_each_step_is_read_from_the_configuration() -> None:
     assert step_kind(config, "action/3/repeat/sequence/0") == "step"
     assert step_kind(config, "action/4") == "step"
     assert step_kind(config, "action/9") == "step"
+    # Never a template's text: it can hold names and values.
+    assert step_kind(config, "action/5") == step_kind(config, "action/6") == "templated action"
     assert step_kind({"action": [{"delay": 1}]}, "action/0") == "wait"
 
 
