@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_today.js, Version: 0.0.6 (2026-12-10)
+// File: tools/panel_checks/check_today.js, Version: 0.0.8 (2026-12-17)
 // Panel checks: Today's four figures and list (rule DASH-03), the own
 // cost's colour against the budget and each stall's length colour (rule
 // DASH-07), and what the page says on an empty day, with Monitoring off,
@@ -54,7 +54,7 @@ function figure(root, label) {
     && duringBackup.every((row) => text(row.children[0]).endsWith("during a backup")), duringBackup.length);
   check("The marked ones are those that overlap a backup", duringBackup.length === full.rows.filter((row) => row[12] === 1).length);
   check("A stall during an automation names it", stallRows(root).some((row) => text(row.children[2]).includes("during Porch lights")));
-  check("Python's own housekeeping in plain words", stallRows(root).some((row) => text(row.children[2]).startsWith("Python, clearing out memory")));
+  check("Garbage collection named once", stallRows(root).some((row) => text(row.children[2]) === "Python, garbage collection"));
   check("The title without a count", text(root.querySelector("h2")) === "Today's Stalls", text(root.querySelector("h2")));
   // A wait for the workers is listed with its own tag, and is in none of
   // the figures: Home Assistant still responded (rule LOOP-13).

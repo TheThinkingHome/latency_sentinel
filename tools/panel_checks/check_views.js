@@ -1,6 +1,6 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.7 (2026-12-15)
+// File: tools/panel_checks/check_views.js, Version: 0.0.8 (2026-12-17)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
-// DASH-17, DASH-18), a stall's time opening Details, memory cleared inside
+// DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
 // (rule CAUSE-09), and events left out while a chip is set (rule DASH-06).
 // Run with: LC_ALL=en_US.UTF-8 node check_views.js [path/to/panel.js]
@@ -114,7 +114,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   const kv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
   check("Its length, coloured", kv.Length === "1.42 s" && root.querySelector(".details table.kv td.long") !== null, kv.Length);
   check("What was running and its library", kv["What Was Running"].startsWith("U.S. Geological") && kv.Library === "geojson");
-  check("Memory cleared inside it", kv["Memory Cleared Inside It"].startsWith("0.58 s"), kv["Memory Cleared Inside It"]);
+  check("Garbage collection inside it", kv["Garbage Collection Inside It"].startsWith("0.58 s"), kv["Garbage Collection Inside It"]);
   check("How it was seen", kv["Seen By"].startsWith("The watchdog found"));
   check("Where Home Assistant was held, innermost first", root.querySelectorAll(".details ol.where li").length >= 1);
   check("The budget's steps, or none said", text(root.querySelector(".details")).includes("Budget Steps"));
@@ -145,8 +145,8 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   console.log("From the Stalls list");
   opened = await open("full");
   ({ root } = opened);
-  const cleared = stallRows(root).find((r) => text(r).includes("memory cleared"));
-  check("Memory cleared said beside its stall", cleared && text(cleared).includes("memory cleared 0.58 s"), cleared && text(cleared));
+  const cleared = stallRows(root).find((r) => text(r).includes("garbage collection 0"));
+  check("Garbage collection said beside its stall", cleared && text(cleared).includes("garbage collection 0.58 s"), cleared && text(cleared));
   const time = stallRows(root)[0].querySelector("td.time a");
   check("A stall's time opens Details", time && time.getAttribute("href").startsWith("/latency-sentinel/details?stall="));
   time.click();

@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_chips.js, Version: 0.0.6 (2026-12-11)
+// File: tools/panel_checks/check_chips.js, Version: 0.0.8 (2026-12-17)
 // Panel checks: the three chips above today's list (rule DASH-06). Each
 // choice counts the stalls it would list with the other chips as they
 // are set; a choice with none is greyed; the list then says how many it
@@ -50,7 +50,7 @@ const count = (test) => list.filter(test).length;
   check("While starting counted over 0.5 s", kinds["While Starting"].count === count((s) => s.seconds >= 0.5 && s.during_start_up), kinds["While Starting"].count);
   check("A kind with none over 0.5 s is greyed", kinds["Not Known"].count === 0 && kinds["Not Known"].disabled, kinds["Not Known"]);
   check("A kind with some is not", !kinds.Integration.disabled);
-  kinds["Python, Clearing Out Memory"].button.click();
+  kinds["Python, Garbage Collection"].button.click();
   await settle();
   check("Both chips narrow the list", stallRows(root).length === count((s) => s.seconds >= 0.5 && s.kind === "python"), stallRows(root).length);
 
@@ -123,7 +123,7 @@ const count = (test) => list.filter(test).length;
   await choose(root, "Any Length", "Longer Than 1 s");
   chip(root, "Kind").click();
   await settle();
-  const greyed = menuItems(root).find((item) => item.label === "Python, Clearing Out Memory");
+  const greyed = menuItems(root).find((item) => item.label === "Python, Garbage Collection");
   check("A choice that would list nothing cannot be pressed", greyed.disabled && greyed.count === 0, greyed);
   // A cause remembered from another day, that today has none of.
   const { newWindow } = require("./panel_harness");

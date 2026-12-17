@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.7 (2026-12-15)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-17)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -181,7 +181,7 @@ def _fill(hass: HomeAssistant, watch) -> None:
     # so each is found again by when it ended.
     for i, stall in enumerate(reversed(watch.today_stalls)):
         stall.ended -= timedelta(seconds=7 * i)
-    # Memory cleared inside the longest feed stall (rule CAUSE-08).
+    # Garbage collection inside the longest feed stall (rule CAUSE-08).
     watch.today_stalls[[s.seconds for s in watch.today_stalls].index(1.42)].cleared_seconds = 0.58
     # A run the last two hue stalls fell in, as the automation watch keeps it.
     hue = [stall for stall in watch.today_stalls if stall.cause.integration == "hue"]
