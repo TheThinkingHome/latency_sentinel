@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.7 (2026-12-16)
+# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-17)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -11,13 +11,17 @@ Command Line's own timer timed as updates (rule LOOP-15)."""
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from custom_components.latency_sentinel import commands as commands_module
 from custom_components.latency_sentinel import device_states, events, figures
 from custom_components.latency_sentinel.commands import KeptCommand
 from custom_components.latency_sentinel.device_states import DeviceStates
@@ -118,6 +122,56 @@ async def test_heard_live_and_kept_with_a_command(hass: HomeAssistant, loaded_en
     assert "device-1" in saved
     diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
     assert diagnostics["device_sentinel_states"]["stopped_reporting"] == 1
+
+
+def test_the_last_announcements_heard_are_kept_newest_first() -> None:
+    """Each announcement heard is kept, newest first, the last 20, with
+    when, which, the registry id and the kinds; names and anything not a
+    plain word stay out (rule LOOP-20)."""
+    states, _ = _states()
+    states._read(device_states.EVENT_FAULT, {"device_id": "d1", "name": "Porch light", "kinds": ["frozen", "Porch"]})
+    states._read(device_states.EVENT_RECOVERED, {"device_id": "d1", "name": "Porch light", "kind": "frozen"})
+    states._read(device_states.EVENT_WITHDRAWN, {"device_id": "d2", "name": "Fridge", "kinds": ["unavailable"],
+                                                 "reason": "hub_down"})
+    states._read(device_states.EVENT_UPSTREAM_DOWN, {"kind": "zigbee2mqtt", "name": "Upstairs network",
+                                                     "devices": 12, "device_ids": ["d3"]})
+    states._read(device_states.EVENT_UPSTREAM_RESTORED, {"kind": "Upstairs network", "devices": 12})
+    heard = states.as_dict()["last_heard"]
+    for line in heard:
+        assert line.pop("at_utc")
+    assert heard == [
+        {"event": "upstream_restored", "kind": "", "devices": 12, "names_devices": False},
+        {"event": "upstream_down", "kind": "zigbee2mqtt", "devices": 12, "names_devices": True},
+        {"event": "withdrawn", "device_id": "d2", "kinds": ["unavailable"], "reason": "hub_down"},
+        {"event": "recovered", "device_id": "d1", "kind": "frozen"},
+        {"event": "fault", "device_id": "d1", "kinds": ["frozen"]},
+    ]
+    said = json.dumps(states.as_dict()["last_heard"]) + json.dumps(json.loads(states.dumps())["last_heard"])
+    assert not any(name in said for name in ("Porch", "Fridge", "Upstairs"))
+    for number in range(25):
+        states._read(device_states.EVENT_FAULT, {"device_id": f"d{number}", "kinds": ["frozen"]})
+    heard = states.as_dict()["last_heard"]
+    assert len(heard) == device_states.LAST_HEARD == 20
+    assert heard[0]["device_id"] == "d24"
+
+
+def test_the_last_announcements_heard_survive_a_restart() -> None:
+    """Kept in the file, and those heard after the restart come after them
+    (rule LOOP-20)."""
+    states, _ = _states()
+    states._read(device_states.EVENT_FAULT, {"device_id": "before", "kinds": ["frozen"]})
+    again, _ = _states()
+    again._read(device_states.EVENT_RECOVERED, {"device_id": "after", "kind": "frozen"})
+    again.restore(states.dumps())
+    assert [line["device_id"] for line in again.as_dict()["last_heard"]] == ["after", "before"]
+
+
+async def test_the_last_announcements_heard_are_in_the_diagnostics(hass: HomeAssistant, loaded_entry) -> None:
+    hass.bus.async_fire(device_states.EVENT_FAULT, {"device_id": "device1", "name": "Porch", "kinds": ["frozen"]})
+    await hass.async_block_till_done()
+    diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    (line,) = diagnostics["device_sentinel_states"]["last_heard"]
+    assert (line["event"], line["device_id"], line["kinds"]) == ("fault", "device1", ["frozen"])
 
 
 # -------------------------------------------------- during a backup
@@ -383,3 +437,79 @@ async def test_a_command_line_run_longer_than_its_interval_is_listed(hass: HomeA
     told = [h for h in watch.happenings.unwritten if h.kind == updates.SLOW and h.subject == "command_line"]
     assert told and told[0].detail.startswith("sensor.slow_one|")
     assert told[0].detail.split("|")[2] == "1000"
+
+
+# -------------------------------------------------- a command with no step
+
+async def _missing(hass: HomeAssistant, count: int) -> list[dict]:
+    """The files told, once `count` are written by the worker threads."""
+    folder = Path(hass.config.path(commands_module.MISSING_STEP_FOLDER))
+    for _ in range(500):
+        await hass.async_block_till_done()
+        found = sorted(folder.glob("missing_step_*.json"))
+        if len(found) >= count:
+            break
+        # Not asyncio.sleep: the clock may be frozen.
+        time.sleep(0.01)
+    # Long enough for one written past the count to show.
+    time.sleep(0.1)
+    found = sorted(folder.glob("missing_step_*.json"))
+    return [json.loads(path.read_text()) for path in found]
+
+
+def _watch_with_gap(hass: HomeAssistant):
+    from custom_components.latency_sentinel.commands import CommandWatch  # noqa: PLC0415
+
+    watch = CommandWatch(hass, lambda *a: None, lambda since: [], lambda *a: None, lambda e: False)
+    at = dt_util.utcnow()
+
+    def kept(seconds: float, who: str, entity: str = "light.hall") -> KeptCommand:
+        return KeptCommand("2026-12-17", (at + timedelta(seconds=seconds)).isoformat(), entity, "d1", "zha",
+                           "light.turn_on", who, 40, 5, 20, 0, "", False)
+
+    run = SimpleNamespace(entity_id="automation.hall", working_steps=[
+        (at, at + timedelta(seconds=1), "action/0 light.turn_on"),
+        (at + timedelta(seconds=2), at + timedelta(seconds=3), "action/1 delay"),
+    ])
+    return watch, kept, run
+
+
+async def test_a_command_written_with_no_step_is_told_in_a_file(hass: HomeAssistant) -> None:
+    """Temporary: a command a run sent that goes into the file with no step
+    is written to Latency Sentinel's folder with the run's steps, names
+    and times only; one given its step, or not sent by a run, is not
+    (rule LOOP-19)."""
+    watch, kept, run = _watch_with_gap(hass)
+    watch.unwritten = [kept(0.1, "automation.hall"), kept(1.5, "automation.hall"), kept(1.5, "person"),
+                       kept(30, "script.porch", "light.porch")]
+    watch.name_steps(run)
+    watch.written(len(watch.unwritten))
+    await hass.async_block_till_done()
+    assert watch.unwritten == []
+    gap, unread = await _missing(hass, 2)
+    assert set(gap) == {"latency_sentinel", "command", "run_read", "steps"}
+    assert gap["command"] == {"sent_utc": kept(1.5, "automation.hall").sent_utc, "entity_id": "light.hall",
+                              "service": "light.turn_on", "sent_by": "automation.hall", "total_ms": 40}
+    assert gap["run_read"] is True
+    assert [step["step"] for step in gap["steps"]] == ["action/0 light.turn_on", "action/1 delay"]
+    assert set(gap["steps"][0]) == {"started_utc", "ended_utc", "step"}
+    # A run not read before the command was written is said too.
+    assert (unread["command"]["sent_by"], unread["run_read"], unread["steps"]) == ("script.porch", False, [])
+
+
+async def test_a_command_with_no_step_is_told_once_and_twenty_a_day(hass: HomeAssistant, freezer) -> None:
+    watch, kept, run = _watch_with_gap(hass)
+    watch.name_steps(run)
+    once = kept(1.5, "automation.hall")
+    for _ in range(2):
+        watch.unwritten = [once]
+        watch.written(1)
+    watch.unwritten = [kept(1.5 + n / 1000, "automation.hall") for n in range(1, 30)]
+    watch.written(len(watch.unwritten))
+    await hass.async_block_till_done()
+    assert len(await _missing(hass, 20)) == commands_module.MISSING_STEP_FILES_A_DAY == 20
+    freezer.tick(timedelta(days=1))
+    watch.unwritten = [once]
+    watch.written(1)
+    await hass.async_block_till_done()
+    assert len(await _missing(hass, 21)) == 21

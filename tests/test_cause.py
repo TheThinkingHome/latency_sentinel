@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.7 (2026-12-16)
+# File: tests/test_cause.py, Version: 0.0.8 (2026-12-17)
 
 """Naming what was running: by integration, the library too, where in
 short paths, names never values, unknown said as unknown, and the
@@ -359,7 +359,7 @@ async def test_a_shell_command_starting_its_command_is_named(hass: HomeAssistant
         (["homeassistant/components/websocket_api/messages.py:260 in _message_to_json_bytes_or_none"],
          "websocket_api", "sending updates to open dashboards"),
         (["websocket_api: 3 waiting", "mqtt: 1 waiting"], "websocket_api", "many things waiting at once"),
-        ([], "python", "clearing out memory"),
+        ([], "python", None),
         (["homeassistant/components/marketplace/base.py:1 in _async_take"], "marketplace", None),
         (["site-packages/sqlalchemy/event/registry.py:1 in _collection_gced"], "usgs_earthquakes_feed", None),
     ],

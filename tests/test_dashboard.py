@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.7 (2026-12-15)
+# File: tests/test_dashboard.py, Version: 0.0.8 (2026-12-17)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -50,6 +50,7 @@ def _expanded(reply: dict) -> dict:
                 "automations": [result["automations"][i] for i in row[5]],
                 "doing": result["doings"][row[9]] if row[9] >= 0 else None,
                 "working_on": result["working_on"][row[10]] if row[10] >= 0 else None,
+                "why": result["whys"][row[11]] if row[11] >= 0 else None,
             }
             for row in result["rows"]
         ]
@@ -238,7 +239,7 @@ async def test_todays_stalls_newest_first_by_name(hass: HomeAssistant, loaded_en
     assert today["longest_seconds"] == pytest.approx(0.72)
     assert [row["cause"] for row in today["list"]] == [
         "Not known",
-        "Python, clearing out memory",
+        "Python, garbage collection",
         "Philips Hue",
     ]
     assert today["list"][2]["library"] == "aiohue"
@@ -536,7 +537,7 @@ async def test_each_causes_share(hass: HomeAssistant, loaded_entry, hass_ws_clie
     assert shares == [
         {"cause": "Philips Hue", "stalls": 3, "during_backups": 0, "start_up_stalls": 1, "held_seconds": 1.2,
          "longest_seconds": 0.5, "typical_seconds": 0.4},
-        {"cause": "Python, clearing out memory", "stalls": 1, "during_backups": 0, "start_up_stalls": 0, "held_seconds": 1.2,
+        {"cause": "Python, garbage collection", "stalls": 1, "during_backups": 0, "start_up_stalls": 0, "held_seconds": 1.2,
          "longest_seconds": 1.2, "typical_seconds": 1.2},
     ]
 
@@ -1268,3 +1269,25 @@ async def test_a_held_command_someone_waited_on_is_counted_as_felt(hass: HomeAss
     today = (await _period(await hass_ws_client(hass)))["result"]
     words = [e["words"] for e in today["events"] if e["kind"] == commands.HELD]
     assert any("(on Garage temperature), starting a process; felt everywhere" in w for w in words), words
+
+
+@pytest.mark.parametrize("cause", [
+    memory_cleared(0.43, 2),
+    # As an older file keeps it, with the library named.
+    Cause("python", "gc", ("Python clearing out memory: generation 2, 0.430 s",), 0),
+], ids=["new", "kept_with_library"])
+async def test_garbage_collection_is_said_once(hass: HomeAssistant, loaded_entry, hass_ws_client, cause) -> None:
+    """A garbage collection stall is named once: no reason and no library
+    repeat its name, in the list or in full (rule CAUSE-07)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.43, cause)
+    stall = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    for written in (False, True):
+        row = (await _period(client))["result"]["list"][0]
+        assert (row["cause"], row["library"], row["why"]) == ("Python, garbage collection", None, None)
+        await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)})
+        found = (await client.receive_json())["result"]
+        assert (found["cause"], found["library"], found["why"]) == ("Python, garbage collection", None, None)
+        if not written:
+            await watch.async_write()

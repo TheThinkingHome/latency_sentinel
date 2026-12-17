@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.3 (2026-12-06)
+# File: tests/test_watchdog.py, Version: 0.0.8 (2026-12-17)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -305,7 +305,7 @@ async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant,
     await asyncio.sleep(0.8)
     (stall,) = watch.today_stalls
     assert stall.seen_by == "held"
-    assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
+    assert (stall.cause.integration, stall.cause.library) == ("python", None)
     assert "generation 2" in stall.cause.where[0]
 
 
@@ -330,7 +330,7 @@ async def test_a_clearing_of_memory_still_going_when_the_watchdog_wakes_is_named
     await asyncio.sleep(0.5)
     (stall,) = watch.today_stalls
     assert stall.seen_by == "held"
-    assert (stall.cause.integration, stall.cause.library) == ("python", "gc")
+    assert (stall.cause.integration, stall.cause.library) == ("python", None)
     assert "generation 2" in stall.cause.where[0]
 
 

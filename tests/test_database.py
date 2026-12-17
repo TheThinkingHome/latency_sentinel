@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.7 (2026-12-15)
+# File: tests/test_database.py, Version: 0.0.8 (2026-12-17)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -699,3 +699,37 @@ async def test_commands_are_kept_fourteen_days(hass: HomeAssistant) -> None:
     assert (days["zha"].commands, days["zha"].held, days["zha"].longest_seconds) == (2, 1, 0.64)
     summary = await watch.database.async_summary()
     assert summary["commands_kept"] == 2
+
+
+async def test_each_automations_normal_is_read_from_its_newest_runs(hass: HomeAssistant) -> None:
+    """Each automation's newest runs, oldest first, at most the number a
+    normal is taken from, read by its index (rule AUTO-06)."""
+    from custom_components.latency_sentinel.automations import RUNS_FOR_NORMAL  # noqa: PLC0415
+
+    entry = await _set_up(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    day = (dt_util.now() - timedelta(days=1)).date().isoformat()
+    counts = {"automation.often": RUNS_FOR_NORMAL + 7, "automation.rarely": 3}
+    connection = sqlite3.connect(_file(hass))
+    with connection:
+        for number in range(max(counts.values())):
+            for entity_id, count in counts.items():
+                if number < count:
+                    connection.execute(
+                        "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds,"
+                        " normal_seconds, stalled, trigger_seconds, conditions_seconds, actions_seconds,"
+                        " waiting_seconds, delayed_by) VALUES (?, ?, 'Test', ?, ?, NULL, 0, 0.0, 0.0, 0.0, 0.0, '[]')",
+                        (day, entity_id, dt_util.utcnow().isoformat(), number + (0.5 if entity_id.endswith("y") else 0)),
+                    )
+    connection.close()
+    database = StallDatabase(hass)
+    await database.async_open()
+    try:
+        normals, today = await database.async_load_automations(dt_util.now().date())
+    finally:
+        await database.async_close()
+    assert today == []
+    assert normals == {
+        "automation.often": [float(n) for n in range(7, RUNS_FOR_NORMAL + 7)],
+        "automation.rarely": [0.5, 1.5, 2.5],
+    }
