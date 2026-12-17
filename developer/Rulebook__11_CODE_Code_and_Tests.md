@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Code and Tests (CODE)
 
-*Version: rulebook, 8 December 2026, on Latency Sentinel 0.0.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel's code is written and checked: comments and the rule IDs they cite, the header on each file, the linters, the workflows, and how tests are written and timed. How a release is proven and shipped is under [REL](Rulebook__10_REL_Releases.md).
 
@@ -88,7 +88,7 @@ This section covers how Latency Sentinel's code is written and checked: comments
 
 **No real house name, person's name, area, device or network name goes into the repository.** Test recordings are committed only anonymized; the real files travel in a private archive.
 
-*Proof:* procedure, not code.
+*Proof:* procedure, not code; for the real houses, rule [CODE-16](#code-16-real-houses-anonymized).
 
 ### CODE-14 No Requirements
 
@@ -102,3 +102,13 @@ This section covers how Latency Sentinel's code is written and checked: comments
 - **What a simulated browser cannot see,** a page's layout on a narrow screen, is checked in a real browser before each build.
 
 *Proof:* [`tools/panel_checks/README.md`](../tools/panel_checks/README.md).
+
+### CODE-16 Real Houses, Anonymized
+
+**The suite reads real houses' recordings, anonymized, from `tests/houses/`: one database in the current layout per house.** A house that sent its database keeps its last two days whole; a house that sent only its diagnostics download has its stalls, events and daily totals rebuilt from the download. `tools/anonymise_houses.py` builds the folder from the private archive's real files and an alias key the owner keeps; neither is committed.
+- **Replaced:** entity ids (except an action's name, such as `light.turn_on`), automation and script names, registry and config entry ids, code locations outside published code, the name of an event or MQTT topic a run was triggered by, template text, and network and hardware addresses. Each stand-in is the same everywhere in a house and from one refresh to the next.
+- **Kept:** integration names, code locations in published code, timestamps and every measured number.
+- **Proven:** every text value written is checked against each real value replaced, and for addresses; a house with any left is not written. A word the tool never knew as a name it cannot find, so the tool lists any capitalised words left, and the owner reads the diff of each refresh before it goes in, as a commit of its own with no product code.
+- **What the suite checks on each house:** it sets up on the recording at the moment the recording ends, lists each stall under a named cause, says garbage collection once, never names Latency Sentinel as a cause, answers the dashboard's period and automations calls, and gives the diagnostics download.
+
+*Proof:* [`test_houses.py`](../tests/test_houses.py); [`test_anonymise_houses.py`](../tests/test_anonymise_houses.py) gives the tool a house with each kind of private value.
