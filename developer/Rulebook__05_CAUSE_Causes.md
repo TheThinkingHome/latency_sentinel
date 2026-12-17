@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -49,21 +49,22 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
 
-### CAUSE-07 Python Clearing Out Memory
+### CAUSE-07 Python's Garbage Collection
 
-**Python reports when it starts and stops clearing out memory; Latency Sentinel times each clearing and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept clearing overlapped is named `python`, with the library `gc`,** and the age of the memory cleared and how long it took, since no integration's code runs while Python clears memory.
-- **Its cost:** two clock readings for each clearing, on whichever thread Python clears memory from. The diagnostics count the clearings heard, so the cost on a house can be worked out.
-- **Named first:** a kept clearing names the hold even if the loop was waiting or running other code.
-- **Known from its start:** a clearing still going when the watchdog wakes, 0.05 seconds or more so far, names the hold too. The watchdog can wake while Python's report of the end is being written down, or while code Python runs as part of the clearing is running; either way the clearing is the cause, not that code.
+**Python reports when each garbage collection starts and stops; Latency Sentinel times each one and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept collection overlapped is named `python`, shown as "Python, garbage collection",** with the generation collected and how long it took, since no integration's code runs while Python collects garbage.
+- **Said once.** The name says what it is, so no reason and no library are shown beside it, including for a stall kept with the library `gc` before 0.0.8. A tester asked on 17 December 2026 for Python's own term, and why the row said it three times.
+- **Its cost:** two clock readings for each collection, on whichever thread Python collects garbage from. The diagnostics count the collections heard, so the cost on a house can be worked out.
+- **Named first:** a kept collection names the hold even if the loop was waiting or running other code.
+- **Known from its start:** a collection still going when the watchdog wakes, 0.05 seconds or more so far, names the hold too. The watchdog can wake while Python's report of the end is being written down, or while code Python runs as part of the collection is running; either way the collection is the cause, not that code.
 - **Never named itself:** the clock's own line is taken off the snapshot before the cause is named, so a hold is never blamed on Latency Sentinel's clock.
 
 *Proof:* [`test_watchdog.py`](../tests/test_watchdog.py).
 
-### CAUSE-08 Memory Cleared Inside a Stall
+### CAUSE-08 Garbage Collection Inside a Stall
 
-**A stall the watchdog timed, during which Python cleared out memory for 0.05 seconds or more, keeps how long the clearing took, and the dashboard says so beside it: "memory cleared 0.58 s".** The stall keeps the integration whose code was running as its cause; the clearing is said, not blamed, since Python clears memory when the code running has made enough new objects, and the code's own work and the clearing together are what held Home Assistant.
-- **Why:** on James's house the earthquake feed held the loop about 0.4 seconds every five minutes, and about every 35 to 40 minutes for 0.8 to 1.1 seconds. The long ones are the feed's decode with a clearing inside it, set off by the decode's own objects.
-- **Its cost:** one look through the 16 kept clearings when a stall ends, on the watchdog's thread.
+**A stall the watchdog timed, during which Python's garbage collection ran for 0.05 seconds or more, keeps how long the collection took, and the dashboard says so beside it: "garbage collection 0.58 s".** The stall keeps the integration whose code was running as its cause; the collection is said, not blamed, since Python collects garbage when the code running has made enough new objects, and the code's own work and the collection together are what held Home Assistant.
+- **Why:** on James's house the earthquake feed held the loop about 0.4 seconds every five minutes, and about every 35 to 40 minutes for 0.8 to 1.1 seconds. The long ones are the feed's decode with a garbage collection inside it, set off by the decode's own objects.
+- **Its cost:** one look through the 16 kept collections when a stall ends, on the watchdog's thread.
 - **Kept from layout 8;** an older stall has none.
 
 ### CAUSE-09 The Entity or Service Call It Was Working On
@@ -79,9 +80,9 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-10 Why, in Plain Words
 
-**Each stall says why it happened, in a few plain words, when the lines where Home Assistant was held say so: starting a process, rendering a template, reading the data it received, calculating, waiting on the network, reading or writing a file, using a database, writing to the log, saving its data, sending updates to open dashboards, loading code, or clearing out memory; and for a pile-up, many things waiting at once.** James, 14 December 2026: "If an integration stalled, why."
+**Each stall says why it happened, in a few plain words, when the lines where Home Assistant was held say so: starting a process, rendering a template, reading the data it received, calculating, waiting on the network, reading or writing a file, using a database, writing to the log, saving its data, sending updates to open dashboards, or loading code; and for a pile-up, many things waiting at once.** Garbage collection needs none: its name says it (rule [CAUSE-07](#cause-07-pythons-garbage-collection)). James, 14 December 2026: "If an integration stalled, why."
 - **Read from the stall's own lines,** by their files and functions: the first reason in the order above that any line names. Starting a process comes first, since a command's whole stall is spent there. Nothing new is read while Home Assistant is held, and nothing is kept: the reason is worked out when it is shown, so a stall kept before 0.0.7 has one too.
-- **On the developer's house** (10.8 days, 4,285 stalls), 95% have a reason: the earthquake feed reading the data it received, an image integration calculating, Python clearing out memory, scripts rendering templates. Those left are where no line says (Home Assistant's own code, an integration's own logic).
+- **On the developer's house** (10.8 days, 4,285 stalls), 95% have a reason: the earthquake feed reading the data it received, an image integration calculating, scripts rendering templates. Those left are where no line says (Home Assistant's own code, an integration's own logic).
 - **Not given** for a wait for the workers, which names whose jobs waited instead. A pile-up's reason is "many things waiting at once"; in the list its own tag already says so, and the reason is shown with a run or command it held.
 - **Added after the developer's house showed stalls with none** (14 December 2026): Device Sentinel saving its data, and Home Assistant's connection to open dashboards. The add-on store's own logic still has none: no line says why, so none is guessed.
 - **Shown** beside the stall in the list, as "Why" on Details, and in the diagnostics as `why`.

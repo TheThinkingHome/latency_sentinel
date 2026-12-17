@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel times each automation and script run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
@@ -53,6 +53,7 @@ This section covers how Latency Sentinel times each automation and script run, a
 ### AUTO-06 Runs Are Kept
 
 **Each run is written to the database with the stalls,** kept 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)). When Home Assistant starts, each automation's last 30 runs are read back for its normal, and today's runs for today's counts.
+- **Each automation's runs are read by its index,** newest first, so the read stays short however many runs are kept. Measured on a copy of James's file with 266,480 runs: 0.40 to 0.52 s reading every run, 0.02 s by the index, with the same normals.
 
 *Proof:* [`test_database.py`](../tests/test_database.py), [`test_automations.py`](../tests/test_automations.py).
 

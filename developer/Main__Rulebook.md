@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook
 
-*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7.*
+*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8.*
 
 **What this is.** Each rule Latency Sentinel follows, in plain words, grouped by subject, one file per section. A rule says what holds today. Under it, a Proof line names the tests that check it. The rulebook is the contract the code is written to: code comments and docstrings give the reason in plain words, then cite the rule by its ID, written "(rule [CODE-07](Rulebook__11_CODE_Code_and_Tests.md#code-07-timing-tests-use-real-clocks))".
 
