@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.8 (2026-12-17)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -152,7 +152,7 @@ def is_waiting(frame: FrameType) -> bool:
 class CleanupClock:
     """Times each clearing of memory Python makes, from Python's own
     report of when one starts and stops, and keeps the long ones
-    (rule CAUSE-07). Runs on whichever thread Python clears memory from;
+    (rule CAUSE-07). Runs on whichever thread Python collects garbage from;
     it does only a clock reading at each end."""
 
     def __init__(self) -> None:
@@ -208,7 +208,7 @@ class CleanupClock:
 
 def without_the_clock(snapshot: list[Frame]) -> list[Frame]:
     """A snapshot without the clearing clock's own line at its innermost
-    end: the clock runs only as Python clears memory, and is never the
+    end: the clock runs only as Python collects garbage, and is never the
     cause (rule CAUSE-07)."""
     code = CleanupClock.__call__.__code__
     start = 0
@@ -447,7 +447,7 @@ class Watchdog:
                     # this look. The middle of both is within one look.
                     shortest = last_seen - first_seen
                     longest = now - before_first
-                    # Python clearing out memory inside the stall is said
+                    # Garbage collection inside the stall is said
                     # beside it (rule CAUSE-08).
                     cleared = self.cleanups.during(before_first, now)
                     if not self._report((shortest + longest) / 2, snapshots, cleared[0] if cleared else None):

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/device_states.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/device_states.py, Version: 0.0.8 (2026-12-17)
 
 """What Device Sentinel says about each device now (rule LOOP-20).
 
@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
+from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -51,6 +53,10 @@ KIND_WORDS = {
 }
 # How many outages and devices are kept at most, against a flood.
 KEPT_AT_MOST = 2000
+# The last announcements heard, kept across a restart, so one can be
+# confirmed from the diagnostics after Home Assistant restarts.
+LAST_HEARD = 20
+WORD = re.compile(r"[a-z0-9_]{1,64}")
 
 
 def stopped_words(state: str) -> str:
@@ -76,6 +82,7 @@ class DeviceStates:
         # devices, and which, when Device Sentinel names them.
         self.outages: dict[str, dict[str, Any]] = {}
         self.heard = 0
+        self.last_heard: deque[dict[str, Any]] = deque(maxlen=LAST_HEARD)
         self._note = note
         self._unsubs: list[CALLBACK_TYPE] = []
 
@@ -99,6 +106,7 @@ class DeviceStates:
 
     def _read(self, kind: str, data: Mapping[str, Any]) -> None:
         self.heard += 1
+        self.last_heard.append(_heard_line(kind, data))
         if kind in (EVENT_UPSTREAM_DOWN, EVENT_UPSTREAM_RESTORED):
             self._upstream(kind, data)
             return
@@ -193,7 +201,9 @@ class DeviceStates:
     def dumps(self) -> str:
         """Kept in the file with each write, so a restart keeps what
         Device Sentinel said (rule STOR-08)."""
-        return json.dumps({"faults": self.faults, "outages": self.outages}, sort_keys=True)
+        return json.dumps(
+            {"faults": self.faults, "outages": self.outages, "last_heard": list(self.last_heard)}, sort_keys=True
+        )
 
     def restore(self, text: str | None) -> None:
         with contextlib.suppress(Exception):
@@ -204,6 +214,11 @@ class DeviceStates:
                     self.faults.setdefault(device_id, fault)
                 for key, outage in outages.items():
                     self.outages.setdefault(key, outage)
+                heard_now = list(self.last_heard)
+                self.last_heard.clear()
+                for line in [*(kept.get("last_heard") or []), *heard_now]:
+                    if isinstance(line, dict):
+                        self.last_heard.append(line)
 
     def as_dict(self) -> dict[str, Any]:
         """For the diagnostics: counts only, names stay in the house."""
@@ -214,4 +229,33 @@ class DeviceStates:
             "stopped_reporting": sum(1 for f in self.faults.values() if f["kinds"] and f["kinds"][0] in STOPPED_KINDS),
             "outages": len(self.outages),
             "outages_naming_devices": sum(1 for o in self.outages.values() if o["device_ids"] is not None),
+            "last_heard": list(reversed(self.last_heard)),
         }
+
+
+def _heard_line(kind: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    """One announcement, as the diagnostics show it: when, which, the
+    device's registry id and the kinds, never a device's or a network's
+    name (rule LOOP-20). Only short words in lower case are kept, so no
+    name can ride in on a field."""
+    line: dict[str, Any] = {"at_utc": dt_util.utcnow().isoformat(), "event": kind.removeprefix("device_sentinel_")}
+    if kind in (EVENT_UPSTREAM_DOWN, EVENT_UPSTREAM_RESTORED):
+        line["kind"] = _word(data.get("kind"))
+        line["devices"] = data.get("devices") if isinstance(data.get("devices"), int) else None
+        line["names_devices"] = isinstance(data.get("device_ids"), list)
+        return line
+    line["device_id"] = _word(data.get("device_id"))
+    if kind == EVENT_RECOVERED:
+        line["kind"] = _word(data.get("kind"))
+    else:
+        line["kinds"] = [word for k in data.get("kinds") or [] if (word := _word(k))]
+    if kind == EVENT_WITHDRAWN:
+        line["reason"] = _word(data.get("reason"))
+    return line
+
+
+def _word(value: Any) -> str:
+    """A value kept only when it is a short word of lower-case letters,
+    digits and underscores, such as a kind or a registry id."""
+    return value if isinstance(value, str) and WORD.fullmatch(value) else ""
+

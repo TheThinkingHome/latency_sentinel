@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.7 (2026-12-16)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.8 (2026-12-17)
 
 """What Home Assistant was running when it stalled.
 
@@ -82,9 +82,10 @@ ANOTHER_THREAD = Cause("another_thread", None, ("held by code outside the event 
 
 
 def memory_cleared(seconds: float, generation: int) -> Cause:
-    """Python clearing out memory holds every thread, the loop's included;
-    no integration's code is running then (rule CAUSE-07)."""
-    return Cause("python", "gc", (f"Python clearing out memory: generation {generation}, {seconds:.3f} s",), 0)
+    """Python's garbage collection holds every thread, the loop's included;
+    no integration's code is running then (rule CAUSE-07). Its name says
+    it all, so it carries no library."""
+    return Cause("python", None, (f"Python garbage collection: generation {generation}, {seconds:.3f} s",), 0)
 
 
 def take_snapshot(thread_id: int) -> list[Frame]:
@@ -241,7 +242,8 @@ def why_of(where: Iterable[str], integration: str | None = None) -> str | None:
     """Why a stall happened, in plain words, or None when its lines do
     not say (rule CAUSE-10)."""
     if integration == "python":
-        return "clearing out memory"
+        # The cause's name already says it (rule CAUSE-07).
+        return None
     lines = list(where)
     for words, pattern in WHY:
         if any(pattern.search(line) for line in lines):

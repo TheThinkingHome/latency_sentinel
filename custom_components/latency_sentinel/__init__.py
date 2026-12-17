@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.8 (2026-12-17)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -71,6 +71,7 @@ class SetUpClock:
         self._work_from = time.thread_time()
         self.loop_seconds = 0.0
         self.parts: dict[str, float] = {}
+        self.database: dict[str, float] = {}
 
     async def wait(self, awaitable: Awaitable[T]) -> T:
         """Wait for something, counting the time waited as not Latency
@@ -95,6 +96,7 @@ class SetUpClock:
             "seconds": round(time.perf_counter() - self._began, 3),
             "own_work_on_event_loop_milliseconds": round(self.loop_seconds * 1e3, 3),
             "parts_seconds": {name: round(seconds, 3) for name, seconds in self.parts.items()},
+            "opening_and_reading_today_back_seconds": self.database,
         }
 
 
@@ -124,6 +126,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     # step had left it below (rules BUD-06, BUD-07).
     watch.budget.started_after(await clock.wait(database.async_last_budget_step()))
     clock.part("reading today back")
+    # Of the reading, how long it waited for a worker thread and how long
+    # the reading itself took (rule LOOP-08).
+    clock.database = {
+        "waiting_for_a_worker": round(database.timing[0], 3),
+        "reading": round(database.timing[1], 3),
+    }
     entry.runtime_data = watch
     # What happened in Home Assistant (rules EVT-01, EVT-02): listen from
     # now until unload, and keep any update since the last start.

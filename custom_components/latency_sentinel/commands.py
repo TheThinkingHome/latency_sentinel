@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.7 (2026-12-16)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-17)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -28,12 +28,14 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import inspect
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Generator, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import EVENT_CALL_SERVICE
@@ -245,6 +247,10 @@ class CommandWatch:
         # The step spans of the runs read lately, for a command kept after
         # its run was read (rule LOOP-19).
         self._runs_read: deque[tuple[str, list[tuple[datetime, datetime, str]]]] = deque(maxlen=RUNS_REMEMBERED)
+        # Temporary, until commands with no step are understood: the
+        # commands already written out, and how many files each day.
+        self._missing_told: set[tuple[str, str]] = set()
+        self._missing_files: dict[str, int] = {}
         self.let_go = 0
         self.on_kept: Callable[[], None] | None = None
         # What Device Sentinel says of a device now (rule LOOP-20).
@@ -522,8 +528,47 @@ class CommandWatch:
             del self.unwritten[0]
             self.let_go += 1
 
+    def _tell_missing_step(self, command: KeptCommand, steps: list[tuple[datetime, datetime, str]] | None) -> None:
+        """Temporary (rule LOOP-19): a command a run sent that went into
+        the file with no step is written to Latency Sentinel's folder with
+        the run's steps and their times, or none when no run was read in
+        time, names and times only, at most MISSING_STEP_FILES_A_DAY a
+        day, so the cause can be found."""
+        day = dt_util.now().date().isoformat()
+        if day not in self._missing_files:
+            self._missing_files = {day: 0}
+            self._missing_told = set()
+        key = (command.sent_utc, command.entity_id)
+        if key in self._missing_told:
+            return
+        self._missing_told.add(key)
+        written = self._missing_files[day]
+        if written >= MISSING_STEP_FILES_A_DAY:
+            return
+        self._missing_files[day] = written + 1
+        record = {
+            "latency_sentinel": "a command given no step (temporary, rule LOOP-19)",
+            "command": {"sent_utc": command.sent_utc, "entity_id": command.entity_id, "service": command.service,
+                        "sent_by": command.who, "total_ms": command.total_ms},
+            "run_read": steps is not None,
+            "steps": [
+                {"started_utc": start.isoformat(), "ended_utc": end.isoformat(), "step": label}
+                for start, end, label in steps or []
+            ],
+        }
+        stamp = dt_util.now().strftime("%Y-%m-%d_%H-%M-%S")
+        path = Path(self.hass.config.path(MISSING_STEP_FOLDER, f"missing_step_{stamp}_{written + 1:02d}.json"))
+        self.hass.async_add_executor_job(_write_text, path, json.dumps(record, indent=2))
+
     def written(self, commands: int) -> None:
-        """The first `commands` commands are in the file."""
+        """The first `commands` commands are in the file. Any a run sent
+        that went in with no step is told (rule LOOP-19)."""
+        for command in self.unwritten[:commands]:
+            if not command.step and command.who.startswith(("automation.", "script.")):
+                sent = datetime.fromisoformat(command.sent_utc)
+                steps = next((steps for who, steps in reversed(self._runs_read)
+                              if who == command.who and _inside(steps, sent)), None)
+                self._tell_missing_step(command, steps)
         del self.unwritten[:commands]
 
     def _who(self, context: Any, sent: datetime) -> str:
@@ -605,6 +650,9 @@ def stall_overlapping(stalls: Iterable[Stall], began: datetime, ended: datetime)
 
 STEP_LEEWAY = timedelta(milliseconds=5)
 RUNS_REMEMBERED = 200
+# Temporary, until commands with no step are understood (rule LOOP-19).
+MISSING_STEP_FOLDER = "latency_sentinel"
+MISSING_STEP_FILES_A_DAY = 20
 
 
 def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime, service: str) -> str:
@@ -623,4 +671,20 @@ def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime,
         if kind == service or (wanted and kind.partition(".")[2] == wanted):
             return label
     return max(held)[1]
+
+
+def _inside(steps: list[tuple[datetime, datetime, str]], sent: datetime) -> bool:
+    """Whether a moment falls within a run, a second either side."""
+    return (min(start for start, _end, _label in steps) - timedelta(seconds=1) <= sent
+            <= max(end for _start, end, _label in steps) + timedelta(seconds=1))
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Write a file in Latency Sentinel's folder, on a worker thread, whole
+    or not at all."""
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(".part")
+        part.write_text(text, encoding="utf-8")
+        part.replace(path)
 

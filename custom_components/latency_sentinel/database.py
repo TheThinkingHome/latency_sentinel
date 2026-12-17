@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-17)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from homeassistant.core import HomeAssistant
@@ -416,6 +416,8 @@ class StallDatabase:
         self.last_saved: datetime | None = None
         self.damaged_set_aside = 0
         self.write_processor_seconds = 0.0
+        # Seconds waiting for a worker thread, and seconds working there.
+        self.timing = [0.0, 0.0]
         self.writes = 0
         self._connection: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
@@ -702,13 +704,15 @@ class StallDatabase:
         today's runs (rule AUTO-06)."""
         connection = self._open_connection()
         normals: dict[str, list[float]] = {}
-        for entity_id, seconds in connection.execute(
-            "SELECT entity_id, own_seconds FROM (SELECT entity_id, own_seconds, id, ROW_NUMBER() OVER"
-            " (PARTITION BY entity_id ORDER BY id DESC) AS newest FROM automation_runs) WHERE newest <= ?"
-            " ORDER BY entity_id, id",
-            (RUNS_FOR_NORMAL,),
-        ):
-            normals.setdefault(entity_id, []).append(seconds)
+        # Each automation's newest runs, found by its index: reading every
+        # run kept grew with the file, to half a second at a quarter of a
+        # million runs (rule AUTO-06).
+        for (entity_id,) in connection.execute("SELECT DISTINCT entity_id FROM automation_runs").fetchall():
+            newest = connection.execute(
+                "SELECT own_seconds FROM automation_runs WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
+                (entity_id, RUNS_FOR_NORMAL),
+            ).fetchall()
+            normals[entity_id] = [seconds for (seconds,) in reversed(newest)]
         today = [
             _run_from_row(r)
             for r in connection.execute(
@@ -746,21 +750,36 @@ class StallDatabase:
 
     # --------------------------------------------------- on the loop
 
+    def _job(self, work: Callable[..., T], *args: Any) -> Awaitable[T]:
+        """Run work on a worker thread, timing apart how long it waited for
+        a free worker and how long it took (rule LOOP-08)."""
+        handed = time.perf_counter()
+
+        def timed() -> T:
+            began = time.perf_counter()
+            try:
+                return work(*args)
+            finally:
+                self.timing[0] += began - handed
+                self.timing[1] += time.perf_counter() - began
+
+        return self.hass.async_add_executor_job(timed)
+
     async def async_open(self) -> None:
         """Open the file in a worker thread."""
         async with self._lock:
-            await self.hass.async_add_executor_job(self._open_sync)
+            await self._job(self._open_sync)
 
     async def async_load_day(self, local_date: date) -> tuple[DayRecord | None, list[StoredStall]]:
         """Read one day back in a worker thread."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_day_sync, local_date.isoformat())
+            return await self._job(self._load_day_sync, local_date.isoformat())
 
     async def async_load_update_days(self, local_date: date) -> list[UpdateDay]:
         """One day's updates for each integration, read back in a worker
         thread (rules LOOP-15, STOR-08)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_update_days_sync, local_date.isoformat())
+            return await self._job(self._load_update_days_sync, local_date.isoformat())
 
     def _load_update_days_sync(self, local_date: str) -> list[UpdateDay]:
         if self._connection is None:
@@ -777,13 +796,13 @@ class StallDatabase:
         read back in a worker thread (rules LOOP-17, STOR-08)."""
         async with self._lock:
             day = local_date.isoformat()
-            return await self.hass.async_add_executor_job(self._load_answer_days_sync, day, day)
+            return await self._job(self._load_answer_days_sync, day, day)
 
     async def async_load_answer_days_between(self, first: date, last: date) -> list[ResponseDay]:
         """Each integration's answers for each day from `first` to `last`,
         read in a worker thread for the Devices view (rule DASH-20)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(
+            return await self._job(
                 self._load_answer_days_sync, first.isoformat(), last.isoformat()
             )
 
@@ -818,7 +837,7 @@ class StallDatabase:
         the dashboard (rule DASH-02). The page needs no stall's stack, so
         none is read."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_period_sync, since, until)
+            return await self._job(self._load_period_sync, since, until)
 
     def _load_period_sync(self, since: datetime, until: datetime) -> PeriodRecord:
         connection = self._open_connection()
@@ -872,7 +891,7 @@ class StallDatabase:
         first, with `more` after them, handed to `use` in a worker thread;
         only what `use` makes comes back (rule DASH-20)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(
+            return await self._job(
                 lambda: use([*self._load_answers_sync(since, until), *more])
             )
 
@@ -905,7 +924,7 @@ class StallDatabase:
         `use` in a worker thread; only what `use` makes comes back (rules
         LOOP-19, DASH-20)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(
+            return await self._job(
                 lambda: use(
                     [*self._load_commands_sync(since, until), *commands],
                     [*self._load_answers_sync(since, until), *answers],
@@ -935,7 +954,7 @@ class StallDatabase:
         """What Device Sentinel last said of each device, as kept at the
         last write (rule LOOP-20)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_meta_sync, "device_states")
+            return await self._job(self._load_meta_sync, "device_states")
 
     def _load_meta_sync(self, key: str) -> str | None:
         row = self._open_connection().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -946,7 +965,7 @@ class StallDatabase:
         sent it and when it was sent (between two times), or empty (rule
         LOOP-19)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._command_steps_sync, wanted)
+            return await self._job(self._command_steps_sync, wanted)
 
     def _command_steps_sync(self, wanted: list[tuple[str, str, str, str]]) -> list[str]:
         connection = self._open_connection()
@@ -964,7 +983,7 @@ class StallDatabase:
         """Each integration's commands on one day, from the commands kept,
         for today's counts after a restart (rules LOOP-19, STOR-08)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_command_days_sync, local_date.isoformat())
+            return await self._job(self._load_command_days_sync, local_date.isoformat())
 
     def _load_command_days_sync(self, local_date: str) -> dict[str, CommandDay]:
         connection = self._open_connection()
@@ -985,7 +1004,7 @@ class StallDatabase:
         after them, handed to `use` in a worker thread; only what `use`
         makes comes back (rule DASH-17)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(
+            return await self._job(
                 lambda: use([*self._load_runs_sync(since, until), *more])
             )
 
@@ -1009,7 +1028,7 @@ class StallDatabase:
     async def async_load_steps(self, since: datetime, until: datetime) -> list[BudgetStep]:
         """The budget's steps from `since` to `until`, oldest first (rule DASH-18)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_steps_sync, since, until)
+            return await self._job(self._load_steps_sync, since, until)
 
     def _load_steps_sync(self, since: datetime, until: datetime) -> list[BudgetStep]:
         connection = self._open_connection()
@@ -1029,7 +1048,7 @@ class StallDatabase:
         """The stall that ended at a moment, with where Home Assistant was
         held, read in a worker thread (rule DASH-18)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._find_stall_sync, ended)
+            return await self._job(self._find_stall_sync, ended)
 
     def _find_stall_sync(self, ended: datetime) -> StoredStall | None:
         def apart(stall: StoredStall) -> float:
@@ -1043,7 +1062,7 @@ class StallDatabase:
         """The versions seen at the last start, or None at the first
         (rule EVT-02)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_versions_sync)
+            return await self._job(self._load_versions_sync)
 
     def _load_versions_sync(self) -> dict[str, str] | None:
         row = self._open_connection().execute("SELECT value FROM meta WHERE key = 'versions'").fetchone()
@@ -1052,7 +1071,7 @@ class StallDatabase:
     async def async_save_versions(self, versions: dict[str, str]) -> None:
         """Keep the versions seen at this start."""
         async with self._lock:
-            await self.hass.async_add_executor_job(self._save_versions_sync, versions)
+            await self._job(self._save_versions_sync, versions)
 
     def _save_versions_sync(self, versions: dict[str, str]) -> None:
         self._open_connection().execute(
@@ -1076,19 +1095,19 @@ class StallDatabase:
         if self._connection is None:
             return None
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._last_budget_step_sync)
+            return await self._job(self._last_budget_step_sync)
 
     async def async_load_budget_steps(self, local_date: date) -> list[BudgetStep]:
         """Read back the day's budget steps in a worker thread
         (rule BUD-07)."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_budget_steps_sync, local_date.isoformat())
+            return await self._job(self._load_budget_steps_sync, local_date.isoformat())
 
     async def async_load_automations(self, local_date: date) -> tuple[dict[str, list[float]], list[AutomationRun]]:
         """Read back the automations' normals and today's runs in a worker
         thread."""
         async with self._lock:
-            return await self.hass.async_add_executor_job(self._load_automations_sync, local_date.isoformat())
+            return await self._job(self._load_automations_sync, local_date.isoformat())
 
     async def async_write(self, batch: Batch) -> bool:
         """Write a batch, unless a backup is running: then say so and
@@ -1099,7 +1118,7 @@ class StallDatabase:
                 return False
             today = dt_util.now().date()
             saved = dt_util.utcnow()
-            spent = await self.hass.async_add_executor_job(self._write_sync, batch, today, saved)
+            spent = await self._job(self._write_sync, batch, today, saved)
             self.write_processor_seconds += spent
             self.writes += 1
             self.last_saved = saved
@@ -1109,7 +1128,7 @@ class StallDatabase:
     async def async_summary(self) -> dict[str, Any]:
         """The file's size and contents, for the diagnostics."""
         async with self._lock:
-            summary = await self.hass.async_add_executor_job(self._summary_sync)
+            summary = await self._job(self._summary_sync)
         return {
             "path": f"/config/{FOLDER}/{FILE}",
             **summary,
@@ -1133,7 +1152,7 @@ class StallDatabase:
     async def async_close(self) -> None:
         """Close the file in a worker thread."""
         async with self._lock:
-            await self.hass.async_add_executor_job(self._close_sync)
+            await self._job(self._close_sync)
 
 
 def remove_files(folder: Path) -> None:

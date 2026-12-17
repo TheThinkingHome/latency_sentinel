@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.8 (2026-12-17)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -51,7 +51,7 @@ LISTED_AT_MOST = 20000
 # Causes that are not an integration of their own, in the words the
 # page shows (rule DASH-04).
 NAMES_NOT_INTEGRATIONS = {
-    "python": "Python, clearing out memory",
+    "python": "Python, garbage collection",
     "homeassistant": "Home Assistant",
     "another_thread": "Code outside the event loop",
     "unknown": "Not known",
@@ -91,6 +91,13 @@ def stall_kind(integration: str | None) -> str:
     if integration in ("python", "homeassistant", "another_thread", MANY):
         return integration
     return "integration"
+
+
+def shown_library(stall: StoredStall) -> str | None:
+    """The library a stall's row names, if any. Garbage collection's name
+    already says it, so a library kept with one is not shown (rule
+    CAUSE-07)."""
+    return None if stall.integration == "python" else stall.library
 
 
 def _event_words(kind: str, name: str, detail: str) -> str:
@@ -1163,7 +1170,7 @@ async def async_device_answers(
 
 async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> dict[str, Any] | None:
     """One stall in full: where Home Assistant was held, how it was seen,
-    and how long Python cleared memory inside it (rule DASH-18)."""
+    and how long Python's garbage collection ran inside it (rule DASH-18)."""
     ended = datetime.fromtimestamp(ended_ms / 1000, tz=dt_util.UTC)
     stall = await watch.async_find_stall(ended)
     if stall is None:
@@ -1186,7 +1193,7 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
             if kind == "integration" and hass.config_entries.async_entries(domain)
             else None
         ),
-        "library": stall.library,
+        "library": shown_library(stall),
         "where": list(stall.where),
         "seen_by": stall.seen_by,
         "snapshots": stall.snapshots,
@@ -1405,10 +1412,10 @@ def _build_rows(
             round(stall.seconds, 3),
             1 if stall.during_start_up else 0,
             index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(stall.integration), "domain": domain}),
-            index(libraries, library_index, stall.library, stall.library) if stall.library else -1,
+            index(libraries, library_index, library, library) if (library := shown_library(stall)) else -1,
             [index(automations, automation_index, n, (n, e))
              for n, e in index_of_runs.during(domain, ended, stall.seconds)],
-            # How long Python cleared memory inside it, or 0 (rule CAUSE-08).
+            # How long garbage collection ran inside it, or 0 (rule CAUSE-08).
             round(stall.cleared_seconds, 2) if stall.cleared_seconds else 0,
             # For a pile-up, the most pieces of work seen waiting, or for
             # a wait for the workers the most jobs seen waiting, or 0
