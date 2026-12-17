@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.7 (2026-12-15)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.8 (2026-12-17)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -596,7 +596,7 @@ def measure(
     callees = [run for run in scripts if run.context_id == context_id and run.called_by is None]
     for (stamp, path, element), (ended, at_most) in zip(steps, step_ends(steps, finished), strict=True):
         kind = step_kind(config, path)
-        if "{" in kind:
+        if kind == TEMPLATED_ACTION:
             kind = _ran(element) or kind
         if kind == "wait":
             waits.append((stamp, _wait_end(element, stamp, ended)))
@@ -889,6 +889,10 @@ def _pattern_due(fired: datetime, pattern: dict[str, Any]) -> datetime | None:
     return None
 
 
+# What a step whose action is a template is called.
+TEMPLATED_ACTION = "templated action"
+
+
 def step_kind(config: dict[str, Any], path: str) -> str:
     """What a step in the trace was, read from the automation's own
     configuration: a wait on purpose, a command, a group of other steps,
@@ -911,7 +915,9 @@ def step_kind(config: dict[str, Any], path: str) -> str:
         return "wait"
     service = node.get("action", node.get("service"))
     if isinstance(service, str):
-        return service
+        # An action named by a template is named by what it ran when the
+        # trace says, and never by its template's text (rule AUTO-03).
+        return TEMPLATED_ACTION if "{{" in service or "{%" in service else service
     if any(key in node for key in CONTAINER_STEPS):
         return "group"
     return "step"
