@@ -40,6 +40,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("Separate thresholds for event and voice", eventOver.value === "1" && voiceOver.value === "3", [eventOver.value, voiceOver.value]);
   check("Yesterday's counts beside each", text(stalled.children[3]) === "1 as events0 spoken", text(stalled.children[3]));
   const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
+  check("A kind with no threshold counts in the same words", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts") && !failing.querySelector('input[type="number"]'));
   const voices = [...view.querySelectorAll(".top label.voice")];
   check("Each voice assistant by its friendly name, none chosen", voices.map((v) => text(v)).join("|") === "Hall voice|Kitchen speaker" && voices.every((v) => !v.querySelector("input").checked), voices.map((v) => text(v)));
