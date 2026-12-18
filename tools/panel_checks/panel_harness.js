@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-17)
+// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-18)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -105,6 +105,23 @@ async function open(house = "full", {
         const kind = message.type.replace("latency_sentinel/", "");
         // The Announcements view's settings and counts, and each save, with
         // the settings sent (rule NOTE-02).
+        // The Settings page and each save, with the changes sent (rule DASH-22).
+        if (kind === "settings") {
+          const source = payloads[house].settings;
+          if (!source) throw Object.assign(new Error("not loaded"), { code: "not_loaded" });
+          return JSON.parse(JSON.stringify(source));
+        }
+        if (kind === "settings/save") {
+          saves.push({ settings: JSON.parse(JSON.stringify(message.changes)) });
+          const answer = change && change.settingsSave;
+          if (answer) return answer(message.changes);
+          // The page as saved, as the server sends it back.
+          const page = JSON.parse(JSON.stringify(payloads[house].settings));
+          for (const heading of page.headings) {
+            for (const field of heading.fields) if (field.id in message.changes) field.value = message.changes[field.id];
+          }
+          return { saved: true, page };
+        }
         if (kind === "announcements" || kind === "announcements/save") {
           if (kind === "announcements/save") saves.push(JSON.parse(JSON.stringify(message.settings)));
           const source = payloads[house].announcements;

@@ -1,6 +1,6 @@
-// File: tools/panel_checks/check_frame.js, Version: 0.0.8 (2026-12-17)
+// File: tools/panel_checks/check_frame.js, Version: 0.0.8 (2026-12-18)
 // Panel checks: the frame Device Sentinel's users know. The bar with
-// print and the ⋮ menu whose Settings opens the integration's page, the
+// print and the ⋮ menu whose Settings opens the Settings page, the
 // release at the foot, a view for each tab at its own address (rule
 // DASH-12); Refresh lit as "Refresh: new data" when the server has kept
 // something new (rule DASH-10); Monitoring turned off after a question
@@ -42,7 +42,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   await settle();
   menu.querySelector("button").click();
   await settle();
-  check("Settings opens the integration's page", opened.navigated.at(-1) === "/config/integrations/integration/latency_sentinel", opened.navigated);
+  check("Settings opens the Settings page (rule DASH-22)", opened.navigated.at(-1) === "/latency-sentinel/settings", opened.navigated);
   check("And shuts the menu", menu.hidden);
 
   console.log("The head");
@@ -176,7 +176,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("Tabs");
   opened = await open("full");
   ({ root } = opened);
-  check("Seven views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes|When|Automations|Devices|Details|Announcements");
+  check("Seven views, Stalls first", [...root.querySelectorAll(".tab")].map((tab) => text(tab)).join("|") === "Stalls|Causes|When|Automations|Devices|Details|Alerts");
   check("Stalls at the bare address", selected(root).join() === "Stalls" && root.querySelector(".pane .list") !== null);
   [...root.querySelectorAll(".tab")][1].click();
   await settle();

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/check_words_whole.py, Version: 0.0.8 (2026-12-17)
+# File: tools/panel_checks/check_words_whole.py, Version: 0.0.8 (2026-12-18)
 """Words stay whole in the dashboard's tables on a phone (rule DASH-12).
 
 jsdom lays nothing out, so this check runs the page in a real browser
@@ -34,7 +34,8 @@ CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/
 VIEWS = (
     ("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"),
     ("/when", "last_7_days"), ("/automations", "today"), ("/devices", "today"), ("/details", "today"),
-    ("/announcements", "today"),
+    ("/alerts", "today"),
+    ("/settings", "today"),
 )
 
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -62,6 +63,7 @@ panel.hass = {
       if (message.type === "latency_sentinel/automations") return JSON.parse(JSON.stringify(house.automations[message.period]));
       if (message.type === "latency_sentinel/stall") return JSON.parse(JSON.stringify(house.stalls[String(message.ended)]));
       if (message.type === "latency_sentinel/announcements") return JSON.parse(JSON.stringify(house.announcements));
+      if (message.type === "latency_sentinel/settings") return JSON.parse(JSON.stringify(house.settings));
       if (message.type === "latency_sentinel/devices") return JSON.parse(JSON.stringify(house.devices[message.period]));
       if (message.type === "latency_sentinel/device_answers") {
         return JSON.parse(JSON.stringify(house.device_answers[message.period + "|" + message.device]));
@@ -84,6 +86,8 @@ MEASURE = """() => {
   const tables = root.querySelectorAll(".pane table");
   for (const table of tables) {
     for (const cell of table.querySelectorAll("th, td")) {
+      // A cell the page hides on a phone, such as a header row, holds no words to break.
+      if (!cell.getClientRects().length) continue;
       const cellStyle = getComputedStyle(cell);
       const room = cell.clientWidth - parseFloat(cellStyle.paddingLeft) - parseFloat(cellStyle.paddingRight);
       // Each piece of text in the cell, in its own font: a name and the
@@ -104,7 +108,8 @@ MEASURE = """() => {
   probe.remove();
   const row = root.querySelector(".tabs");
   const open = root.querySelector('.tab[aria-selected="true"]');
-  const tabInView = open.offsetLeft >= row.scrollLeft && open.offsetLeft + open.offsetWidth <= row.scrollLeft + row.clientWidth + 1;
+  // The Settings page is not on the row, so no tab is open there (rule DASH-22).
+  const tabInView = !open || open.offsetLeft >= row.scrollLeft && open.offsetLeft + open.offsetWidth <= row.scrollLeft + row.clientWidth + 1;
   const pageWide = document.documentElement.scrollWidth > window.innerWidth + 1;
   return [tables.length, broken, tabInView, pageWide];
 }"""
@@ -149,11 +154,19 @@ def main() -> int:
                             ".querySelector('.devs button.opener').click()"
                         )
                         page.wait_for_timeout(600)
+                    if path == "/settings":
+                        # Every heading opened, so the whole page is
+                        # measured; it has no table (rule DASH-22).
+                        page.evaluate(
+                            "() => document.querySelector('latency-sentinel-panel').shadowRoot"
+                            ".querySelectorAll('button.heading').forEach((b) => b.click())"
+                        )
+                        page.wait_for_timeout(300)
                     tables, broken, tab_in_view, page_wide = page.evaluate(MEASURE)
                     page.close()
                     label = f"{width}px {path or '/'} {period}: {tables} tables"
                     faults = []
-                    if not tables:
+                    if not tables and path != "/settings":
                         faults.append("no table drawn")
                     if broken:
                         faults.append(f"broken words: {broken[:8]}")

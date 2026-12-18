@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-17)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-18)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -114,6 +114,8 @@ async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days
                 replies["stalls"][str(row[0])] = await _ask(client, {"type": "latency_sentinel/stall", "ended": row[0]})
     # The Announcements view's reply (rule NOTE-02).
     replies["announcements"] = await _ask(client, {"type": "latency_sentinel/announcements"})
+    # The Settings page's reply (rule DASH-22).
+    replies["settings"] = await _ask(client, {"type": "latency_sentinel/settings", "language": "en"})
     return replies
 
 

@@ -2,11 +2,12 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-17)
-// Panel checks: the Announcements view (rules NOTE-02, NOTE-03): every
-// kind with its event and voice choices, all off, the counts beside
-// them, a change kept a moment later and the counts redrawn, and the
-// view never redrawn by a live refresh.
+// File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-18)
+// Panel checks: the Alerts view (rules NOTE-02, NOTE-03): every kind
+// with its title and detail, its event and voice choices, all off, the
+// counts beside them; the voice assistants by friendly name, restarts
+// and backups left out; a change kept a moment later, and the view
+// never redrawn by a live refresh.
 // Run with: LC_ALL=en_US.UTF-8 node check_announcements.js [path/to/panel.js]
 const { check, open, text, settle, finish, payloads } = require("./panel_harness");
 
@@ -14,27 +15,34 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 (async () => {
-  console.log("Announcements");
-  const opened = await open("full", { route: at("/announcements") });
+  console.log("Alerts");
+  const opened = await open("full", { route: at("/alerts") });
   const { root } = opened;
   await settle();
   const view = root.querySelector(".pane .announce");
   check("Opened from its own address", Boolean(view), text(root.querySelector(".pane")));
-  check("Its tab is the open one", text(root.querySelector('.tab[aria-selected="true"]')) === "Announcements");
+  check("Its tab is the open one", text(root.querySelector('.tab[aria-selected="true"]')) === "Alerts");
   check("No period chip on a view of settings", !root.querySelector(".pane .chips.period"));
   const rows = [...view.querySelectorAll("tbody tr")];
   check("A row for each kind, in the server's order", rows.length === payloads.full.announcements.kinds.length, rows.length);
-  check("The slow device first, by name", text(rows[0].children[0]).startsWith("Slow device answer"), text(rows[0].children[0]));
-  const boxes = [...view.querySelectorAll('input[type="checkbox"]')];
-  check("Everything off to begin with", boxes.length === 1 + rows.length * 2 && boxes.every((b) => !b.checked), boxes.map((b) => b.checked));
-  const stalled = rows.find((r) => text(r.children[0]).startsWith("Home Assistant stalled"));
+  const titles = rows.map((r) => r.children[0].firstChild.textContent);
+  check("James's titles, in his order", titles.join("|") === "Device Latency|Command Latency|Combined Latency|Home Assistant Latency|Automations & Scripts Delayed|Automations & Scripts Delaying Others|Slow Updates", titles);
+  check("Each with its detail", text(rows[0].querySelector(".what")) === "Latency caused by the device or its network.", text(rows[0].querySelector(".what")));
+  const kindBoxes = [...view.querySelectorAll('tbody input[type="checkbox"]')];
+  check("Every kind off to begin with", kindBoxes.length === rows.length * 2 && kindBoxes.every((b) => !b.checked));
+  const onBox = view.querySelector('.top input[aria-label="Alerts on"]');
+  check("Off at the top to begin with", onBox && !onBox.checked);
+  const restarts = view.querySelector('.top input[aria-label="Suppress alerts while Home Assistant restarts"]');
+  const backups = view.querySelector('.top input[aria-label="Suppress alerts while Home Assistant makes a backup"]');
+  check("Restarts and backups left out to begin with", restarts && restarts.checked && backups && backups.checked);
+  const stalled = rows.find((r) => text(r.children[0]).startsWith("Home Assistant Latency"));
   const [eventOver, voiceOver] = stalled.querySelectorAll('input[type="number"]');
   check("Separate thresholds for event and voice", eventOver.value === "1" && voiceOver.value === "3", [eventOver.value, voiceOver.value]);
   check("Yesterday's counts beside each", text(stalled.children[3]) === "1 as events0 spoken", text(stalled.children[3]));
-  const failing = rows.find((r) => text(r.children[0]).startsWith("Updates failing"));
+  const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts") && !failing.querySelector('input[type="number"]'));
-  const speaker = view.querySelector("select");
-  check("Voice assistants to choose from, none chosen", speaker.value === "" && [...speaker.options].map((o) => o.textContent).join("|") === "None chosen|Hall voice|Kitchen speaker", [...speaker.options].map((o) => o.textContent));
+  const voices = [...view.querySelectorAll(".top label.voice")];
+  check("Each voice assistant by its friendly name, none chosen", voices.map((v) => text(v)).join("|") === "Hall voice|Kitchen speaker" && voices.every((v) => !v.querySelector("input").checked), voices.map((v) => text(v)));
   check("One set of quiet hours", view.querySelectorAll('.top input[type="time"]').length === 2 && view.querySelectorAll('tbody input[type="time"]').length === 0);
 
   const eventBox = stalled.querySelector('input[type="checkbox"]');
@@ -46,13 +54,19 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await wait(700);
   await settle();
   check("Kept once, a moment after the last change", opened.saves.length === 1, opened.saves.length);
-  const kept = opened.saves[0] && opened.saves[0].kinds.stalled;
+  const kept = opened.saves[0] && opened.saves[0].kinds.home_assistant_latency;
   check("What was chosen is what is kept", kept && kept.event === true && kept.event_over === 0.5, kept);
-  check("Said in the bar", text(root.querySelector(".toolbar .note")) === "Announcements saved", text(root.querySelector(".toolbar .note")));
+  check("Said in the bar", text(root.querySelector(".toolbar .note")) === "Alerts saved", text(root.querySelector(".toolbar .note")));
+  voices[1].querySelector("input").checked = true;
+  voices[1].querySelector("input").dispatchEvent(new opened.window.Event("change"));
+  voices[0].querySelector("input").checked = true;
+  voices[0].querySelector("input").dispatchEvent(new opened.window.Event("change"));
+  await wait(700);
+  check("More than one voice assistant kept", opened.saves.length === 2 && opened.saves[1].speakers.join("|") === "media_player.kitchen_speaker|assist_satellite.hall_voice", opened.saves[1] && opened.saves[1].speakers);
   voiceOver.value = "0";
   voiceOver.dispatchEvent(new opened.window.Event("change"));
   await wait(700);
-  check("A threshold out of range is put back, not kept", voiceOver.value === "3" && opened.saves.length === 1, [voiceOver.value, opened.saves.length]);
+  check("A threshold out of range is put back, not kept", voiceOver.value === "3" && opened.saves.length === 2, [voiceOver.value, opened.saves.length]);
 
   const before = view.querySelector('tbody input[type="number"]');
   opened.subscriptions[0].callback({ marker: 200 });
