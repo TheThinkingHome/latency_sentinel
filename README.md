@@ -65,6 +65,25 @@ A tool that watches for slowdowns should never cause them. Latency Sentinel trac
 
 You stay in control with the **"Processor Time Budget"** setting (20 seconds per hour by default, or roughly half of one percent of a single CPU core). If Latency Sentinel goes over your limit, it automatically scales back detail until it is back under budget. Use **"Keep at Full Detail"** to choose which measurements stay at full detail the longest.
 
+## What It Changes While Monitoring
+
+To time work Home Assistant doesn't time itself, Latency Sentinel wraps a few of Home Assistant's own functions for the whole system while **"Monitoring"** is on. Each wrapper calls the original unchanged and only notes when it started and ended. If Home Assistant changes one of these places, Latency Sentinel leaves it alone and says so once in the log.
+
+| What | Where | Why |
+|---|---|---|
+| `Entity.async_request_call` | `commands.py` | How long each command takes on Home Assistant's side |
+| `Entity.async_device_update` | `updates.py` | Slow and failing entity updates |
+| `DataUpdateCoordinator._async_refresh` | `updates.py` | Slow and failing coordinator updates |
+| `_async_update` of Command Line's sensor, binary sensor, cover and switch entities | `updates.py` | Command Line runs its own timer rather than Home Assistant's polling |
+
+It also hooks in at three more places:
+
+- A small marker task goes into the recorder's queue now and then, to measure how far behind history is (`recorder_watch.py`).
+- A garbage collection callback (`gc.callbacks`) times Python's garbage collection (`watchdog.py`).
+- A watchdog thread reads where the event loop and the worker threads are while Home Assistant is held (`watchdog.py`, `workers.py`). It reads only and changes nothing.
+
+Turning **"Monitoring"** off puts every original back, removes the callback, stops the watchdog thread and sends no more markers. If something in your system behaves oddly and you want to rule Latency Sentinel out, turn **"Monitoring"** off, with no restart needed.
+
 ## Installation
 
 Install Latency Sentinel from the Home Assistant Marketplace using its repository link:
