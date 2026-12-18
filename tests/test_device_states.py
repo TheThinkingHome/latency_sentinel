@@ -441,22 +441,6 @@ async def test_a_command_line_run_longer_than_its_interval_is_listed(hass: HomeA
 
 # -------------------------------------------------- a command with no step
 
-async def _missing(hass: HomeAssistant, count: int) -> list[dict]:
-    """The files told, once `count` are written by the worker threads."""
-    folder = Path(hass.config.path(commands_module.MISSING_STEP_FOLDER))
-    for _ in range(500):
-        await hass.async_block_till_done()
-        found = sorted(folder.glob("missing_step_*.json"))
-        if len(found) >= count:
-            break
-        # Not asyncio.sleep: the clock may be frozen.
-        time.sleep(0.01)
-    # Long enough for one written past the count to show.
-    time.sleep(0.1)
-    found = sorted(folder.glob("missing_step_*.json"))
-    return [json.loads(path.read_text()) for path in found]
-
-
 def _watch_with_gap(hass: HomeAssistant):
     from custom_components.latency_sentinel.commands import CommandWatch  # noqa: PLC0415
 
@@ -474,51 +458,33 @@ def _watch_with_gap(hass: HomeAssistant):
     return watch, kept, run
 
 
-async def test_a_command_written_with_no_step_is_told_in_a_file(hass: HomeAssistant, freezer) -> None:
-    """Temporary: a command a run sent that goes into the file with no step
-    is written to Latency Sentinel's folder with the run's steps, names
-    and times only; one given its step, or not sent by a run, is not. One
-    whose run is not read yet waits for it, and is told only once it has
-    waited the most (rule LOOP-19)."""
+async def test_a_command_with_no_step_waits_for_its_run_and_writes_no_file(hass: HomeAssistant, freezer) -> None:
+    """A command a run sent that goes into the file with no step waits for
+    its run, until the run was read and named none, or it has waited the
+    most; nothing is written to Latency Sentinel's folder for it (rule
+    LOOP-19)."""
     watch, kept, run = _watch_with_gap(hass)
     watch.unwritten = [kept(0.1, "automation.hall"), kept(1.5, "automation.hall"), kept(1.5, "person"),
                        kept(30, "script.porch", "light.porch")]
     watch.name_steps(run)
     watch.written(len(watch.unwritten))
-    await hass.async_block_till_done()
     assert watch.unwritten == []
-    assert len(await _missing(hass, 1)) == 1
     assert [c.who for c in watch.awaiting] == ["script.porch"]
     freezer.tick(commands_module.STEP_WAIT_AT_MOST + timedelta(minutes=1))
     watch.written(0)
     assert watch.awaiting == []
-    gap, unread = await _missing(hass, 2)
-    assert set(gap) == {"latency_sentinel", "command", "run_read", "steps"}
-    assert gap["command"] == {"sent_utc": kept(1.5, "automation.hall").sent_utc, "entity_id": "light.hall",
-                              "service": "light.turn_on", "sent_by": "automation.hall", "total_ms": 40}
-    assert gap["run_read"] is True
-    assert [step["step"] for step in gap["steps"]] == ["action/0 light.turn_on", "action/1 delay"]
-    assert set(gap["steps"][0]) == {"started_utc", "ended_utc", "step"}
-    # A run not read before the command was written is said too.
-    assert (unread["command"]["sent_by"], unread["run_read"], unread["steps"]) == ("script.porch", False, [])
+    await hass.async_block_till_done()
+    time.sleep(0.2)
+    assert list(Path(hass.config.path("latency_sentinel")).glob("missing_step_*")) == []
 
 
-async def test_a_command_with_no_step_is_told_once_and_twenty_a_day(hass: HomeAssistant, freezer) -> None:
-    watch, kept, run = _watch_with_gap(hass)
-    watch.name_steps(run)
-    once = kept(1.5, "automation.hall")
-    for _ in range(2):
-        watch.unwritten = [once]
-        watch.written(1)
-    watch.unwritten = [kept(1.5 + n / 1000, "automation.hall") for n in range(1, 30)]
-    watch.written(len(watch.unwritten))
-    await hass.async_block_till_done()
-    assert len(await _missing(hass, 20)) == commands_module.MISSING_STEP_FILES_A_DAY == 20
-    freezer.tick(timedelta(days=1))
-    watch.unwritten = [once]
-    watch.written(1)
-    await hass.async_block_till_done()
-    assert len(await _missing(hass, 21)) == 21
+def test_at_most_so_many_commands_wait_for_their_runs(hass: HomeAssistant) -> None:
+    watch, kept, _run = _watch_with_gap(hass)
+    many = commands_module.AWAITING_AT_MOST + 5
+    watch.unwritten = [kept(n / 1000, "automation.hall") for n in range(many)]
+    watch.written(many)
+    assert len(watch.awaiting) == commands_module.AWAITING_AT_MOST
+    assert watch.awaiting[0].sent_utc == kept(5 / 1000, "automation.hall").sent_utc
 
 
 # -------------------------------------------------- the step found later
@@ -610,3 +576,57 @@ async def test_a_step_found_later_is_filled_in_the_file(hass: HomeAssistant, loa
         ("notify.guard_log", "sequence/3 notify.send_message"),
         ("input_text.guard_last", "sequence/4 input_text.set_value"),
     ]
+
+
+# -------------------------------------------------- an entity that runs its own actions
+
+def test_a_command_to_a_template_entity_is_not_credited_to_the_run_it_starts(hass: HomeAssistant) -> None:
+    """A template cover runs its own action in the command's context, so
+    the script that starts a moment later is the command's doing, not its
+    sender; for other entities a run starting within the leeway can still
+    be the sender (rule LOOP-19)."""
+    from custom_components.latency_sentinel.commands import CommandWatch  # noqa: PLC0415
+
+    asked: list[float] = []
+
+    def started_by(_context: str, _sent: datetime, leeway: float) -> str | None:
+        asked.append(leeway)
+        return "script.parcel_box_manager" if leeway > 0 else None
+
+    watch = CommandWatch(hass, lambda *a: None, lambda since: [], started_by, lambda e: False)
+    context = SimpleNamespace(id="c1", user_id="u1")
+    sent = dt_util.utcnow()
+    assert watch._who(context, sent, "template") == "person"
+    assert watch._who(context, sent, "zha") == "script.parcel_box_manager"
+    assert asked == [0.0, commands_module.SENT_LEEWAY]
+
+
+def test_a_called_script_that_started_after_the_command_gives_it_no_step(hass: HomeAssistant) -> None:
+    """A tester's parcel box case: the manager set two texts 0.5 ms apart
+    and then called the loop script, whose first step, also setting a
+    text, began 1.9 ms after the first. Each command keeps the manager's
+    own step that sent it."""
+    def at(text: str) -> datetime:
+        return datetime.fromisoformat(f"2026-12-17T21:28:{text}+00:00")
+
+    steps = [
+        (at("19.731500"), at("19.732045"), "sequence/2 step"),
+        (at("19.732045"), at("19.732580"), "sequence/3 input_text.set_value"),
+        (at("19.732580"), at("19.733700"), "sequence/4 input_text.set_value"),
+        (at("19.733900"), at("19.734100"), "Parcel Box Loop: sequence/0 input_text.set_value"),
+    ]
+    # The manager's two texts, 0.5 ms apart: each keeps its own step.
+    assert commands_module._step_that_sent(steps, at("19.732039"), "input_text.set_value") == (
+        "sequence/3 input_text.set_value"
+    )
+    assert commands_module._step_that_sent(steps, at("19.732571"), "input_text.set_value") == (
+        "sequence/4 input_text.set_value"
+    )
+    # The run's own steps keep their leeway: one stamped 3 ms after its
+    # command still sent it; the called script's, 0.05 ms after, did not.
+    assert commands_module._step_that_sent(steps, at("19.729045"), "input_text.set_value") == (
+        "sequence/3 input_text.set_value"
+    )
+    assert commands_module._step_that_sent(steps, at("19.733850"), "input_text.set_value") == (
+        "sequence/4 input_text.set_value"
+    )
