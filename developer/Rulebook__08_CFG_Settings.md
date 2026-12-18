@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 12 December 2026, on Latency Sentinel 0.0.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -41,11 +41,12 @@ This section covers what a person sees and sets: the device and its entities, th
 ### CFG-05 The Settings Screen
 
 **Latency Sentinel's settings screen, under Configure on its entry, holds three settings: Storage Write Interval, Processor Time Budget and Keep at Full Detail.** A change takes effect at once.
+- **The running watch takes the change, as Device Sentinel's does:** nothing is set up again, so the day is not read back and the dashboard is never taken down under the person using it. A new Storage Write Interval starts a new write timer from the change, or waits for Monitoring to come back on. A new budget or a new Keep at Full Detail is handled as rule [BUD-10](Rulebook__12_BUD_Budget.md#bud-10-a-changed-setting) says. James, 18 December 2026, 10:43, after a save on the Settings page took him to his default dashboard: "do it the way DS does because it works."
 - **Storage Write Interval,** in minutes, from 1 to 20, 5 by default. It keeps Device Sentinel's name and option key, so anyone who has set up Device Sentinel knows it. The range is shorter than Device Sentinel's because a write here is small (James, 3 December 2026).
 - **Processor Time Budget and Keep at Full Detail** are described under rules [BUD-01](Rulebook__12_BUD_Budget.md#bud-01-the-budget) and [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail).
 - **The screen says what each setting does** when it is set, and nothing more.
 
-*Proof:* [`test_settings.py`](../tests/test_settings.py).
+*Proof:* [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py).
 
 ### CFG-06 A Retired Sensor Is Cleared Away
 

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 14 December 2026, on Latency Sentinel 0.0.7. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
@@ -75,3 +75,11 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 - **A further saving joins the ladder only once it is measured,** with its cost in accuracy written down here.
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_database.py`](../tests/test_database.py).
+
+### BUD-10 A Changed Setting
+
+**A new Processor Time Budget is used from the next decision, at the step the detection stands on. A new Keep at Full Detail makes a new ladder, so the detection goes back to full detail and measures again from there.** The old step's number meant a place on the old ladder; on the new one it would name a different thing given up.
+- **Recorded** as a step, "full detail after a settings change", when the detection had stepped down; shown on Details as "Back to full detail when Keep at Full Detail changed", with no cost, as nothing was measured for it.
+- **Nothing is set up again** (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
+
+*Proof:* [`test_settings.py`](../tests/test_settings.py).
