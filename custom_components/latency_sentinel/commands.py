@@ -28,14 +28,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import json
 import inspect
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Generator, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import EVENT_CALL_SERVICE
@@ -82,6 +80,10 @@ TURN_NAMED_MS = 50
 # sent it, the two clocks being read a moment apart, when no run had
 # started before it.
 SENT_LEEWAY = 0.05
+# Integrations whose entities run actions of their own when commanded, in
+# the command's own context, so a run starting just after the command is
+# one it started (rule LOOP-19).
+RUNS_ITS_OWN_ACTIONS = frozenset({"template"})
 # A wait shorter than this is not named in words.
 WAITING_NAMED_MS = 10
 # Commands to these are left out: their runs are Home Assistant's own
@@ -252,10 +254,6 @@ class CommandWatch:
         # them since, for the next write to fill in (rule LOOP-19).
         self.awaiting: list[KeptCommand] = []
         self.step_updates: list[tuple[str, str, str, str]] = []
-        # Temporary, until commands with no step are understood: the
-        # commands already written out, and how many files each day.
-        self._missing_told: set[tuple[str, str]] = set()
-        self._missing_files: dict[str, int] = {}
         self.let_go = 0
         self.on_kept: Callable[[], None] | None = None
         # What Device Sentinel says of a device now (rule LOOP-20).
@@ -448,7 +446,7 @@ class CommandWatch:
         held_by = (holder.cause.integration or "unknown") if holder is not None else ""
         held_by_stall = min(command.waiting, max(0.0, overlap - command.running))
         sent = command.ended - timedelta(seconds=total)
-        who = self._who(command.context, sent)
+        who = self._who(command.context, sent, command.integration)
         self._keep(
             KeptCommand(
                 dt_util.as_local(sent).date().isoformat(), sent.isoformat(), command.entity_id,
@@ -543,44 +541,12 @@ class CommandWatch:
             del self.unwritten[0]
             self.let_go += 1
 
-    def _tell_missing_step(self, command: KeptCommand, steps: list[tuple[datetime, datetime, str]] | None) -> None:
-        """Temporary (rule LOOP-19): a command a run sent that went into
-        the file with no step is written to Latency Sentinel's folder with
-        the run's steps and their times, or none when no run was read in
-        time, names and times only, at most MISSING_STEP_FILES_A_DAY a
-        day, so the cause can be found."""
-        day = dt_util.now().date().isoformat()
-        if day not in self._missing_files:
-            self._missing_files = {day: 0}
-            self._missing_told = set()
-        key = (command.sent_utc, command.entity_id)
-        if key in self._missing_told:
-            return
-        self._missing_told.add(key)
-        written = self._missing_files[day]
-        if written >= MISSING_STEP_FILES_A_DAY:
-            return
-        self._missing_files[day] = written + 1
-        record = {
-            "latency_sentinel": "a command given no step (temporary, rule LOOP-19)",
-            "command": {"sent_utc": command.sent_utc, "entity_id": command.entity_id, "service": command.service,
-                        "sent_by": command.who, "total_ms": command.total_ms},
-            "run_read": steps is not None,
-            "steps": [
-                {"started_utc": start.isoformat(), "ended_utc": end.isoformat(), "step": label}
-                for start, end, label in steps or []
-            ],
-        }
-        stamp = dt_util.now().strftime("%Y-%m-%d_%H-%M-%S")
-        path = Path(self.hass.config.path(MISSING_STEP_FOLDER, f"missing_step_{stamp}_{written + 1:02d}.json"))
-        self.hass.async_add_executor_job(_write_text, path, json.dumps(record, indent=2))
-
     def written(self, commands: int, step_updates: int = 0) -> None:
         """The first `commands` commands and `step_updates` steps filled in
         are in the file. A command a run sent that went in with no step
-        waits for its run (rule LOOP-19). It is told as missing once its
-        run was read and still named no step, or once it has waited
-        STEP_WAIT_AT_MOST, or when more than AWAITING_AT_MOST wait."""
+        waits for its run (rule LOOP-19), until its run was read and still
+        named no step, or it has waited STEP_WAIT_AT_MOST, or more than
+        AWAITING_AT_MOST wait."""
         for command in self.unwritten[:commands]:
             if not command.step and command.who.startswith(("automation.", "script.")):
                 self.awaiting.append(command)
@@ -593,17 +559,18 @@ class CommandWatch:
                           if who == command.who and _inside(steps, sent)), None)
             if steps is not None or now - sent > STEP_WAIT_AT_MOST:
                 self.awaiting.remove(command)
-                self._tell_missing_step(command, steps)
-        while len(self.awaiting) > AWAITING_AT_MOST:
-            self._tell_missing_step(self.awaiting.pop(0), None)
+        del self.awaiting[:-AWAITING_AT_MOST]
 
-    def _who(self, context: Any, sent: datetime) -> str:
+    def _who(self, context: Any, sent: datetime, integration: str = "") -> str:
         """The automation or script whose run sent it, a person, or
         unknown. Only a run that had started when the command was sent
-        can have sent it."""
+        can have sent it. A command to an entity that runs its own
+        actions, such as a template cover, starts the runs that follow it
+        at once, so for it no run started after it counts."""
         if context is None:
             return ""
-        started = self._started_by(context.id, sent, SENT_LEEWAY)
+        leeway = 0.0 if integration in RUNS_ITS_OWN_ACTIONS else SENT_LEEWAY
+        started = self._started_by(context.id, sent, leeway)
         if started:
             return started
         return PERSON if context.user_id else ""
@@ -680,41 +647,40 @@ STEP_LEEWAY = timedelta(milliseconds=5)
 STEP_WAIT_AT_MOST = timedelta(minutes=30)
 AWAITING_AT_MOST = 500
 RUNS_REMEMBERED = 200
-# Temporary, until commands with no step are understood (rule LOOP-19).
-MISSING_STEP_FOLDER = "latency_sentinel"
-MISSING_STEP_FILES_A_DAY = 20
 
 
 def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime, service: str) -> str:
     """The step that sent a command (rule LOOP-19). Home Assistant
     announces a command a moment before its trace stamps the step, and
     each step runs to the next one's start, so the step before can also
-    hold the moment. The step whose action is the command's wins; failing
-    that, the latest to start."""
+    hold the moment. Of the steps whose action is the command's, the one
+    that started nearest the moment it was sent wins, so two alike sent
+    a moment apart each keep their own; failing that, the latest to
+    start. A step of a script the run called counts
+    only once it had started when the command was sent: a script called
+    just after the command did not send it."""
     held = [(start, label) for start, end, label in steps
-            if start <= sent + STEP_LEEWAY and sent - STEP_LEEWAY <= end]
+            if start <= (sent if _called(label) else sent + STEP_LEEWAY) and sent - STEP_LEEWAY <= end]
     if not held:
         return ""
     wanted = service.partition(".")[2]
-    for start, label in sorted(held, reverse=True):
-        kind = label.rsplit(" ", 1)[-1]
-        if kind == service or (wanted and kind.partition(".")[2] == wanted):
-            return label
+    alike = [
+        (abs(start - sent), -start.timestamp(), label) for start, label in held
+        if (kind := label.rsplit(" ", 1)[-1]) == service or (wanted and kind.partition(".")[2] == wanted)
+    ]
+    if alike:
+        return min(alike)[2]
     return max(held)[1]
+
+
+def _called(label: str) -> bool:
+    """Whether a step is one of a script the run called, which is named
+    "<script>: <step>" (automations.py, where a run's steps are joined)."""
+    return ": " in label
 
 
 def _inside(steps: list[tuple[datetime, datetime, str]], sent: datetime) -> bool:
     """Whether a moment falls within a run, a second either side."""
     return (min(start for start, _end, _label in steps) - timedelta(seconds=1) <= sent
             <= max(end for _start, end, _label in steps) + timedelta(seconds=1))
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Write a file in Latency Sentinel's folder, on a worker thread, whole
-    or not at all."""
-    with contextlib.suppress(OSError):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
-        part.write_text(text, encoding="utf-8")
-        part.replace(path)
 
