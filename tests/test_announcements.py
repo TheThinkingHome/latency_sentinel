@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_announcements.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_announcements.py, Version: 0.0.8 (2026-12-18)
 
 """What the user chooses to be told: kept beside the other settings,
 read and saved from the dashboard without setting Latency Sentinel up
@@ -26,12 +26,14 @@ from custom_components.latency_sentinel.diagnostics import async_get_config_entr
 
 def test_everything_starts_off() -> None:
     chosen = announcements.settings({})
-    assert chosen["on"] is False and chosen["speaker"] is None
+    assert chosen["on"] is False and chosen["speakers"] == []
+    # Restarts and backups are left out unless the user says otherwise.
+    assert chosen["suppress_restarts"] is True and chosen["suppress_backups"] is True
     assert (chosen["quiet_from"], chosen["quiet_to"]) == ("22:00", "07:00")
     assert list(chosen["kinds"]) == list(announcements.KIND_KEYS)
     assert not any(kind["event"] or kind["voice"] for kind in chosen["kinds"].values())
-    assert chosen["kinds"]["stalled"] == {"event": False, "event_over": 1.0, "voice": False, "voice_over": 3.0}
-    assert chosen["kinds"]["updates_failing"]["event_over"] is None
+    assert chosen["kinds"]["home_assistant_latency"] == {"event": False, "event_over": 1.0, "voice": False, "voice_over": 3.0}
+    assert chosen["kinds"]["slow_updates"]["event_over"] is None
 
 
 def test_kept_settings_are_read_over_the_defaults() -> None:
@@ -39,21 +41,22 @@ def test_kept_settings_are_read_over_the_defaults() -> None:
     a kind with no threshold never takes one."""
     kept = {announcements.CONF_ANNOUNCEMENTS: {
         "on": True,
-        "kinds": {"stalled": {"event": True, "event_over": 0.5}, "gone": {"event": True},
-                  "updates_failing": {"event": True, "event_over": 9.0}},
+        "kinds": {"home_assistant_latency": {"event": True, "event_over": 0.5}, "gone": {"event": True},
+                  "slow_updates": {"event": True, "event_over": 9.0}},
     }}
     chosen = announcements.settings(kept)
     assert chosen["on"] is True
-    assert chosen["kinds"]["stalled"] == {"event": True, "event_over": 0.5, "voice": False, "voice_over": 3.0}
+    assert chosen["kinds"]["home_assistant_latency"] == {"event": True, "event_over": 0.5, "voice": False, "voice_over": 3.0}
     assert "gone" not in chosen["kinds"]
-    assert chosen["kinds"]["updates_failing"] == {"event": True, "event_over": None, "voice": False, "voice_over": None}
+    assert chosen["kinds"]["slow_updates"] == {"event": True, "event_over": None, "voice": False, "voice_over": None}
 
 
 @pytest.mark.parametrize("change", [
     {"quiet_from": "25:00"},
-    {"speaker": "light.kitchen"},
-    {"kinds": {"stalled": {"event": True, "event_over": 0, "voice": False, "voice_over": 3}}},
-    {"kinds": {"stalled": {"event": True, "event_over": 301, "voice": False, "voice_over": 3}}},
+    {"speakers": ["light.kitchen"]},
+    {"suppress_backups": "yes"},
+    {"kinds": {"home_assistant_latency": {"event": True, "event_over": 0, "voice": False, "voice_over": 3}}},
+    {"kinds": {"home_assistant_latency": {"event": True, "event_over": 301, "voice": False, "voice_over": 3}}},
 ])
 def test_settings_out_of_range_are_refused(change: dict) -> None:
     asked = {**announcements.defaults(), **change}
@@ -78,7 +81,7 @@ async def test_the_view_reads_the_settings_and_the_voice_assistants(
     result = reply["result"]
     assert result["settings"] == announcements.defaults()
     assert result["kinds"] == list(announcements.KIND_KEYS)
-    assert result["speakers"] == [
+    assert result["voice_assistants"] == [
         {"entity_id": "assist_satellite.hall", "name": "Hall voice"},
         {"entity_id": "media_player.kitchen", "name": "Kitchen speaker"},
     ]
@@ -93,15 +96,17 @@ async def test_a_change_is_kept_without_setting_up_again(hass: HomeAssistant, lo
     watch = loaded_entry.runtime_data
     asked = announcements.defaults()
     asked["on"] = True
-    asked["speaker"] = "media_player.kitchen"
-    asked["kinds"]["slow_device_answer"].update(event=True, event_over=1.5)
+    asked["speakers"] = ["media_player.kitchen", "assist_satellite.hall"]
+    asked["suppress_backups"] = False
+    asked["kinds"]["device_latency"].update(event=True, event_over=1.5)
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
     await hass.async_block_till_done()
     assert reply["success"], reply
     assert loaded_entry.runtime_data is watch and watch.monitoring
     kept = loaded_entry.options[announcements.CONF_ANNOUNCEMENTS]
-    assert kept["on"] is True and kept["speaker"] == "media_player.kitchen"
-    assert kept["kinds"]["slow_device_answer"]["event_over"] == 1.5
+    assert kept["on"] is True and kept["speakers"] == ["media_player.kitchen", "assist_satellite.hall"]
+    assert kept["suppress_backups"] is False and kept["suppress_restarts"] is True
+    assert kept["kinds"]["device_latency"]["event_over"] == 1.5
     assert reply["result"]["settings"] == kept
     diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
     assert diagnostics["announcements"] == kept
@@ -109,7 +114,7 @@ async def test_a_change_is_kept_without_setting_up_again(hass: HomeAssistant, lo
 
 async def test_a_refused_change_keeps_nothing(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
     asked = announcements.defaults()
-    asked["kinds"]["stalled"]["voice_over"] = 0
+    asked["kinds"]["home_assistant_latency"]["voice_over"] = 0
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
     assert not reply["success"] and reply["error"]["code"] == "invalid"
     assert announcements.CONF_ANNOUNCEMENTS not in loaded_entry.options
@@ -161,22 +166,26 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
                 "INSERT INTO automation_runs (local_date, entity_id, name, started_utc, own_seconds, stalled,"
                 " conditions_seconds, actions_seconds, waiting_seconds, delayed_by, delaying)"
                 " VALUES (?, 'automation.a', 'A', ?, 2.0, 1, 0, 0, 0, ?, '[]')", (day, at(started), delayed))
-        for kind in ("updates_failing", "updates_failing", "recorder_behind"):
+        for kind in ("updates_slow", "updates_slow", "updates_failing", "recorder_behind"):
             connection.execute("INSERT INTO events (local_date, at_utc, kind, subject, detail) VALUES (?, ?, ?, '', '')",
                                (day, at(0), kind))
     connection.close()
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
     counts = reply["result"]["counts"]
-    assert counts["stalled"] == {"event": 2, "voice": 1}
-    assert counts["slow_command"] == {"event": 2, "voice": 1}
-    assert counts["slow_device_answer"] == {"event": 1, "voice": 1}
-    assert counts["automation_delayed"] == {"event": 2, "voice": 1}
-    assert counts["automation_delaying"] == {"event": 0, "voice": 0}
-    assert counts["updates_failing"] == {"event": 2, "voice": 2}
-    assert counts["history_behind"] == {"event": 1, "voice": 1}
+    assert counts["home_assistant_latency"] == {"event": 2, "voice": 1}
+    assert counts["command_latency"] == {"event": 2, "voice": 1}
+    assert counts["device_latency"] == {"event": 1, "voice": 1}
+    # Home Assistant's part and the device's together: 1 + 90 ms and 1 + 5,200 ms.
+    assert counts["combined_latency"] == {"event": 1, "voice": 1}
+    assert counts["automations_delayed"] == {"event": 2, "voice": 1}
+    assert counts["automations_delaying"] == {"event": 0, "voice": 0}
+    # Slow updates only, never failing ones or the recorder.
+    assert counts["slow_updates"] == {"event": 2, "voice": 2}
     # A lower threshold, saved, is counted at once.
     asked = announcements.defaults()
-    asked["kinds"]["stalled"]["event_over"] = 0.3
+    asked["kinds"]["home_assistant_latency"]["event_over"] = 0.3
+    asked["kinds"]["combined_latency"]["voice_over"] = 0.05 + 0.1
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
-    assert reply["result"]["counts"]["stalled"] == {"event": 3, "voice": 1}
+    assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 3, "voice": 1}
+    assert reply["result"]["counts"]["combined_latency"] == {"event": 1, "voice": 1}
     assert json.dumps(reply["result"]["counts"])
