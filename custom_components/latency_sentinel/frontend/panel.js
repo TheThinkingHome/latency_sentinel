@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.8 (2026-12-17)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.8 (2026-12-18)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -280,12 +280,14 @@ function longMoment(date) {
 // The views, each at its own address under the panel, so Back, a reload
 // and a bookmark return to the view on screen (rule DASH-12). Stalls
 // owns the bare address. A view joins the row when it is built.
-const TABS = ["Stalls", "Causes", "When", "Automations", "Devices", "Details", "Announcements"];
-const TAB_SLUG = { "Stalls": "", "Causes": "causes", "When": "when", "Automations": "automations", "Devices": "devices", "Details": "details", "Announcements": "announcements" };
+const TABS = ["Stalls", "Causes", "When", "Automations", "Devices", "Details", "Alerts"];
+const TAB_SLUG = { "Stalls": "", "Causes": "causes", "When": "when", "Automations": "automations", "Devices": "devices", "Details": "details", "Alerts": "alerts" };
 const TAB_BY_SLUG = Object.fromEntries(Object.entries(TAB_SLUG).map(([name, slug]) => [slug, name]));
-// Where Settings goes: the integration's own page, where Configure is one
-// click away. Home Assistant gives a custom panel no supported way to
-// open the options dialog itself (rule DASH-12).
+// The Settings page, opened from the ⋮ menu, at its own address but not
+// on the row of views (rule DASH-22).
+TAB_BY_SLUG.settings = "Settings";
+// The integration's own page, where Configure is one click away, linked
+// from the Settings page (rule DASH-22).
 // How many held-up and holding runs the Automations view shows at a time.
 const RUNS_AT_A_TIME = 100;
 // The device columns the Devices view sorts by, and the value each sorts on.
@@ -310,16 +312,15 @@ const TIMING = {
   "off": ["off", ""],
 };
 
-// Each kind on the Announcements view: its name and what its threshold
-// measures (rule NOTE-02).
+// Each kind on the Alerts view: its title and what it is (rule NOTE-01).
 const ANNOUNCE_WORDS = {
-  slow_device_answer: ["Slow device answer", "The device's own answer time"],
-  slow_command: ["Slow command", "Home Assistant's side of a command"],
-  stalled: ["Home Assistant stalled", "How long it was held"],
-  automation_delayed: ["Automation delayed", "The stall that held it"],
-  automation_delaying: ["Automation delaying others", "The stall it caused"],
-  updates_failing: ["Updates failing", "When an integration's updates start failing"],
-  history_behind: ["History falling behind", "When the recorder falls behind"],
+  device_latency: ["Device Latency", "Latency caused by the device or its network."],
+  command_latency: ["Command Latency", "Latency caused within Home Assistant while sending the command."],
+  combined_latency: ["Combined Latency", "Latency caused within Home Assistant while sending the command and by the device executing it."],
+  home_assistant_latency: ["Home Assistant Latency", "Latency caused when Home Assistant freezes, making everything wait until the freeze ends."],
+  automations_delayed: ["Automations & Scripts Delayed", "Latency caused when something elsewhere in Home Assistant holds up an automation or script."],
+  automations_delaying: ["Automations & Scripts Delaying Others", "Latency caused when one of the automation's or script's actions freezes Home Assistant, holding up everything else."],
+  slow_updates: ["Slow Updates", "Latency caused when an integration takes longer than usual to update."],
 };
 // How long after the last change the settings are kept.
 const ANNOUNCE_SAVE_MS = 600;
@@ -501,16 +502,42 @@ const STYLE = `
   .autos .wide + h2, .details ol + h2, .details p + h2, .autos .wide + .pager + h2 { margin-top: 18px; }
   h3.section { margin: 8px 0 0; padding: 0 10px; font-size: 16px; font-weight: 500; }
   .devs .wide + h3, .devs .note + h3, .devs .summary + .wide + h3 { margin-top: 18px; }
-  .announce .top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 0 10px 12px; }
-  .announce .top label { display: inline-flex; align-items: center; gap: 8px; }
-  .announce input[type="number"] { width: 4.5em; }
+  .announce .top { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: flex-start; padding: 0 10px 12px; }
+  .announce .top label { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+  .announce .top .group .what { margin-bottom: 2px; }
+  .announce input[type="number"] { width: 3.6em; }
   .announce input, .announce select { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
     border: 1px solid var(--divider-color); border-radius: 4px; padding: 3px 5px; }
   .announce input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary-color); }
   .announce td { vertical-align: top; }
-  .announce td .say { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .announce .say { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   .announce .what { color: var(--secondary-text-color); font-size: 13px; }
   .announce .count { white-space: nowrap; }
+  .settingspage .setting { border-top: 1px solid var(--divider-color); padding: 6px 10px; }
+  .settingspage .heading { background: none; border: 0; color: inherit; cursor: pointer;
+    font-size: 16px; padding: 8px 0; display: flex; gap: 12px; align-items: baseline; width: 100%; text-align: left; }
+  .settingspage .foot { border-top: 1px solid var(--divider-color); padding: 12px 10px 4px; }
+  .settingspage .waiting { font-size: 13px; color: var(--primary-color); }
+  .settingspage .field { padding: 6px 0 10px; }
+  .settingspage .name { font-weight: 500; }
+  .settingspage .what { color: var(--secondary-text-color); font-size: 13px; margin: 2px 0 6px; }
+  .settingspage .say { display: inline-flex; align-items: center; gap: 8px; }
+  .settingspage .say .what { margin: 0; }
+  .settingspage input[type="number"] { width: 4.5em; font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
+    border: 1px solid var(--divider-color); border-radius: 4px; padding: 3px 5px; }
+  .settingspage input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary-color); }
+  .settingspage .choices label { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .settingspage .refused { color: var(--error-color, #db4437); margin: 4px 0; }
+  .settingspage .pill:disabled { opacity: 0.45; }
+  @media (max-width: 600px) {
+    .announce table, .announce tbody, .announce tr, .announce td { display: block; width: auto; }
+    .announce thead { display: none; }
+    .announce tr { padding: 8px 0; border-bottom: 1px solid var(--divider-color); }
+    .announce td { border: 0; padding: 3px 10px; }
+    .announce td[data-label]::before { content: attr(data-label); display: inline-block; width: 6em; color: var(--secondary-text-color); }
+    .announce td.count .what { display: inline; }
+    .announce td.count .what::before { content: ", "; }
+  }
   .answerbar { position: relative; display: flex; height: 10px; min-width: 160px; border-radius: 3px;
     background: var(--divider-color); overflow: visible; }
   .answerbar .home { background: var(--primary-color); }
@@ -717,7 +744,7 @@ class LatencySentinelPanel extends HTMLElement {
     this._moreMenu = el("div", { class: "menu", role: "menu", hidden: "" },
       el("button", { type: "button", role: "menuitem", class: "settings", onclick: () => {
         this._toggleMore(false);
-        this._navigate(SETTINGS_PATH);
+        this._navigate(`${this._base || "/latency-sentinel"}/settings`);
       } }, "Settings"));
     this._moreButton = el("button", { class: "dots", type: "button", "aria-label": "More actions", "aria-haspopup": "menu",
       "aria-expanded": "false", title: "More actions", onclick: (ev) => { ev.stopPropagation(); this._toggleMore(); } },
@@ -751,7 +778,12 @@ class LatencySentinelPanel extends HTMLElement {
     this._autosBox = el("section", { class: "autos", "aria-label": "Automations" });
     this._devsBox = el("section", { class: "devs", "aria-label": "Devices" });
     this._details = el("section", { class: "details", "aria-label": "Details" });
-    this._annBox = el("section", { class: "announce", "aria-label": "Announcements" });
+    this._annBox = el("section", { class: "announce", "aria-label": "Alerts" });
+    this._setBox = el("section", { class: "settingspage", "aria-label": "Settings" });
+    // Which headings are open, the changes not yet saved, and what each
+    // heading last said (rule DASH-22).
+    this._setOpen = new Set();
+    this._setDraft = {};
     this._pane = el("div", { class: "pane", role: "tabpanel" });
     // The release running, linked to its notes, at the foot of every view
     // (rule DASH-12).
@@ -800,7 +832,8 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   _paintPane() {
-    if (this._tab !== "Announcements") this._annShown = false;
+    if (this._tab !== "Alerts") this._annShown = false;
+    if (this._tab !== "Settings") this._setShown = false;
     if (this._tab === "Causes") {
       this._pane.replaceChildren(this._periodRow, this._causes);
       this._paintCauses();
@@ -823,7 +856,15 @@ class LatencySentinelPanel extends HTMLElement {
     } else if (this._tab === "Details") {
       this._pane.replaceChildren(this._periodRow, this._details);
       this._paintDetails();
-    } else if (this._tab === "Announcements") {
+    } else if (this._tab === "Settings") {
+      // Read when opened, and taken from a save's reply; never redrawn by a live
+      // refresh, so nothing typed is drawn over (rule DASH-22).
+      this._pane.replaceChildren(this._setBox);
+      if (!this._setShown) {
+        this._setShown = true;
+        this._loadSettings();
+      }
+    } else if (this._tab === "Alerts") {
       // Settings, not a period: no period chip (rule NOTE-02). Read when
       // the view is opened, never again while it is open, so a live
       // refresh never redraws a box being changed.
@@ -1228,6 +1269,97 @@ class LatencySentinelPanel extends HTMLElement {
       } }, label + arrow));
   }
 
+  // The Settings page (rule DASH-22): the settings screen's own settings
+  // under headings, each closed until pressed, with Configure's words.
+  async _loadSettings() {
+    this._setPage = null;
+    this._paintSettings();
+    try {
+      this._setPage = await this._call({ type: "latency_sentinel/settings", ...(this._hass && this._hass.language ? { language: this._hass.language } : {}) });
+    } catch (err) {
+      this._setPage = { error: "The settings could not be read. Press Refresh to try again." };
+    }
+    if (this._tab === "Settings") this._paintSettings();
+  }
+
+  async _saveSettings() {
+    this._setSaving = true;
+    this._setError = null;
+    this._paintSettings();
+    let reply;
+    try {
+      reply = await this._call({ type: "latency_sentinel/settings/save", changes: this._setDraft,
+        ...(this._hass && this._hass.language ? { language: this._hass.language } : {}) });
+    } catch (err) {
+      reply = { saved: false, error: "The settings could not be saved. Try again." };
+    }
+    this._setSaving = false;
+    if (reply.saved) {
+      this._setDraft = {};
+      // The reply carries the page as saved.
+      if (reply.page) this._setPage = reply.page;
+      this._say("Saved.");
+    } else {
+      this._setError = reply.error;
+    }
+    this._paintSettings();
+  }
+
+  _paintSettings() {
+    const head = el("h2", {}, "Settings");
+    const configure = el("p", { class: "note" }, "These are the settings in Configure. ",
+      this._link("Open Latency Sentinel in Home Assistant's settings", SETTINGS_PATH));
+    const page = this._setPage;
+    if (!page) { this._setBox.replaceChildren(head, el("p", { class: "muted" }, "Reading\u2026")); return; }
+    if (page.error) { this._setBox.replaceChildren(head, el("p", { class: "muted" }, page.error)); return; }
+    const valueOf = (field) => (field.id in this._setDraft ? this._setDraft[field.id] : field.value);
+    const change = (field, value) => {
+      const same = JSON.stringify(value) === JSON.stringify(field.value);
+      if (same) delete this._setDraft[field.id]; else this._setDraft[field.id] = value;
+      this._paintSettings();
+    };
+    const control = (field) => {
+      if (field.kind === "number") {
+        const input = el("input", { type: "number", min: String(field.min), max: String(field.max), step: "1",
+          value: String(valueOf(field)), "aria-label": field.name, onchange: (ev) => {
+            const number = Number(ev.target.value);
+            if (!(number >= field.min && number <= field.max)) { ev.target.value = String(valueOf(field)); return; }
+            change(field, number);
+          } });
+        return el("span", { class: "say" }, input, field.unit, el("span", { class: "what" }, `${field.min} to ${field.max}`));
+      }
+      return el("div", { class: "choices" }, ...field.choices.map((choice) => {
+        const box = el("input", { type: "checkbox", "aria-label": choice.name, onchange: (ev) => {
+          const now = valueOf(field).filter((v) => v !== choice.value);
+          change(field, ev.target.checked ? [...now, choice.value] : now);
+        } });
+        box.checked = valueOf(field).includes(choice.value);
+        return el("label", {}, box, choice.name);
+      }));
+    };
+    const dirty = Object.keys(this._setDraft).length > 0;
+    const headings = page.headings.map((heading) => {
+      const open = this._setOpen.has(heading.id);
+      const waiting = heading.fields.some((f) => f.id in this._setDraft);
+      const toggle = el("button", { type: "button", class: "heading", "aria-expanded": String(open), onclick: () => {
+        if (open) this._setOpen.delete(heading.id); else this._setOpen.add(heading.id);
+        this._paintSettings();
+      } }, `${open ? "\u25be" : "\u25b8"} ${heading.title}`, waiting ? el("span", { class: "waiting" }, "Not saved yet") : null);
+      if (!open) return el("div", { class: "setting" }, toggle);
+      return el("div", { class: "setting" }, toggle,
+        ...heading.fields.map((field) => el("div", { class: "field" },
+          el("div", { class: "name" }, field.name), field.help ? el("div", { class: "what" }, field.help) : null, control(field))));
+    });
+    // One Save for the page, greyed with nothing to save.
+    const save = el("button", { type: "button", class: `pill${dirty ? " new" : ""}`, onclick: () => this._saveSettings() },
+      this._setSaving ? "Saving\u2026" : "Save");
+    save.disabled = !dirty || this._setSaving;
+    const foot = el("div", { class: "foot" },
+      this._setError ? el("p", { class: "refused" }, this._setError) : null,
+      el("div", { class: "actions" }, save));
+    this._setBox.replaceChildren(head, configure, ...headings, foot);
+  }
+
   // Announcements (rule NOTE-02): what is told, as an event, spoken, or
   // both, each with its threshold, and how often each would have fired
   // yesterday. Kept a moment after the last change.
@@ -1237,9 +1369,9 @@ class LatencySentinelPanel extends HTMLElement {
     try {
       this._ann = await this._call({ type: "latency_sentinel/announcements" });
     } catch (err) {
-      this._ann = { error: "The announcement settings could not be read. Press Refresh to try again." };
+      this._ann = { error: "The alert settings could not be read. Press Refresh to try again." };
     }
-    if (this._tab === "Announcements") this._paintAnnouncements();
+    if (this._tab === "Alerts") this._paintAnnouncements();
   }
 
   _changeAnnouncements(change) {
@@ -1256,14 +1388,14 @@ class LatencySentinelPanel extends HTMLElement {
       this._ann.counts = reply.counts;
       this._ann.counted_day = reply.counted_day;
       this._paintAnnouncementCounts();
-      this._say("Announcements saved");
+      this._say("Alerts saved");
     } catch (err) {
-      this._say("The announcements could not be saved. Check the numbers and try again.");
+      this._say("The alerts could not be saved. Check the numbers and try again.");
     }
   }
 
   _paintAnnouncements() {
-    const title = el("h2", {}, "Announcements");
+    const title = el("h2", {}, "Alerts");
     const reply = this._ann;
     if (!reply) {
       this._annBox.replaceChildren(title, el("p", { class: "muted" }, "Reading\u2026"));
@@ -1290,31 +1422,40 @@ class LatencySentinelPanel extends HTMLElement {
     const clock = (value, change, label) => el("input", {
       type: "time", value, "aria-label": label, onchange: (ev) => { if (ev.target.value) this._changeAnnouncements((s) => change(s, ev.target.value)); },
     });
-    const speaker = el("select", { "aria-label": "Voice assistant", onchange: (ev) => this._changeAnnouncements((s) => { s.speaker = ev.target.value || null; }) },
-      el("option", { value: "" }, "None chosen"),
-      ...reply.speakers.map((one) => el("option", { value: one.entity_id }, one.name)));
-    speaker.value = chosen.speaker || "";
+    // One box for each voice assistant, by its friendly name (rule NOTE-01).
+    const voices = reply.voice_assistants.length
+      ? reply.voice_assistants.map((one) => el("label", { class: "voice" },
+          box(chosen.speakers.includes(one.entity_id), (s, on) => {
+            s.speakers = on ? [...new Set([...s.speakers, one.entity_id])] : s.speakers.filter((id) => id !== one.entity_id);
+          }, `Speak on ${one.name}`), one.name))
+      : [el("span", { class: "muted" }, "No voice assistant or media player found")];
     const top = el("div", { class: "top" },
-      el("label", {}, box(chosen.on, (s, on) => { s.on = on; }, "Announcements on"), "On"),
-      el("label", {}, "Speak on", speaker),
-      el("label", {}, "Quiet from", clock(chosen.quiet_from, (s, at) => { s.quiet_from = at; }, "Quiet from"),
-        "to", clock(chosen.quiet_to, (s, at) => { s.quiet_to = at; }, "Quiet to")));
+      el("label", {}, box(chosen.on, (s, on) => { s.on = on; }, "Alerts on"), "On"),
+      el("div", { class: "group" }, el("div", { class: "what" }, "Speak On"), ...voices),
+      el("div", { class: "group" }, el("div", { class: "what" }, "Quiet Hours"),
+        el("span", { class: "say" }, clock(chosen.quiet_from, (s, at) => { s.quiet_from = at; }, "Quiet from"),
+          "to", clock(chosen.quiet_to, (s, at) => { s.quiet_to = at; }, "Quiet to"))),
+      el("div", { class: "group" },
+        el("label", {}, box(chosen.suppress_restarts, (s, on) => { s.suppress_restarts = on; }, "Suppress alerts while Home Assistant restarts"),
+          "Suppress alerts while Home Assistant restarts"),
+        el("label", {}, box(chosen.suppress_backups, (s, on) => { s.suppress_backups = on; }, "Suppress alerts while Home Assistant makes a backup"),
+          "Suppress alerts while Home Assistant makes a backup")));
     this._annCounts = {};
     const rows = reply.kinds.map((key) => {
       const kind = chosen.kinds[key];
       const [name, what] = ANNOUNCE_WORDS[key] || [key, ""];
       const side = (part, label) => {
         const over = kind[`${part}_over`];
-        return el("td", {}, el("span", { class: "say" },
+        return el("td", { "data-label": label === "event" ? "Event" : "Voice" }, el("span", { class: "say" },
           box(kind[part], (s, on) => { s.kinds[key][part] = on; }, `${name}: ${label}`),
           over === null ? "when it starts" : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]));
       };
-      const count = el("td", { class: "count" });
+      const count = el("td", { class: "count", "data-label": "Yesterday" });
       this._annCounts[key] = count;
       return el("tr", {}, el("td", {}, name, el("div", { class: "what" }, what)), side("event", "event"), side("voice", "voice"), count);
     });
     this._annBox.replaceChildren(title,
-      el("p", { class: "muted" }, "Choose what Latency Sentinel tells you: as an event your automations can use, spoken on a voice assistant, or both. Nothing is sent or spoken until you choose it. Quiet hours apply to voice only."),
+      el("p", { class: "muted" }, "Choose how Latency Sentinel sends its alerts: as an event your automations can use, spoken on a voice assistant, or both. Quiet hours apply to voice only."),
       top,
       el("div", { class: "wide" }, el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Kind"), el("th", {}, "Event"), el("th", {}, "Voice"), el("th", {}, "Yesterday"))),
