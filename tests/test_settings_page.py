@@ -51,8 +51,9 @@ async def test_a_change_is_saved_through_configure_and_the_rest_kept(
     hass: HomeAssistant, loaded_entry, hass_ws_client
 ) -> None:
     """Only the budget is sent; the storage interval, what is kept at
-    full detail and the alerts stay as they were, and Latency Sentinel
-    sets itself up again as a change in Configure does."""
+    full detail and the alerts stay as they were, and the running watch
+    takes the change, as one in Configure does, with the dashboard left
+    open."""
     asked = announcements.defaults()
     asked["on"] = True
     await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
@@ -69,7 +70,7 @@ async def test_a_change_is_saved_through_configure_and_the_rest_kept(
     assert loaded_entry.options[CONF_BUDGET_SECONDS] == 40
     assert loaded_entry.options[CONF_STORAGE_WRITE_MINUTES] == before.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES)
     assert loaded_entry.options[announcements.CONF_ANNOUNCEMENTS]["on"] is True
-    assert loaded_entry.runtime_data is not watch
+    assert loaded_entry.runtime_data is watch and watch.budget.seconds_per_hour_allowed == 40
 
 
 async def test_a_refused_value_saves_nothing_and_says_why(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:

@@ -2,19 +2,24 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_settings.py, Version: 0.0.8 (2026-12-18)
 
 """The settings screen: the Storage Write Interval, the Processor Time
 Budget and Keep at Full Detail, their defaults, their ranges, and that a
-change takes effect at once (rules CFG-05, BUD-01, BUD-03)."""
+change takes effect at once in the running watch, with nothing set up
+again and the dashboard left open (rules CFG-05, BUD-01, BUD-03,
+BUD-10)."""
 
 from __future__ import annotations
+
+from unittest.mock import patch
 
 import pytest
 import probatio as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.latency_sentinel.budget import HAPPENED_SETTINGS
 from custom_components.latency_sentinel.cause import UNKNOWN
 from custom_components.latency_sentinel.const import (
     CONF_BUDGET_SECONDS,
@@ -96,3 +101,59 @@ async def test_the_budget_stays_between_five_and_a_hundred_and_twenty(
         await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_STORAGE_WRITE_MINUTES: 5, CONF_BUDGET_SECONDS: seconds}
         )
+
+
+async def _configure(hass: HomeAssistant, entry, changes: dict) -> None:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    asked = {CONF_STORAGE_WRITE_MINUTES: entry.options.get(CONF_STORAGE_WRITE_MINUTES, 5), **changes}
+    await hass.config_entries.options.async_configure(result["flow_id"], asked)
+    await hass.async_block_till_done()
+
+
+async def test_a_change_keeps_it_running_and_the_dashboard_open(hass: HomeAssistant, loaded_entry) -> None:
+    """The same watch takes the change: the day is not read back and
+    the sidebar page is never taken down, so a person saving from the
+    Settings page stays on it."""
+    watch = loaded_entry.runtime_data
+    with patch("homeassistant.components.frontend.async_remove_panel") as removed:
+        await _configure(hass, loaded_entry, {CONF_STORAGE_WRITE_MINUTES: 12, CONF_BUDGET_SECONDS: 40})
+    removed.assert_not_called()
+    assert loaded_entry.runtime_data is watch and watch.monitoring
+    assert hass.data["frontend_panels"].get("latency-sentinel") is not None
+    assert watch.save_minutes == 12 and watch.budget.seconds_per_hour_allowed == 40
+
+
+async def test_a_new_interval_starts_a_new_write_timer(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    before = watch._unsub_save
+    await _configure(hass, loaded_entry, {CONF_STORAGE_WRITE_MINUTES: 12})
+    assert watch._unsub_save is not None and watch._unsub_save is not before
+
+
+async def test_a_new_interval_while_monitoring_is_off_waits_for_it(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True)
+    await _configure(hass, loaded_entry, {CONF_STORAGE_WRITE_MINUTES: 12})
+    assert watch._unsub_save is None and watch.save_minutes == 12
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.latency_sentinel_monitoring"}, blocking=True)
+    assert watch._unsub_save is not None
+
+
+async def test_a_new_budget_keeps_the_step_it_stands_on(hass: HomeAssistant, loaded_entry) -> None:
+    budget = loaded_entry.runtime_data.budget
+    budget.level = 2
+    budget.apply()
+    await _configure(hass, loaded_entry, {CONF_BUDGET_SECONDS: 60})
+    assert budget.level == 2 and budget.seconds_per_hour_allowed == 60
+
+
+async def test_a_new_choice_of_full_detail_goes_back_to_full_detail(hass: HomeAssistant, loaded_entry) -> None:
+    """The ladder is new, so the old step no longer means the same: back
+    to full detail, said in the day's steps, measured again from there."""
+    budget = loaded_entry.runtime_data.budget
+    budget.level = 2
+    budget.apply()
+    await _configure(hass, loaded_entry, {CONF_FULL_DETAIL: ["automations"]})
+    assert budget.level == 0
+    assert budget.steps_today[-1].happened == HAPPENED_SETTINGS and budget.steps_today[-1].level == 0
+    assert loaded_entry.runtime_data.watchdog.look_seconds is None

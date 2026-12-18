@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-18)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -474,11 +474,12 @@ def _watch_with_gap(hass: HomeAssistant):
     return watch, kept, run
 
 
-async def test_a_command_written_with_no_step_is_told_in_a_file(hass: HomeAssistant) -> None:
+async def test_a_command_written_with_no_step_is_told_in_a_file(hass: HomeAssistant, freezer) -> None:
     """Temporary: a command a run sent that goes into the file with no step
     is written to Latency Sentinel's folder with the run's steps, names
-    and times only; one given its step, or not sent by a run, is not
-    (rule LOOP-19)."""
+    and times only; one given its step, or not sent by a run, is not. One
+    whose run is not read yet waits for it, and is told only once it has
+    waited the most (rule LOOP-19)."""
     watch, kept, run = _watch_with_gap(hass)
     watch.unwritten = [kept(0.1, "automation.hall"), kept(1.5, "automation.hall"), kept(1.5, "person"),
                        kept(30, "script.porch", "light.porch")]
@@ -486,6 +487,11 @@ async def test_a_command_written_with_no_step_is_told_in_a_file(hass: HomeAssist
     watch.written(len(watch.unwritten))
     await hass.async_block_till_done()
     assert watch.unwritten == []
+    assert len(await _missing(hass, 1)) == 1
+    assert [c.who for c in watch.awaiting] == ["script.porch"]
+    freezer.tick(commands_module.STEP_WAIT_AT_MOST + timedelta(minutes=1))
+    watch.written(0)
+    assert watch.awaiting == []
     gap, unread = await _missing(hass, 2)
     assert set(gap) == {"latency_sentinel", "command", "run_read", "steps"}
     assert gap["command"] == {"sent_utc": kept(1.5, "automation.hall").sent_utc, "entity_id": "light.hall",
@@ -513,3 +519,94 @@ async def test_a_command_with_no_step_is_told_once_and_twenty_a_day(hass: HomeAs
     watch.written(1)
     await hass.async_block_till_done()
     assert len(await _missing(hass, 21)) == 21
+
+
+# -------------------------------------------------- the step found later
+
+def _parcel_box(hass: HomeAssistant):
+    """A tester's parcel box case: the cover's
+    open, sent at :19.730 by one script and 15.1 s long, finished 10 ms
+    after the guard log's notify that another script sent at :34.815, so
+    it was kept after it."""
+    from custom_components.latency_sentinel.commands import CommandWatch  # noqa: PLC0415
+
+    watch = CommandWatch(hass, lambda *a: None, lambda since: [], lambda *a: None, lambda e: False)
+
+    def at(text: str) -> datetime:
+        return datetime.fromisoformat(f"2026-12-17T21:28:{text}+00:00")
+
+    def kept(sent: str, entity: str, service: str, who: str, total_ms: int) -> KeptCommand:
+        return KeptCommand("2026-12-17", at(sent).isoformat(), entity, "", "", service, who,
+                           total_ms, 0, 0, 0, "", False)
+
+    record = "script.parcel_box_record"
+    actuate = "script.parcel_box_open_and_check"
+    commands = [
+        kept("34.812000", "input_text.gate_status", "input_text.set_value", actuate, 1),
+        kept("34.815079", "notify.guard_log", "notify.send_message", record, 9),
+        kept("34.826000", "input_text.guard_last", "input_text.set_value", record, 0),
+        kept("19.730000", "cover.gate", "cover.open_cover", actuate, 15104),
+    ]
+    run = SimpleNamespace(entity_id=record, working_steps=[
+        (at("34.814211"), at("34.814427"), "sequence/0 step"),
+        (at("34.814427"), at("34.814625"), "sequence/1 logbook.log"),
+        (at("34.814625"), at("34.814846"), "sequence/2 system_log.write"),
+        (at("34.814846"), at("34.825997"), "sequence/3 notify.send_message"),
+        (at("34.825997"), at("34.827462"), "sequence/4 input_text.set_value"),
+    ])
+    return watch, commands, run
+
+
+def test_a_slow_command_kept_later_does_not_stop_the_naming(hass: HomeAssistant) -> None:
+    """Commands are kept as each finishes, so a slow one sent before the
+    run can sit after the run's own: the run's commands still get their
+    steps, and the slow one is left for its own run (rule LOOP-19)."""
+    watch, commands, run = _parcel_box(hass)
+    watch.unwritten = list(commands)
+    watch.name_steps(run)
+    assert [c.step for c in watch.unwritten] == [
+        "", "sequence/3 notify.send_message", "sequence/4 input_text.set_value", "",
+    ]
+
+
+def test_a_run_read_after_its_commands_were_written_names_them_then(hass: HomeAssistant, freezer) -> None:
+    """Written before the run was read: the step is found when it is, and
+    kept for the next write to fill in, and no file is told."""
+    freezer.move_to("2026-12-17T21:28:40+00:00")
+    watch, commands, run = _parcel_box(hass)
+    watch.unwritten = list(commands)
+    watch.written(len(commands))
+    assert len(watch.awaiting) == 4
+    watch.name_steps(run)
+    assert [(step, sent[17:26], entity) for step, _day, sent, entity in watch.step_updates] == [
+        ("sequence/3 notify.send_message", "34.815079", "notify.guard_log"),
+        ("sequence/4 input_text.set_value", "34.826000", "input_text.guard_last"),
+    ]
+    assert [c.entity_id for c in watch.awaiting] == ["input_text.gate_status", "cover.gate"]
+
+
+async def test_a_step_found_later_is_filled_in_the_file(hass: HomeAssistant, loaded_entry, freezer) -> None:
+    """The next write fills in the step of a command already written, and
+    only where none was kept (rule LOOP-19)."""
+    import sqlite3  # noqa: PLC0415
+
+    freezer.move_to("2026-12-17T21:28:40+00:00")
+    watch = loaded_entry.runtime_data
+    _, commands, run = _parcel_box(hass)
+    watch.commands.unwritten = list(commands)
+    await watch.async_write()
+    assert watch.commands.unwritten == [] and len(watch.commands.awaiting) == 4
+    watch.commands.name_steps(run)
+    await watch.async_write()
+    assert watch.commands.step_updates == []
+
+    def read() -> list[tuple[str, str]]:
+        with sqlite3.connect(watch.database.path) as connection:
+            return connection.execute("SELECT entity_id, step FROM commands ORDER BY sent_utc").fetchall()
+
+    assert await hass.async_add_executor_job(read) == [
+        ("cover.gate", ""),
+        ("input_text.gate_status", ""),
+        ("notify.guard_log", "sequence/3 notify.send_message"),
+        ("input_text.guard_last", "sequence/4 input_text.set_value"),
+    ]

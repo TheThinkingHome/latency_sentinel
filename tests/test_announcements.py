@@ -122,7 +122,7 @@ async def test_a_refused_change_keeps_nothing(hass: HomeAssistant, loaded_entry,
 
 async def test_the_settings_screen_keeps_the_announcements(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
     """Saving the other settings leaves the announcements as they are,
-    and Latency Sentinel is set up again for those (rule CFG-05)."""
+    and the running watch takes those (rule CFG-05)."""
     asked = announcements.defaults()
     asked["on"] = True
     await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
@@ -131,7 +131,7 @@ async def test_the_settings_screen_keeps_the_announcements(hass: HomeAssistant, 
     await hass.config_entries.options.async_configure(result["flow_id"], {CONF_STORAGE_WRITE_MINUTES: 12})
     await hass.async_block_till_done()
     assert loaded_entry.options[announcements.CONF_ANNOUNCEMENTS]["on"] is True
-    assert loaded_entry.runtime_data is not watch
+    assert loaded_entry.runtime_data is watch
     assert loaded_entry.runtime_data.save_minutes == 12
 
 
