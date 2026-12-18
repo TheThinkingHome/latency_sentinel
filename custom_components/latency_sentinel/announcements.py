@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-18)
 
 """What the user wants told, and when (rule NOTE-01).
 
@@ -45,13 +45,13 @@ class Kind:
 
 
 KINDS: tuple[Kind, ...] = (
-    Kind("slow_device_answer", 2.0, 5.0),
-    Kind("slow_command", 2.0, 5.0),
-    Kind("stalled", 1.0, 3.0),
-    Kind("automation_delayed", 1.0, 3.0),
-    Kind("automation_delaying", 1.0, 3.0),
-    Kind("updates_failing", None, None),
-    Kind("history_behind", None, None),
+    Kind("device_latency", 2.0, 5.0),
+    Kind("command_latency", 2.0, 5.0),
+    Kind("combined_latency", 2.0, 5.0),
+    Kind("home_assistant_latency", 1.0, 3.0),
+    Kind("automations_delayed", 1.0, 3.0),
+    Kind("automations_delaying", 1.0, 3.0),
+    Kind("slow_updates", None, None),
 )
 KIND_KEYS = tuple(kind.key for kind in KINDS)
 # A threshold can be set from a tenth of a second to five minutes.
@@ -63,9 +63,11 @@ def defaults() -> dict[str, Any]:
     """Every kind off, nothing chosen to speak on."""
     return {
         "on": False,
-        "speaker": None,
+        "speakers": [],
         "quiet_from": DEFAULT_QUIET[0],
         "quiet_to": DEFAULT_QUIET[1],
+        "suppress_restarts": True,
+        "suppress_backups": True,
         "kinds": {
             kind.key: {"event": False, "event_over": kind.event_over, "voice": False, "voice_over": kind.voice_over}
             for kind in KINDS
@@ -92,9 +94,11 @@ _KIND = vol.Schema({
 })
 SCHEMA = vol.Schema({
     vol.Required("on"): bool,
-    vol.Required("speaker"): vol.Any(None, vol.All(str, vol.Match(r"^(media_player|assist_satellite)\.[a-z0-9_]+$"))),
+    vol.Required("speakers"): [vol.All(str, vol.Match(r"^(media_player|assist_satellite)\.[a-z0-9_]+$"))],
     vol.Required("quiet_from"): _time,
     vol.Required("quiet_to"): _time,
+    vol.Required("suppress_restarts"): bool,
+    vol.Required("suppress_backups"): bool,
     vol.Required("kinds"): vol.Schema({vol.Optional(key): _KIND for key in KIND_KEYS}),
 })
 
@@ -106,7 +110,7 @@ def settings(options: dict[str, Any]) -> dict[str, Any]:
     kept = options.get(CONF_ANNOUNCEMENTS)
     if not isinstance(kept, dict):
         return chosen
-    for key in ("on", "speaker", "quiet_from", "quiet_to"):
+    for key in ("on", "speakers", "quiet_from", "quiet_to", "suppress_restarts", "suppress_backups"):
         if key in kept:
             chosen[key] = kept[key]
     for key, kind in (kept.get("kinds") or {}).items():
@@ -147,9 +151,11 @@ def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, 
         return int(connection.execute(sql, (day, seconds * scale)).fetchone()[0])
 
     for key, sql, scale in (
-        ("stalled", "SELECT COUNT(*) FROM stalls WHERE local_date = ? AND seconds >= ?", 1.0),
-        ("slow_command", "SELECT COUNT(*) FROM commands WHERE local_date = ? AND total_ms >= ?", 1000.0),
-        ("slow_device_answer", "SELECT COUNT(*) FROM answers WHERE local_date = ? AND device_ms >= ?", 1000.0),
+        ("home_assistant_latency", "SELECT COUNT(*) FROM stalls WHERE local_date = ? AND seconds >= ?", 1.0),
+        ("command_latency", "SELECT COUNT(*) FROM commands WHERE local_date = ? AND total_ms >= ?", 1000.0),
+        ("device_latency", "SELECT COUNT(*) FROM answers WHERE local_date = ? AND device_ms >= ?", 1000.0),
+        ("combined_latency",
+         "SELECT COUNT(*) FROM answers WHERE local_date = ? AND home_ms + device_ms >= ?", 1000.0),
     ):
         found[key] = {
             "event": over(sql, kinds[key]["event_over"], scale),
@@ -162,9 +168,9 @@ def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, 
         )
     ]
     for key, sql in (
-        ("automation_delayed",
+        ("automations_delayed",
          "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delayed_by != '[]'"),
-        ("automation_delaying",
+        ("automations_delaying",
          "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delaying != '[]'"),
     ):
         runs = [
@@ -176,7 +182,7 @@ def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, 
                    else sum(1 for held in runs if held >= kinds[key][f"{side}_over"]))
             for side in ("event", "voice")
         }
-    for key, event_kind in (("updates_failing", "updates_failing"), ("history_behind", "recorder_behind")):
+    for key, event_kind in (("slow_updates", "updates_slow"),):
         count = int(connection.execute(
             "SELECT COUNT(*) FROM events WHERE local_date = ? AND kind = ?", (day, event_kind)
         ).fetchone()[0])
