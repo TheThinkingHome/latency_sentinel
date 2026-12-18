@@ -197,6 +197,9 @@ class LoopWatch:
         self._piled_spans: deque[tuple[float, float]] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
+        # The options Latency Sentinel was set up with, so a change to the
+        # announcements alone is told apart (rule NOTE-01).
+        self.options_set_up: dict[str, Any] = {}
         # How long setting up took, and Latency Sentinel's own work in it
         # (rule LOOP-08).
         self.set_up: dict[str, Any] | None = None

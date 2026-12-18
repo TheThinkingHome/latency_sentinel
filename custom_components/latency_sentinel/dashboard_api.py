@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.0.8 (2026-12-17)
 
 """The WebSocket commands behind the dashboard, admins only (rule
 DASH-01).
@@ -20,6 +20,7 @@ a period's figures (rule DASH-09). Each view's own command is added with its vie
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import probatio as vol
@@ -29,6 +30,9 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
+
+from . import announcements
 
 from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
 from .figures import PERIODS, DayNotKept, async_automations, async_device_answers, async_devices, async_period, async_stall
@@ -53,6 +57,8 @@ def async_register_dashboard_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_devices)
     websocket_api.async_register_command(hass, ws_device_answers)
     websocket_api.async_register_command(hass, ws_subscribe_changes)
+    websocket_api.async_register_command(hass, ws_announcements)
+    websocket_api.async_register_command(hass, ws_save_announcements)
 
 
 def _watch(hass: HomeAssistant) -> LoopWatch | None:
@@ -272,3 +278,74 @@ def ws_subscribe_changes(
     connection.subscriptions[msg["id"]] = watch.async_subscribe_changes(_forward)
     connection.send_result(msg["id"])
     _forward(watch.change_marker)
+
+
+def _entry_of(hass: HomeAssistant, watch: LoopWatch) -> Any:
+    return next((e for e in hass.config_entries.async_entries(DOMAIN) if getattr(e, "runtime_data", None) is watch), None)
+
+
+async def _announcements_reply(hass: HomeAssistant, watch: LoopWatch, chosen: dict[str, Any]) -> dict[str, Any]:
+    """The settings, what each would have fired yesterday, and the voice
+    assistants there are to speak on (rules NOTE-01, NOTE-03)."""
+    yesterday = dt_util.now().date() - timedelta(days=1)
+    counts: dict[str, Any] = {}
+    if watch.database is not None and watch.database.is_open:
+        counts = await watch.database.async_announcement_counts(yesterday, chosen)
+    speakers = sorted(
+        ({"entity_id": state.entity_id, "name": state.name}
+         for domain in ("assist_satellite", "media_player") for state in hass.states.async_all(domain)),
+        key=lambda speaker: speaker["name"].casefold(),
+    )
+    return {
+        "settings": chosen,
+        "kinds": [kind.key for kind in announcements.KINDS],
+        "counted_day": yesterday.isoformat(),
+        "counts": counts,
+        "speakers": speakers,
+    }
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type": "latency_sentinel/announcements"})
+@websocket_api.async_response
+async def ws_announcements(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The Announcements view (rule NOTE-01)."""
+    watch = _watch(hass)
+    entry = _entry_of(hass, watch) if watch is not None else None
+    if watch is None or entry is None:
+        _not_loaded(connection, msg["id"])
+        return
+    reply = await _announcements_reply(hass, watch, announcements.settings(dict(entry.options)))
+    connection.send_result(msg["id"], reply)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "latency_sentinel/announcements/save", vol.Required("settings"): dict}
+)
+@websocket_api.async_response
+async def ws_save_announcements(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Keep the settings and answer with the counts at them. Latency
+    Sentinel is not set up again for this change alone (rule NOTE-01)."""
+    watch = _watch(hass)
+    entry = _entry_of(hass, watch) if watch is not None else None
+    if watch is None or entry is None:
+        _not_loaded(connection, msg["id"])
+        return
+    try:
+        chosen = announcements.checked(msg["settings"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, announcements.CONF_ANNOUNCEMENTS: chosen}
+    )
+    connection.send_result(msg["id"], await _announcements_reply(hass, watch, chosen))

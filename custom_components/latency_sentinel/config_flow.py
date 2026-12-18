@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/config_flow.py, Version: 0.0.4 (2026-12-06)
+# File: custom_components/latency_sentinel/config_flow.py, Version: 0.0.8 (2026-12-17)
 
 """The setup screen, one entry for the whole house, and the settings
 screen, which holds the Storage Write Interval (rule CFG-05) and the
@@ -21,6 +21,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
+from .announcements import CONF_ANNOUNCEMENTS
 from .const import (
     BUDGET_SECONDS_RANGE,
     CONF_BUDGET_SECONDS,
@@ -71,6 +72,8 @@ class LatencySentinelOptionsFlow(OptionsFlow):
                     CONF_FULL_DETAIL: [
                         kind for kind in DETECTION_KINDS if kind in user_input.get(CONF_FULL_DETAIL, [])
                     ],
+                    # Set on the dashboard, kept as they are (rule NOTE-01).
+                    **{key: value for key, value in self.config_entry.options.items() if key == CONF_ANNOUNCEMENTS},
                 }
             )
         options = self.config_entry.options

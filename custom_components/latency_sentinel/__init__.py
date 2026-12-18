@@ -30,6 +30,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSIS
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
+from . import announcements
 from .budget import Budget
 from .const import (
     CONF_BUDGET_SECONDS,
@@ -133,6 +134,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
         "reading": round(database.timing[1], 3),
     }
     entry.runtime_data = watch
+    watch.options_set_up = dict(entry.options)
     # What happened in Home Assistant (rules EVT-01, EVT-02): listen from
     # now until unload, and keep any update since the last start.
     watch.happenings.own_entry_id = entry.entry_id
@@ -210,7 +212,12 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
 
 
 async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> None:
-    """A changed setting takes effect at once (rule CFG-05)."""
+    """A changed setting takes effect at once (rule CFG-05). The
+    announcements alone are read where they are used, so a change to
+    them alone sets nothing up again (rule NOTE-01)."""
+    watch = entry.runtime_data
+    if announcements.only_announcements_changed(watch.options_set_up, dict(entry.options)):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

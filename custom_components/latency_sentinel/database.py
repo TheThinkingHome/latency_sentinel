@@ -32,6 +32,7 @@ from typing import Any, TypeVar
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from . import announcements
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .commands import HELD_SECONDS, CommandDay, KeptCommand
@@ -790,6 +791,17 @@ class StallDatabase:
             (local_date,),
         ).fetchall()
         return [update_day_from_row(row) for row in rows]
+
+    async def async_announcement_counts(self, local_date: date, chosen: dict[str, Any]) -> dict[str, Any]:
+        """How often each kind would have fired on `local_date` at the
+        thresholds chosen, counted in a worker thread (rule NOTE-03)."""
+        async with self._lock:
+            return await self._job(self._announcement_counts_sync, local_date.isoformat(), chosen)
+
+    def _announcement_counts_sync(self, day: str, chosen: dict[str, Any]) -> dict[str, Any]:
+        if self._connection is None:
+            return {}
+        return announcements.counts_sync(self._connection, day, chosen)
 
     async def async_load_answer_days(self, local_date: date) -> list[ResponseDay]:
         """One day's answers from Device Sentinel for each integration,

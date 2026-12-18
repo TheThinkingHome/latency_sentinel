@@ -1,0 +1,195 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-17)
+
+"""What the user wants told, and when (rule NOTE-01).
+
+Each kind of slow moment can be sent as an event an automation can use,
+spoken on a voice assistant, both, or neither, each with its own
+threshold. Spoken ones keep quiet between the quiet hours. Nothing is
+chosen until the user chooses it, so a house that chooses nothing pays
+nothing for it.
+
+The settings are kept in the entry's options beside the others; a
+change to them alone takes effect without setting Latency Sentinel up
+again.
+
+How often each choice would have fired is counted from yesterday's
+rows in the database, in a worker thread, so the user sees the cost
+of a threshold before choosing it.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+import probatio as vol
+
+# The key in the entry's options.
+CONF_ANNOUNCEMENTS = "announcements"
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One kind that can be told: its key, and the default thresholds in
+    seconds, or None where it has no threshold."""
+
+    key: str
+    event_over: float | None
+    voice_over: float | None
+
+
+KINDS: tuple[Kind, ...] = (
+    Kind("slow_device_answer", 2.0, 5.0),
+    Kind("slow_command", 2.0, 5.0),
+    Kind("stalled", 1.0, 3.0),
+    Kind("automation_delayed", 1.0, 3.0),
+    Kind("automation_delaying", 1.0, 3.0),
+    Kind("updates_failing", None, None),
+    Kind("history_behind", None, None),
+)
+KIND_KEYS = tuple(kind.key for kind in KINDS)
+# A threshold can be set from a tenth of a second to five minutes.
+THRESHOLD_RANGE = (0.1, 300.0)
+DEFAULT_QUIET = ("22:00", "07:00")
+
+
+def defaults() -> dict[str, Any]:
+    """Every kind off, nothing chosen to speak on."""
+    return {
+        "on": False,
+        "speaker": None,
+        "quiet_from": DEFAULT_QUIET[0],
+        "quiet_to": DEFAULT_QUIET[1],
+        "kinds": {
+            kind.key: {"event": False, "event_over": kind.event_over, "voice": False, "voice_over": kind.voice_over}
+            for kind in KINDS
+        },
+    }
+
+
+def _time(value: Any) -> str:
+    """A clock time, HH:MM, 00:00 to 23:59."""
+    text = str(value)
+    try:
+        datetime.strptime(text, "%H:%M")
+    except ValueError as err:
+        raise vol.Invalid("expected a time as HH:MM") from err
+    return text
+
+
+_THRESHOLD = vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=THRESHOLD_RANGE[0], max=THRESHOLD_RANGE[1])))
+_KIND = vol.Schema({
+    vol.Required("event"): bool,
+    vol.Required("event_over"): _THRESHOLD,
+    vol.Required("voice"): bool,
+    vol.Required("voice_over"): _THRESHOLD,
+})
+SCHEMA = vol.Schema({
+    vol.Required("on"): bool,
+    vol.Required("speaker"): vol.Any(None, vol.All(str, vol.Match(r"^(media_player|assist_satellite)\.[a-z0-9_]+$"))),
+    vol.Required("quiet_from"): _time,
+    vol.Required("quiet_to"): _time,
+    vol.Required("kinds"): vol.Schema({vol.Optional(key): _KIND for key in KIND_KEYS}),
+})
+
+
+def settings(options: dict[str, Any]) -> dict[str, Any]:
+    """The settings kept, over the defaults: a kind added in a later
+    release starts off, and one no longer offered is dropped."""
+    chosen = defaults()
+    kept = options.get(CONF_ANNOUNCEMENTS)
+    if not isinstance(kept, dict):
+        return chosen
+    for key in ("on", "speaker", "quiet_from", "quiet_to"):
+        if key in kept:
+            chosen[key] = kept[key]
+    for key, kind in (kept.get("kinds") or {}).items():
+        if key in chosen["kinds"] and isinstance(kind, dict):
+            chosen["kinds"][key].update({name: kind[name] for name in chosen["kinds"][key] if name in kind})
+    for kind in KINDS:
+        # A kind with no threshold never carries one.
+        if kind.event_over is None:
+            chosen["kinds"][kind.key]["event_over"] = None
+        if kind.voice_over is None:
+            chosen["kinds"][kind.key]["voice_over"] = None
+    return chosen
+
+
+def checked(asked: dict[str, Any]) -> dict[str, Any]:
+    """The settings asked for, checked, over the defaults."""
+    valid = SCHEMA(asked)
+    return settings({CONF_ANNOUNCEMENTS: copy.deepcopy(valid)})
+
+
+def only_announcements_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether two sets of options differ in the announcements alone."""
+    return {k: v for k, v in before.items() if k != CONF_ANNOUNCEMENTS} == {
+        k: v for k, v in after.items() if k != CONF_ANNOUNCEMENTS
+    }
+
+
+def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, dict[str, int | None]]:
+    """How often each kind would have fired on `day`, at the thresholds
+    chosen, from the rows kept: an event's count and a voice's count. A
+    kind without a threshold has one count for both."""
+    kinds = chosen["kinds"]
+    found: dict[str, dict[str, int | None]] = {}
+
+    def over(sql: str, seconds: float | None, scale: float = 1.0) -> int | None:
+        if seconds is None:
+            return None
+        return int(connection.execute(sql, (day, seconds * scale)).fetchone()[0])
+
+    for key, sql, scale in (
+        ("stalled", "SELECT COUNT(*) FROM stalls WHERE local_date = ? AND seconds >= ?", 1.0),
+        ("slow_command", "SELECT COUNT(*) FROM commands WHERE local_date = ? AND total_ms >= ?", 1000.0),
+        ("slow_device_answer", "SELECT COUNT(*) FROM answers WHERE local_date = ? AND device_ms >= ?", 1000.0),
+    ):
+        found[key] = {
+            "event": over(sql, kinds[key]["event_over"], scale),
+            "voice": over(sql, kinds[key]["voice_over"], scale),
+        }
+    stalls = [
+        (datetime.fromisoformat(ended), seconds)
+        for ended, seconds in connection.execute(
+            "SELECT ended_utc, seconds FROM stalls WHERE local_date = ?", (day,)
+        )
+    ]
+    for key, sql in (
+        ("automation_delayed",
+         "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delayed_by != '[]'"),
+        ("automation_delaying",
+         "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delaying != '[]'"),
+    ):
+        runs = [
+            _longest_stall(stalls, datetime.fromisoformat(started), own or 0.0)
+            for started, own in connection.execute(sql, (day,))
+        ]
+        found[key] = {
+            side: (None if kinds[key][f"{side}_over"] is None
+                   else sum(1 for held in runs if held >= kinds[key][f"{side}_over"]))
+            for side in ("event", "voice")
+        }
+    for key, event_kind in (("updates_failing", "updates_failing"), ("history_behind", "recorder_behind")):
+        count = int(connection.execute(
+            "SELECT COUNT(*) FROM events WHERE local_date = ? AND kind = ?", (day, event_kind)
+        ).fetchone()[0])
+        found[key] = {"event": count, "voice": count}
+    return found
+
+
+def _longest_stall(stalls: list[tuple[datetime, float]], started: datetime, own: float) -> float:
+    """The longest stall that ended inside a run, or 0."""
+    ended = started + timedelta(seconds=own)
+    return max(
+        (seconds for stall_ended, seconds in stalls
+         if started <= stall_ended <= ended + timedelta(seconds=seconds)),
+        default=0.0,
+    )
+
