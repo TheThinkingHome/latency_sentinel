@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.8 (2026-12-18)
 
 """The budget: the processor time Latency Sentinel may use.
 
@@ -71,6 +71,9 @@ STEPS_LISTED = 100
 # What a step back to full detail at a restart or a reload is recorded as
 # (rules BUD-06, BUD-07).
 HAPPENED_STARTED = "full detail at start"
+# Back at full detail because what is kept at full detail changed, so the
+# old steps no longer meant the same (rule BUD-10).
+HAPPENED_SETTINGS = "full detail after a settings change"
 
 @dataclass(frozen=True, slots=True)
 class Rung:
@@ -249,6 +252,28 @@ class Budget:
         self._keep(BudgetStep(
             dt_util.utcnow(), HAPPENED_STARTED, 0, self.look_seconds, self.automations, 0.0, 0.0,
         ))
+
+    @callback
+    def change(self, seconds_per_hour: float, full_detail: list[str]) -> None:
+        """Take new settings while running (rule BUD-10). A new budget
+        is used from the next decision, at the step it stands on. A new
+        choice of what keeps full detail makes a new ladder, so the
+        detection goes back to full detail and measures again from
+        there, as at start."""
+        self.seconds_per_hour_allowed = float(seconds_per_hour)
+        if list(full_detail) == self.full_detail:
+            return
+        self.full_detail = list(full_detail)
+        self.rungs = ladder(self.full_detail)
+        was = self.level
+        self.level = 0
+        self._last_change = self._clock()
+        self._under_since = None
+        self.apply()
+        if was:
+            self._keep(BudgetStep(
+                dt_util.utcnow(), HAPPENED_SETTINGS, 0, self.look_seconds, self.automations, 0.0, 0.0,
+            ))
 
     @callback
     def new_day(self) -> None:

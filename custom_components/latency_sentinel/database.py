@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-18)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -305,6 +305,9 @@ class Batch:
     answers: list[Answer] = field(default_factory=list)
     answer_days: list[ResponseDay] = field(default_factory=list)
     commands: list[KeptCommand] = field(default_factory=list)
+    # Steps found for commands already written: step, local date, sent,
+    # entity (rule LOOP-19).
+    command_steps: list[tuple[str, str, str, str]] = field(default_factory=list)
     # What Device Sentinel says of each device now (rule LOOP-20).
     device_states: str | None = None
 
@@ -641,6 +644,11 @@ class StallDatabase:
                         command.running_ms, command.held_ms, command.held_by, int(command.failed),
                         command.step, command.device_state,
                     ),
+                )
+            for named, local_date, sent_utc, entity_id in batch.command_steps:
+                connection.execute(
+                    "UPDATE commands SET step = ? WHERE local_date = ? AND sent_utc = ? AND entity_id = ? AND step = ''",
+                    (named, local_date, sent_utc, entity_id),
                 )
             for answers in batch.answer_days:
                 connection.execute(

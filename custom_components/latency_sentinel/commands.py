@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-18)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -247,6 +247,11 @@ class CommandWatch:
         # The step spans of the runs read lately, for a command kept after
         # its run was read (rule LOOP-19).
         self._runs_read: deque[tuple[str, list[tuple[datetime, datetime, str]]]] = deque(maxlen=RUNS_REMEMBERED)
+        # Commands an automation or script sent that were written before
+        # their run was read, waiting for it, and the steps found for
+        # them since, for the next write to fill in (rule LOOP-19).
+        self.awaiting: list[KeptCommand] = []
+        self.step_updates: list[tuple[str, str, str, str]] = []
         # Temporary, until commands with no step are understood: the
         # commands already written out, and how many files each day.
         self._missing_told: set[tuple[str, str]] = set()
@@ -503,14 +508,24 @@ class CommandWatch:
         if not steps or not who:
             return
         self._runs_read.append((who, list(steps)))
-        earliest = min(start for start, _end, _label in steps)
-        for command in reversed(self.unwritten):
-            sent = datetime.fromisoformat(command.sent_utc)
-            if sent < earliest - timedelta(seconds=1):
-                break
-            if command.who != who or command.step:
+        # Commands are kept as each finishes, not as each is sent, so a
+        # slow one sent before this run can sit after its commands: every
+        # waiting command is looked at.
+        for command in self.unwritten:
+            if command.who != who or command.step or not _inside(steps, datetime.fromisoformat(command.sent_utc)):
                 continue
-            command.step = _step_that_sent(steps, sent, command.service)
+            command.step = _step_that_sent(steps, datetime.fromisoformat(command.sent_utc), command.service)
+        # Already written before this run was read: the step is filled in
+        # at the next write.
+        for command in list(self.awaiting):
+            sent = datetime.fromisoformat(command.sent_utc)
+            if command.who != who or not _inside(steps, sent):
+                continue
+            step = _step_that_sent(steps, sent, command.service)
+            if step:
+                command.step = step
+                self.step_updates.append((step, command.local_date, command.sent_utc, command.entity_id))
+                self.awaiting.remove(command)
 
     def _keep(self, command: KeptCommand) -> None:
         """Keep a command for the next write; the oldest let go past the
@@ -560,16 +575,27 @@ class CommandWatch:
         path = Path(self.hass.config.path(MISSING_STEP_FOLDER, f"missing_step_{stamp}_{written + 1:02d}.json"))
         self.hass.async_add_executor_job(_write_text, path, json.dumps(record, indent=2))
 
-    def written(self, commands: int) -> None:
-        """The first `commands` commands are in the file. Any a run sent
-        that went in with no step is told (rule LOOP-19)."""
+    def written(self, commands: int, step_updates: int = 0) -> None:
+        """The first `commands` commands and `step_updates` steps filled in
+        are in the file. A command a run sent that went in with no step
+        waits for its run (rule LOOP-19). It is told as missing once its
+        run was read and still named no step, or once it has waited
+        STEP_WAIT_AT_MOST, or when more than AWAITING_AT_MOST wait."""
         for command in self.unwritten[:commands]:
             if not command.step and command.who.startswith(("automation.", "script.")):
-                sent = datetime.fromisoformat(command.sent_utc)
-                steps = next((steps for who, steps in reversed(self._runs_read)
-                              if who == command.who and _inside(steps, sent)), None)
-                self._tell_missing_step(command, steps)
+                self.awaiting.append(command)
         del self.unwritten[:commands]
+        del self.step_updates[:step_updates]
+        now = dt_util.utcnow()
+        for command in list(self.awaiting):
+            sent = datetime.fromisoformat(command.sent_utc)
+            steps = next((steps for who, steps in reversed(self._runs_read)
+                          if who == command.who and _inside(steps, sent)), None)
+            if steps is not None or now - sent > STEP_WAIT_AT_MOST:
+                self.awaiting.remove(command)
+                self._tell_missing_step(command, steps)
+        while len(self.awaiting) > AWAITING_AT_MOST:
+            self._tell_missing_step(self.awaiting.pop(0), None)
 
     def _who(self, context: Any, sent: datetime) -> str:
         """The automation or script whose run sent it, a person, or
@@ -649,6 +675,10 @@ def stall_overlapping(stalls: Iterable[Stall], began: datetime, ended: datetime)
 
 
 STEP_LEEWAY = timedelta(milliseconds=5)
+# How long a command written with no step waits for its run to be read,
+# and how many wait at once (rule LOOP-19).
+STEP_WAIT_AT_MOST = timedelta(minutes=30)
+AWAITING_AT_MOST = 500
 RUNS_REMEMBERED = 200
 # Temporary, until commands with no step are understood (rule LOOP-19).
 MISSING_STEP_FOLDER = "latency_sentinel"

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.8 (2026-12-18)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -212,13 +212,19 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
 
 
 async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> None:
-    """A changed setting takes effect at once (rule CFG-05). The
-    announcements alone are read where they are used, so a change to
-    them alone sets nothing up again (rule NOTE-01)."""
+    """A changed setting takes effect at once, in the running watch, as
+    Device Sentinel does: nothing is set up again, so the dashboard is
+    never taken down under the person using it (rule CFG-05). The
+    announcements are read where they are used (rule NOTE-01)."""
     watch = entry.runtime_data
-    if announcements.only_announcements_changed(watch.options_set_up, dict(entry.options)):
-        return
-    await hass.config_entries.async_reload(entry.entry_id)
+    options = dict(entry.options)
+    if not announcements.only_announcements_changed(watch.options_set_up, options):
+        watch.change_settings(
+            options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES),
+            options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
+            options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
+        )
+    watch.options_set_up = options
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: LatencySentinelConfigEntry) -> bool:

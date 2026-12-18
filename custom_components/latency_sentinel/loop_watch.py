@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.8 (2026-12-18)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -293,6 +293,21 @@ class LoopWatch:
                 self.hass, self._save_due, timedelta(minutes=self.save_minutes)
             )
         LOGGER.debug("Monitoring started, one check each %s s", self.interval)
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    @callback
+    def change_settings(self, save_minutes: int, seconds_per_hour: float, full_detail: list[str]) -> None:
+        """Take changed settings while running, so nothing is set up again
+        and the dashboard stays open (rule CFG-05): the write interval
+        from now, the budget at its next decision."""
+        if save_minutes != self.save_minutes:
+            self.save_minutes = save_minutes
+            if self._unsub_save is not None:
+                self._unsub_save()
+                self._unsub_save = async_track_time_interval(
+                    self.hass, self._save_due, timedelta(minutes=self.save_minutes)
+                )
+        self.budget.change(seconds_per_hour, full_detail)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     def _find_recorder(self) -> None:
@@ -946,16 +961,18 @@ class LoopWatch:
             answer_days = self.responses.snapshot()
             answers_finished = len(self.responses.finished)
             commands = list(self.commands.unwritten)
+            command_steps = list(self.commands.step_updates)
             written = await database.async_write(
                 Batch(
                     [stall.stored() for stall in stalls], days, runs, steps, happenings, update_days,
-                    answers, answer_days, commands, self.device_states.dumps(),
+                    answers, answer_days, commands, device_states=self.device_states.dumps(),
+                    command_steps=command_steps,
                 )
             )
             if written:
                 self.updates.written(finished)
                 self.responses.written(answers_finished, len(answers))
-                self.commands.written(len(commands))
+                self.commands.written(len(commands), len(command_steps))
                 del self.happenings.unwritten[: len(happenings)]
                 del self.budget.unwritten[: len(steps)]
                 del self._unwritten_stalls[: len(stalls)]

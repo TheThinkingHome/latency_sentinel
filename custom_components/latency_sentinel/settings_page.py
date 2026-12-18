@@ -9,8 +9,8 @@
 The page shows the settings screen's own settings under headings, each
 with the name, help and choices Configure gives it, in the person's
 language, and the value Configure would show. Saving goes through the
-settings screen itself, so its checks apply and its change sets
-Latency Sentinel up again as any change there does (rule CFG-05).
+settings screen itself, so its checks apply, and the running watch
+takes the change as it takes any change there (rule CFG-05).
 """
 
 from __future__ import annotations
