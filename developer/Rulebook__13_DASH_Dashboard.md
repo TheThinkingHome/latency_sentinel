@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -111,7 +111,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-12 The Frame Device Sentinel's Users Know
 
 **The page is laid out as Device Sentinel's, so a person who uses one knows the other.** It takes the full width of the screen, and its text is Device Sentinel's size: tables 15 px with headings 13 px in capitals, section titles 16 px, chips 14 px, buttons 15 px.
-- **The bar:** the title, then print and the ⋮ menu at the right. Its Settings opens the integration's page, where Configure is one click away; the menu closes on Escape or a press elsewhere.
+- **The bar:** the title, then print and the ⋮ menu at the right. Its Settings opens the Settings page (rule [DASH-22](#dash-22-the-settings-page)); the menu closes on Escape or a press elsewhere.
 - **The head:** a tile for Monitoring and one for Automation timing, each with its dot; Refresh and the Monitoring button, 44 px high; "As of" with the time and the date in words.
 - **Words:** every title, heading, label and dropdown choice in Title Case, as Device Sentinel's (its GEN-06): "Any Length", "Last 24 Hours", "Time Held Up". Sentences, buttons and names stay as they are.
 - **"As of"** gives the hour and minute and the date in words, "As of 11:16 AM, December 8, 2026", as Device Sentinel's.
@@ -206,3 +206,13 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 *Proof:* [`test_device_states.py`](../tests/test_device_states.py), [`check_today.js`](../tools/panel_checks/check_today.js), [`check_causes.js`](../tools/panel_checks/check_causes.js), [`check_views.js`](../tools/panel_checks/check_views.js).
 
+### DASH-22 The Settings Page
+
+**Settings in the ⋮ menu opens a Settings page in the dashboard, at `/latency-sentinel/settings`, with Configure's own settings under headings, each closed until pressed.** James, 18 December 2026, 09:19: "In DS, we added a settings dashboard page that is accessed through the three dot menu at the top left. I want you to build this in this release too." Device Sentinel's rule DASH-22 is the model.
+- **Two headings:** Storage (Storage Write Interval) and Processor Budget (Processor Time Budget, Keep at Full Detail). The page is not on the row of views, and links to the integration's page for anything else.
+- **Configure's words:** each setting's name, help and choices come from the settings screen's translations, in the person's language, and its value is the one Configure would show.
+- **Saved through Configure:** Save sends only the settings changed, with every other setting kept, through the settings screen itself, so its checks apply and Latency Sentinel sets itself up again as any change there does. The alerts' settings are kept as they are.
+- **What the person sees:** a heading with a change says "Not saved yet"; Save is greyed with nothing to save and reads "Saving…" while saving; the bar then says "Saved.". A value out of range is put back. A refusal is said in words, never a code, and the change still waits.
+- **Read when opened; a save's reply is the page as saved.** Never redrawn by a live refresh, so nothing typed is drawn over, and no timer runs. Admins only, as the whole page is (rule [DASH-01](#dash-01-a-sidebar-page-for-admins)).
+
+*Proof:* [`test_settings_page.py`](../tests/test_settings_page.py), [`check_settings_page.js`](../tools/panel_checks/check_settings_page.js), [`check_frame.js`](../tools/panel_checks/check_frame.js).
