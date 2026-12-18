@@ -1469,11 +1469,8 @@ class LatencySentinelPanel extends HTMLElement {
     for (const [key, cell] of Object.entries(this._annCounts || {})) {
       const count = counts[key];
       if (!count) { cell.replaceChildren(el("span", { class: "muted" }, "Not counted")); continue; }
-      if (this._ann.settings.kinds[key].event_over === null) {
-        cell.replaceChildren(`${count.event}`);
-      } else {
-        cell.replaceChildren(`${count.event} as events`, el("div", { class: "what" }, `${count.voice} spoken`));
-      }
+      // Said the same way on every row, a kind with no threshold too.
+      cell.replaceChildren(`${count.event} as events`, el("div", { class: "what" }, `${count.voice} spoken`));
     }
   }
 
@@ -1777,9 +1774,10 @@ class LatencySentinelPanel extends HTMLElement {
       down: "Stepped down", up: "Stepped back up",
       "over at the last step": "Over the budget, nowhere left to step", over: "Over the budget, nowhere left to step",
       "full detail at start": "Back to full detail when Latency Sentinel started",
+      "full detail after a settings change": "Back to full detail when Keep at Full Detail changed",
     };
     // A step back at start measured nothing: its cost is left blank.
-    const measured = (step) => step.happened !== "full detail at start";
+    const measured = (step) => !["full detail at start", "full detail after a settings change"].includes(step.happened);
     const withDay = !["today", "yesterday", "day"].includes(period.key);
     return [title, el("div", { class: "wide" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "What Happened"), el("th", { class: "num" }, "Level"),
