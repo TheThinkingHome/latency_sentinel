@@ -112,6 +112,8 @@ async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days
         for row in reply["rows"]:
             if str(row[0]) not in replies["stalls"]:
                 replies["stalls"][str(row[0])] = await _ask(client, {"type": "latency_sentinel/stall", "ended": row[0]})
+    # The Announcements view's reply (rule NOTE-02).
+    replies["announcements"] = await _ask(client, {"type": "latency_sentinel/announcements"})
     return replies
 
 
@@ -319,6 +321,9 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client, monkey
     _fill(hass, watch)
     monkeypatch.setattr(figures, "async_device_sentinel", _ready)
     await _earlier_days(watch.database)
+    # Two voice assistants to choose from (rule NOTE-02).
+    hass.states.async_set("media_player.kitchen_speaker", "idle", {"friendly_name": "Kitchen speaker"})
+    hass.states.async_set("assist_satellite.hall_voice", "idle", {"friendly_name": "Hall voice"})
     payloads["full"] = await _replies(hass, hass_ws_client, PERIODS, days=True)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)
     payloads["paused"] = await _replies(hass, hass_ws_client)

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/check_words_whole.py, Version: 0.0.7 (2026-12-14)
+# File: tools/panel_checks/check_words_whole.py, Version: 0.0.8 (2026-12-17)
 """Words stay whole in the dashboard's tables on a phone (rule DASH-12).
 
 jsdom lays nothing out, so this check runs the page in a real browser
@@ -34,6 +34,7 @@ CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/
 VIEWS = (
     ("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"),
     ("/when", "last_7_days"), ("/automations", "today"), ("/devices", "today"), ("/details", "today"),
+    ("/announcements", "today"),
 )
 
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,6 +61,7 @@ panel.hass = {
       if (message.type === "latency_sentinel/status") return house.status;
       if (message.type === "latency_sentinel/automations") return JSON.parse(JSON.stringify(house.automations[message.period]));
       if (message.type === "latency_sentinel/stall") return JSON.parse(JSON.stringify(house.stalls[String(message.ended)]));
+      if (message.type === "latency_sentinel/announcements") return JSON.parse(JSON.stringify(house.announcements));
       if (message.type === "latency_sentinel/devices") return JSON.parse(JSON.stringify(house.devices[message.period]));
       if (message.type === "latency_sentinel/device_answers") {
         return JSON.parse(JSON.stringify(house.device_answers[message.period + "|" + message.device]));

@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.7 (2026-12-14)
+// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-17)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -70,6 +70,7 @@ async function open(house = "full", {
   const periods = [];
   const subscriptions = [];
   const services = [];
+  const saves = [];
   panel.route = route || { prefix: "/latency-sentinel", path: "" };
   panel.hass = {
     callService: async (domain, service, data) => {
@@ -102,6 +103,17 @@ async function open(house = "full", {
           return { value: stored === undefined ? null : stored };
         }
         const kind = message.type.replace("latency_sentinel/", "");
+        // The Announcements view's settings and counts, and each save, with
+        // the settings sent (rule NOTE-02).
+        if (kind === "announcements" || kind === "announcements/save") {
+          if (kind === "announcements/save") saves.push(JSON.parse(JSON.stringify(message.settings)));
+          const source = payloads[house].announcements;
+          if (!source) throw Object.assign(new Error("not loaded"), { code: "not_loaded" });
+          const reply = JSON.parse(JSON.stringify(source));
+          if (kind === "announcements/save") reply.settings = message.settings;
+          const changing = change && change.announcements;
+          return changing ? changing(reply) || reply : reply;
+        }
         // The Automations view's reply, and one stall in full (rules
         // DASH-17, DASH-18), from the captures.
         if (kind === "automations" || kind === "stall") {
@@ -161,7 +173,7 @@ async function open(house = "full", {
     if (where === prefix || where.startsWith(`${prefix}/`)) panel.route = { prefix, path: where.slice(prefix.length) };
   });
   await settle();
-  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods, services, navigated };
+  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods, services, navigated, saves };
 }
 
 // A period's reply with its rows written out by name, as the page does.
