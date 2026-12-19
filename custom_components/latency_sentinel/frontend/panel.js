@@ -124,6 +124,12 @@ function fmtSeconds(seconds) {
   }
   return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
 }
+// A number of seconds alone, for a range said in words (rule NOTE-04):
+// thousandths below a hundredth, so a quick automation is not "0.00".
+function fmtNumber(seconds) {
+  if (seconds < 0.01) return seconds.toFixed(3);
+  return seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2);
+}
 // A run's time: an automation's steps can take thousandths of a second,
 // which read as "under 0.01 s" rather than "0.00 s".
 function fmtRun(seconds) {
@@ -313,6 +319,8 @@ const NOTE_SECONDS = 30;
 // The wiki section on giving an automation an id (rule DASH-23).
 const WIKI_NO_ID = "https://github.com/TheThinkingHome/latency_sentinel/wiki/Late-Automations#an-automation-is-missing";
 const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
+// The step kept for a command from an automation with no id (rule LOOP-19).
+const STEP_NO_ID = "no id";
 // The automation timing as the status tile says it, and its dot.
 const TIMING = {
   "full": ["full", "var(--success-color, #43a047)"],
@@ -337,6 +345,14 @@ const ANNOUNCE_WORDS = {
   automations_delaying: ["Automations & Scripts Delaying Others", "Latency caused when one of the automation's or script's actions freezes Home Assistant, holding up everything else."],
   slow_updates: ["Slow Updates", "Latency caused when an integration takes longer than usual to update."],
 };
+// The learned kinds' own lines (rule NOTE-04): what was timed, and who
+// has an alert floor.
+const LEARNED_WORDS = {
+  device_latency: ["your devices took", "Each device is assigned its own alert floor based on its individual statistics."],
+  combined_latency: ["your devices took", "Each device is assigned its own alert floor based on its individual statistics."],
+  automations_delayed: ["your automations and scripts took", "Each automation and script is assigned its own alert floor based on its individual statistics."],
+};
+const LEARNED_HELP = "Be conservative. 0% already filters out normal latency.";
 // How long after the last change the settings are kept.
 const ANNOUNCE_SAVE_MS = 600;
 
@@ -530,6 +546,11 @@ const STYLE = `
   .announce .count { white-space: nowrap; }
   .announce tr.unready .say { opacity: 0.45; }
   .announce .timedby a { color: var(--primary-color); }
+  .announce input.percent { width: 4.6em; }
+  .announce .normal { margin-top: 4px; }
+  .announce button.linkish { font: inherit; color: var(--primary-color); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  .announce button.linkish:hover { text-decoration: underline; }
+  .announce ul.stoodout { margin: 4px 0 0; padding-left: 18px; color: var(--secondary-text-color); font-size: 13px; white-space: normal; }
   .settingspage .setting { border-top: 1px solid var(--divider-color); padding: 6px 10px; }
   .settingspage .heading { background: none; border: 0; color: inherit; cursor: pointer;
     font-size: 16px; padding: 8px 0; display: flex; gap: 12px; align-items: baseline; width: 100%; text-align: left; }
@@ -1442,6 +1463,20 @@ class LatencySentinelPanel extends HTMLElement {
         this._changeAnnouncements((s) => change(s, number));
       },
     });
+    // A learned kind's box: a percentage of each one's alert floor, any
+    // number; the floors are kept by Latency Sentinel (rule NOTE-04).
+    const percent = (value, change, label) => {
+      let last = value;
+      return el("input", {
+        type: "number", step: "1", value: String(value), "aria-label": label, class: "percent",
+        onchange: (ev) => {
+          const number = Number(ev.target.value);
+          if (ev.target.value === "" || !Number.isFinite(number)) { ev.target.value = String(last); return; }
+          last = number;
+          this._changeAnnouncements((s) => change(s, number));
+        },
+      });
+    };
     const clock = (value, change, label) => el("input", {
       type: "time", value, "aria-label": label, onchange: (ev) => { if (ev.target.value) this._changeAnnouncements((s) => change(s, ev.target.value)); },
     });
@@ -1464,17 +1499,23 @@ class LatencySentinelPanel extends HTMLElement {
         el("label", {}, box(chosen.suppress_backups, (s, on) => { s.suppress_backups = on; }, "Suppress alerts while Home Assistant makes a backup"),
           "Suppress alerts while Home Assistant makes a backup")));
     this._annCounts = {};
+    this._annNormals = {};
+    this._annOpen = this._annOpen || new Set();
     const dsReady = Boolean(reply.device_sentinel && reply.device_sentinel.ready);
     const away = (words, href) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, words);
     const rows = reply.kinds.map((key) => {
       const kind = chosen.kinds[key];
       const [name, what] = ANNOUNCE_WORDS[key] || [key, ""];
       const needsDs = NEEDS_DEVICE_SENTINEL.has(key);
+      const learned = (reply.learned || []).includes(key);
       const side = (part, label) => {
         const over = kind[`${part}_over`];
         const say = el("span", { class: "say" },
           box(kind[part], (s, on) => { s.kinds[key][part] = on; }, `${name}: ${label}`),
-          over === null ? "when it starts" : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]);
+          learned
+            ? ["alert floor", percent(kind[`${part}_percent`] ?? 0, (s, number) => { s.kinds[key][`${part}_percent`] = number; }, `${name}: ${label} alert floor, in percent`), "%"]
+            : over === null ? "when it starts"
+              : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]);
         // Without Device Sentinel there is nothing to time, so the row
         // stays but cannot be chosen.
         if (needsDs && !dsReady) say.querySelectorAll("input").forEach((input) => { input.disabled = true; });
@@ -1482,13 +1523,17 @@ class LatencySentinelPanel extends HTMLElement {
       };
       const count = el("td", { class: "count", "data-label": "Yesterday" });
       this._annCounts[key] = count;
+      // Yesterday's range and the alert floors (rule NOTE-04), filled
+      // with the counts.
+      const normal = learned ? el("div", { class: "what normal" }) : null;
+      if (normal) this._annNormals[key] = normal;
       const timedBy = !needsDs ? null : dsReady
         ? el("div", { class: "what timedby" }, "Timed by Device Sentinel for the devices it can time. See the Response Event section of ",
           away("Device Sentinel's Automation Events wiki", DS_TIMES_URL), ".")
         : el("div", { class: "what timedby" }, "Needs Device Sentinel, which times how long each device takes to carry out a command. ",
           away("Get Device Sentinel", DS_GET_URL));
       return el("tr", needsDs && !dsReady ? { class: "unready" } : {},
-        el("td", {}, name, el("div", { class: "what" }, what), timedBy), side("event", "event"), side("voice", "voice"), count);
+        el("td", {}, name, el("div", { class: "what" }, what), timedBy, normal), side("event", "event"), side("voice", "voice"), count);
     });
     this._annBox.replaceChildren(title,
       el("p", { class: "muted" }, "Choose how Latency Sentinel sends its alerts: as an event your automations can use, spoken on a voice assistant, or both. Quiet hours apply to voice only."),
@@ -1500,14 +1545,40 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   // Each kind's count yesterday at the thresholds chosen (rule NOTE-03).
+  // A learned kind's count opens to list what stood out, and its row says
+  // yesterday's range (rule NOTE-04).
   _paintAnnouncementCounts() {
     const counts = this._ann.counts || {};
     for (const [key, cell] of Object.entries(this._annCounts || {})) {
       const count = counts[key];
+      const normal = (this._annNormals || {})[key];
+      if (normal) normal.replaceChildren(...this._normalWords(key, count));
       if (!count) { cell.replaceChildren(el("span", { class: "muted" }, "Not counted")); continue; }
       // Said the same way on every row, a kind with no threshold too.
-      cell.replaceChildren(`${count.event} as events`, el("div", { class: "what" }, `${count.voice} spoken`));
+      const events = `${count.event} as events`;
+      if (!count.stood_out || !count.stood_out.length) {
+        cell.replaceChildren(events, el("div", { class: "what" }, `${count.voice} spoken`));
+        continue;
+      }
+      const open = this._annOpen.has(key);
+      const list = open ? el("ul", { class: "stoodout" }, ...count.stood_out.map((item) =>
+        el("li", {}, `${item.name}: ${fmtRun(item.seconds)}, alert floor ${fmtRun(item.alert_floor)}`))) : null;
+      cell.replaceChildren(
+        el("button", { class: "linkish", "aria-expanded": String(open), onclick: () => {
+          if (this._annOpen.has(key)) this._annOpen.delete(key); else this._annOpen.add(key);
+          this._paintAnnouncementCounts();
+        } }, events),
+        el("div", { class: "what" }, `${count.voice} spoken`), list);
     }
+  }
+
+  _normalWords(key, count) {
+    const [took, each] = LEARNED_WORDS[key] || ["", ""];
+    const range = count && count.range;
+    const first = range
+      ? `Yesterday ${took} ${fmtNumber(range[0])} to ${fmtNumber(range[1])} seconds. ${each}`
+      : "No alert floor yet: each needs 10 times in a day, or in seven days, before it can alert.";
+    return [first, el("div", {}, LEARNED_HELP)];
   }
 
   _paintDevs() {
@@ -1662,7 +1733,12 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "time" }, fmtWhen(new Date(a.sent), withDay)),
         el("td", {}, sentBy(a), a.service ? el("span", { class: "tag" }, a.service) : null,
           // The step of the run that sent it (rule LOOP-19).
-          a.step ? el("span", { class: "tag step" }, `at ${a.step}`) : null),
+          // An automation with no id keeps no trace, so it names no step
+          // (rules LOOP-19, DASH-23).
+          a.step === STEP_NO_ID
+            ? el("span", { class: "tag step" }, "no step, because the automation has no id. ",
+              el("a", { class: "cause", href: WIKI_NO_ID, target: "_blank", rel: "noopener noreferrer" }, "How to give an automation an id"))
+            : a.step ? el("span", { class: "tag step" }, `at ${a.step}`) : null),
         el("td", {}, bar, el("div", { class: "answerwords" }, words.join(", "),
           a.late && a.outcome !== "no_response" && a.outcome !== "failed"
             ? el("span", { class: "tag" }, "may include a press on the switch") : null)));
