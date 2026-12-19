@@ -199,17 +199,19 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
             " VALUES (?, 'automation.a', 'A', ?, 2.0, 1, 0, 0, 0, '[]', '[\"python\"]', ?)",
             (day, at(5), json.dumps([{"by": "python", "seconds": 1.4, "caused": True},
                                       {"by": "hue", "seconds": 4.0, "caused": False}])))
-        for kind in ("updates_slow", "updates_slow", "updates_failing", "recorder_behind"):
+        for kind in ("updates_slow", "updates_slow", "updates_usual_pace", "updates_failing", "recorder_behind"):
             connection.execute("INSERT INTO events (local_date, at_utc, kind, subject, detail) VALUES (?, ?, ?, '', '')",
                                (day, at(0), kind))
     connection.close()
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
     counts = reply["result"]["counts"]
-    assert counts["home_assistant_latency"] == {"event": 2, "voice": 1}
-    assert counts["command_latency"] == {"event": 2, "voice": 1}
-    assert counts["automations_delaying"] == {"event": 1, "voice": 0}
-    # Slow updates only, never failing ones or the recorder.
-    assert counts["slow_updates"] == {"event": 2, "voice": 2}
+    # Each out of the times judged (rule NOTE-03): a stall while starting
+    # is left out with the box ticked, a wait for the workers always.
+    assert counts["home_assistant_latency"] == {"event": 2, "voice": 1, "of": 3}
+    assert counts["command_latency"] == {"event": 2, "voice": 1, "of": 3}
+    assert counts["automations_delaying"] == {"event": 1, "voice": 0, "of": 1}
+    # Updates turning slow and back, never failing ones or the recorder.
+    assert counts["slow_updates"] == {"event": 3, "voice": 3, "of": None}
     # With no normal yet, nothing learned is counted.
     assert counts["device_latency"]["event"] == 0 and counts["device_latency"]["range"] is None
     # A lower threshold, saved, is counted at once.
@@ -217,7 +219,7 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
     asked["kinds"]["home_assistant_latency"]["event_over"] = 0.3
     asked["suppress_restarts"] = False
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
-    assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 4, "voice": 2}
+    assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 4, "voice": 2, "of": 4}
     assert json.dumps(reply["result"]["counts"])
 
 
@@ -247,7 +249,7 @@ async def test_a_learned_kind_is_counted_against_each_alert_floor(
     assert watch.alerts.normals_from == day
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
     device = reply["result"]["counts"]["device_latency"]
-    assert device["event"] == 2 and device["voice"] == 2
+    assert device["event"] == 2 and device["voice"] == 2 and device["of"] == 24
     assert [(item["name"], item["seconds"]) for item in device["stood_out"]] == [("Sink light", 9.43), ("Sink light", 3.85)]
     assert device["range"] == [0.18, 2.3] and device["with_normal"] == 2
     # Raised far enough, even the odd ones pass.
@@ -256,6 +258,41 @@ async def test_a_learned_kind_is_counted_against_each_alert_floor(
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
     assert reply["result"]["counts"]["device_latency"]["event"] == 0
     assert reply["result"]["counts"]["device_latency"]["voice"] == 2
+
+
+async def test_the_spoken_count_leaves_out_the_quiet_hours(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """What would have fallen in the quiet hours would never have been
+    said: counted as an event, not as spoken (rule NOTE-06)."""
+    watch = loaded_entry.runtime_data
+    day = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    start = dt_util.start_of_local_day() - timedelta(days=1)
+    connection = sqlite3.connect(watch.database.path)
+    with connection:
+        for hour in (3, 12, 23):
+            connection.execute(
+                "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
+                " where_lines, snapshots) VALUES (?, ?, 5.0, 0, 'watchdog', 'hue', '[]', 1)",
+                (day, dt_util.as_utc(start + timedelta(hours=hour)).isoformat()))
+    connection.close()
+    reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
+    assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 3, "voice": 1, "of": 3}
+
+
+@pytest.mark.parametrize("change", [
+    {"speakers": [f"media_player.speaker_{n}" for n in range(51)]},
+    {"kinds": {"device_latency": {"event": True, "event_over": None, "voice": False, "voice_over": None,
+                                  "event_percent": True}}},
+])
+def test_more_refused(change: dict) -> None:
+    """No more than 50 speakers; true or false is not a percentage."""
+    asked = {**announcements.defaults(), **change}
+    with pytest.raises(announcements.vol.Invalid):
+        announcements.checked(asked)
+
+
+def test_a_speaker_ticked_twice_is_kept_once() -> None:
+    asked = {**announcements.defaults(), "speakers": ["media_player.a", "media_player.a", "media_player.b"]}
+    assert announcements.checked(asked)["speakers"] == ["media_player.a", "media_player.b"]
 
 
 async def test_what_can_speak_is_listed_with_two_alike_told_apart(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:

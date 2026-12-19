@@ -4,11 +4,12 @@
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
 # File: tests/test_alerts.py, Version: 0.0.8 (2026-12-19)
 
-"""Each one's own alert floor, the events, and speaking them (rules
-NOTE-04, NOTE-05, NOTE-06)."""
+"""Each one's own alert floor, the events, speaking them and the test
+alert (rules NOTE-04 to NOTE-07)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -94,7 +95,7 @@ async def test_a_device_over_its_own_floor_fires_its_event(hass: HomeAssistant) 
         alerts.answer(_answer(ms))
     # One with no normal yet is never told.
     alerts.answer(_answer(9000, entity_id="light.new"))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [e["seconds"] for e in device] == [3.85]
     assert device[0]["name"] == "Sink light" and device[0]["sent_by"] == "automation.hall"
     assert device[0]["alert_floor_seconds"] < 3.85 and device[0]["typical_seconds"] < 0.25
@@ -106,7 +107,7 @@ async def test_the_percentage_chosen_moves_when_it_fires(hass: HomeAssistant) ->
     alerts = _alerts(hass, device_latency={"event": True, "event_percent": 2000})
     heard = _heard(hass, "device_latency")
     alerts.answer(_answer(3850))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert heard == []
 
 
@@ -116,7 +117,7 @@ async def test_nothing_fires_until_chosen(hass: HomeAssistant, change: dict) -> 
     alerts.settings["on"] = change.get("on", True)
     heard = _heard(hass, "device_latency")
     alerts.answer(_answer(9430))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert heard == []
 
 
@@ -131,7 +132,7 @@ async def test_restarts_and_backups_are_suppressed_when_ticked(hass: HomeAssista
     hass.set_state(CoreState.starting)
     alerts.answer(_answer(9430))
     hass.set_state(CoreState.running)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(heard) == (0 if suppress else 2)
 
 
@@ -146,7 +147,7 @@ async def test_command_and_home_assistant_latency_go_by_seconds(hass: HomeAssist
     alerts.stall(SimpleNamespace(seconds=0.6, seen_by="watchdog", cause=cause))
     # A wait for the workers is not a freeze.
     alerts.stall(SimpleNamespace(seconds=9.0, seen_by="workers", cause=cause))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [(e["seconds"], e["held_by"]) for e in commands] == [(1.5, "python")]
     assert stalls == [{"seconds": 1.2, "caused_by": "hue"}]
 
@@ -158,11 +159,11 @@ async def test_runs_delayed_and_delaying(hass: HomeAssistant) -> None:
 
     def run(own: float, held: list[dict], caused: list[str]) -> SimpleNamespace:
         return SimpleNamespace(entity_id="automation.hall", name="Hall", own_seconds=own, delayed_by=["hue"],
-                               delaying=caused, held=held)
+                               delaying=caused, held=held, called_by=None)
 
     alerts.run(run(0.2, [], []))
     alerts.run(run(4.0, [{"seconds": 1.4, "caused": True}, {"seconds": 3.0, "caused": False}], ["python"]))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [(e["seconds"], e["held_by"]) for e in delayed] == [(4.0, ["hue"])]
     assert delaying == [{"entity_id": "automation.hall", "name": "Hall", "seconds": 1.4, "caused_by": ["python"]}]
 
@@ -172,7 +173,7 @@ async def test_slow_updates_fire_as_they_turn_slow_and_back(hass: HomeAssistant)
     heard = _heard(hass, "slow_updates")
     alerts.update(True, "met", "Weather", 42.0, 3.0)
     alerts.update(False, "met", "Weather", 42.0, None)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [(e["state"], e["seconds"], e["usual_seconds"]) for e in heard] == [("slow", 42.0, 3.0), ("usual", 42.0, None)]
 
 
@@ -192,7 +193,7 @@ async def test_the_watch_tells_the_alerts_and_counts_their_cost(hass: HomeAssist
     watch.alerts.settings = chosen
     heard = _heard(hass, "home_assistant_latency")
     watch.record_stall(1.5, Cause("hue", None, (), 1))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [e["seconds"] for e in heard] == [1.5]
     diagnostics = await async_get_config_entry_diagnostics(hass, loaded_entry)
     assert diagnostics["alerts"]["fired_since_start"] == {"home_assistant_latency": 1}
@@ -229,17 +230,17 @@ async def test_an_alert_is_spoken_on_each_speaker_ticked(hass: HomeAssistant) ->
     alerts = _voiced(hass)
     events = _heard(hass, "home_assistant_latency")
     alerts.stall(SimpleNamespace(seconds=3.14, seen_by="watchdog", cause=Cause("hue", None, (), 1)))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(events) == 1
     words = "Home Assistant froze for 3.1 seconds, caused by hue."
     assert sorted(said) == [
-        ("assist_satellite.announce", {"entity_id": ["assist_satellite.hall"], "message": words}),
-        ("tts.speak", {"entity_id": "tts.cloud", "media_player_entity_id": ["media_player.kitchen"], "message": words}),
+        ("assist_satellite.announce", {"entity_id": "assist_satellite.hall", "message": words}),
+        ("tts.speak", {"entity_id": "tts.cloud", "media_player_entity_id": "media_player.kitchen", "message": words}),
     ]
     said.clear()
     alerts.settings["speak_with"] = "tts.piper"
     alerts.stall(SimpleNamespace(seconds=3.14, seen_by="watchdog", cause=Cause("hue", None, (), 1)))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [data["entity_id"] for service, data in said if service == "tts.speak"] == ["tts.piper"]
     assert alerts.spoken == {"home_assistant_latency": 2}
 
@@ -248,8 +249,8 @@ async def test_with_no_engine_only_voice_assistants_speak(hass: HomeAssistant) -
     said = _speaking(hass)
     alerts = _voiced(hass)
     alerts.stall(SimpleNamespace(seconds=3.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
-    await hass.async_block_till_done()
-    assert said == [("assist_satellite.announce", {"entity_id": ["assist_satellite.hall"],
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert said == [("assist_satellite.announce", {"entity_id": "assist_satellite.hall",
                                                     "message": "Home Assistant froze for 3.0 seconds."})]
 
 
@@ -258,7 +259,7 @@ async def test_voice_has_its_own_threshold(hass: HomeAssistant) -> None:
     alerts = _voiced(hass)
     events = _heard(hass, "home_assistant_latency")
     alerts.stall(SimpleNamespace(seconds=1.5, seen_by="watchdog", cause=Cause(None, None, (), 1)))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     # Over the event's 1 s, under the voice's 3 s.
     assert len(events) == 1 and said == []
 
@@ -270,7 +271,7 @@ async def test_quiet_hours_keep_voice_quiet_and_not_events(hass: HomeAssistant) 
                      quiet_to=(now + timedelta(hours=1)).strftime("%H:%M"))
     events = _heard(hass, "home_assistant_latency")
     alerts.stall(SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(events) == 1 and said == []
 
 
@@ -282,29 +283,114 @@ def test_quiet_hours_across_midnight(at: str, expected: bool) -> None:
 
 
 async def test_a_kind_is_spoken_at_most_once_in_the_minutes_chosen(hass: HomeAssistant, monkeypatch) -> None:
-    """With no limit every one is spoken; with one, those held back are
-    counted into the next (rule NOTE-06)."""
+    """With a limit, those held back are counted into the next (rule
+    NOTE-06)."""
     said = _speaking(hass)
     clock = [1000.0]
     monkeypatch.setattr("custom_components.latency_sentinel.alerts.time.monotonic", lambda: clock[0])
-    alerts = _voiced(hass, speakers=["assist_satellite.hall"])
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"], speak_every_minutes=10)
     stall = SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause(None, None, (), 1))
+    alerts.stall(stall)
+    await hass.async_block_till_done(wait_background_tasks=True)
     for _ in range(2):
-        alerts.stall(stall)
-    await hass.async_block_till_done()
-    assert len(said) == 2
-    said.clear()
-    alerts.settings["speak_every_minutes"] = 10
-    alerts._last_spoken.clear()
-    for _ in range(3):
         alerts.stall(stall)
     clock[0] += 601
     alerts.stall(stall)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [data["message"] for _, data in said] == [
         "Home Assistant froze for 4.0 seconds.",
         "Home Assistant froze for 4.0 seconds. And 2 more since.",
     ]
+
+
+async def test_a_storm_is_said_one_at_a_time(hass: HomeAssistant) -> None:
+    """With no limit, 2,000 slow answers at once are not 2,000
+    announcements: what comes while one is spoken waits, and the newest is
+    said with how many more (rule NOTE-06). Every event still fires."""
+    gate = asyncio.Event()
+    said: list[str] = []
+
+    async def slow(call) -> None:
+        said.append(call.data["message"])
+        await gate.wait()
+
+    hass.services.async_register("assist_satellite", "announce", slow)
+    hass.states.async_set("light.sink", "on", {"friendly_name": "Sink light"})
+    alerts = _alerts(hass, device_latency={"event": True, "voice": True})
+    alerts.settings.update(speakers=["assist_satellite.hall"], quiet_from="00:00", quiet_to="00:00")
+    events = _heard(hass, "device_latency")
+    for _ in range(2000):
+        alerts.answer(_answer(4000))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert said == ["Sink light took 4.0 seconds."]
+    gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert said == ["Sink light took 4.0 seconds.", "Sink light took 4.0 seconds. And 1998 more since."]
+    assert len(events) == 2000
+
+
+async def test_a_speaker_that_never_answers_is_given_up_on(hass: HomeAssistant, monkeypatch) -> None:
+    monkeypatch.setattr("custom_components.latency_sentinel.alerts.SPEAK_TIMEOUT_SECONDS", 0.05)
+
+    async def hang(call) -> None:
+        await asyncio.Event().wait()
+
+    hass.services.async_register("assist_satellite", "announce", hang)
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"])
+    for _ in range(50):
+        alerts.stall(SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
+    await asyncio.sleep(0.3)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    # The first, then the 49 that waited, said as one: both given up on.
+    assert alerts.spoken_failed == 2 and not alerts._speaking
+
+
+async def test_never_spoken_while_home_assistant_goes_down(hass: HomeAssistant) -> None:
+    said = _speaking(hass)
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"], suppress_restarts=False)
+    events = _heard(hass, "home_assistant_latency")
+    hass.set_state(CoreState.stopping)
+    alerts.stall(SimpleNamespace(seconds=9.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
+    hass.set_state(CoreState.running)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    # The box unticked lets the event through, never the voice.
+    assert len(events) == 1 and said == []
+
+
+async def test_one_answer_is_said_once(hass: HomeAssistant) -> None:
+    """Device and Combined both passing for one answer are one sentence,
+    and both events (rule NOTE-06)."""
+    said = _speaking(hass)
+    hass.states.async_set("light.sink", "on", {"friendly_name": "Sink Lights"})
+    alerts = _alerts(hass, device_latency={"event": True, "voice": True}, combined_latency={"event": True, "voice": True})
+    alerts.settings.update(speakers=["assist_satellite.hall"], quiet_from="00:00", quiet_to="00:00")
+    device, combined = _heard(hass, "device_latency"), _heard(hass, "combined_latency")
+    alerts.answer(_answer(6100, home_ms=100))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [data["message"] for _, data in said] == ["Sink Lights took 6.2 seconds, 6.1 of it the device."]
+    assert len(device) == len(combined) == 1
+
+
+async def test_a_called_script_is_told_through_its_caller(hass: HomeAssistant) -> None:
+    alerts = _alerts(hass, automations_delayed={"event": True})
+    alerts.normals["automations_delayed"]["script.inner"] = normals.fit(LIGHT)
+    heard = _heard(hass, "automations_delayed")
+    for entity_id, called_by in (("script.inner", "automation.hall"), ("automation.hall", None)):
+        alerts.run(SimpleNamespace(entity_id=entity_id, name=entity_id, own_seconds=4.0, delayed_by=[], delaying=[],
+                                   held=[], called_by=called_by))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [e["entity_id"] for e in heard] == ["automation.hall"]
+
+
+async def test_a_backup_never_said_to_end_stops_holding_alerts(hass: HomeAssistant, monkeypatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("custom_components.latency_sentinel.alerts.time.monotonic", lambda: clock[0])
+    alerts = _alerts(hass)
+    alerts.backing_up = True
+    assert alerts.backing_up
+    clock[0] += 2 * 3600 + 1
+    assert not alerts.backing_up
 
 
 async def test_its_own_speaking_is_never_told(hass: HomeAssistant) -> None:
@@ -317,9 +403,10 @@ async def test_its_own_speaking_is_never_told(hass: HomeAssistant) -> None:
     alerts.settings["kinds"]["command_latency"].update(event=True)
     commands = _heard(hass, "command_latency")
     alerts.stall(SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
+    await hass.async_block_till_done(wait_background_tasks=True)
     alerts.command(SimpleNamespace(entity_id="media_player.kitchen", held_ms=12800, held_by="esphome", who=""))
     alerts.command(SimpleNamespace(entity_id="light.porch", held_ms=1500, held_by="hue", who="person"))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert [e["entity_id"] for e in commands] == ["light.porch"]
 
 
@@ -330,5 +417,32 @@ async def test_a_speaker_that_fails_never_stops_the_watch(hass: HomeAssistant) -
     hass.services.async_register("assist_satellite", "announce", broken)
     alerts = _voiced(hass, speakers=["assist_satellite.hall"])
     alerts.stall(SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause(None, None, (), 1)))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert alerts.spoken_failed == 1
+
+
+async def test_the_test_alert_says_each_speakers_result(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Send Test Alert speaks whatever On and the quiet hours say, fires
+    its own event, and answers for each speaker (rule NOTE-07)."""
+    said = _speaking(hass)
+    hass.states.async_set("assist_satellite.hall", "idle", {"friendly_name": "Hall voice"})
+    hass.states.async_set("media_player.kitchen", "idle", {"friendly_name": "Kitchen speaker"})
+    watch = loaded_entry.runtime_data
+    chosen = announcements.defaults()
+    chosen.update(speakers=["assist_satellite.hall", "media_player.kitchen"], quiet_from="00:00", quiet_to="23:59")
+    watch.alerts.settings = chosen
+    tests = _heard(hass, "test")
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "latency_sentinel/announcements/test"})
+    reply = await client.receive_json()
+    assert reply["success"], reply
+    assert reply["result"]["speakers"] == [
+        {"entity_id": "assist_satellite.hall", "name": "Hall voice", "spoke": True, "why": None},
+        {"entity_id": "media_player.kitchen", "name": "Kitchen speaker", "spoke": False, "why": "no text-to-speech engine"},
+    ]
+    assert said == [("assist_satellite.announce", {"entity_id": "assist_satellite.hall",
+                                                    "message": "This is a test alert from Latency Sentinel."})]
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert tests == [{"speakers": ["assist_satellite.hall", "media_player.kitchen"], "engine": ""}]
+    # A test is never counted as a failed alert, nor as spoken.
+    assert watch.alerts.spoken_failed == 0 and watch.alerts.spoken == {}
