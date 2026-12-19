@@ -28,11 +28,13 @@ from __future__ import annotations
 import copy
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import probatio as vol
+from homeassistant.util import dt as dt_util
 
 from .normals import Normal
 
@@ -68,6 +70,8 @@ LEARNED = frozenset(kind.key for kind in KINDS if kind.learned)
 # than -100 % reads as -100 %.
 THRESHOLD_RANGE = (0.1, 300.0)
 PERCENT_LOWEST = -100.0
+# The most speakers one alert is spoken on.
+SPEAKERS_MOST = 50
 # The longest a kind can be kept quiet after it is spoken: a day.
 SPEAK_EVERY_MOST = 1440
 # How many of yesterday's times that stood out are listed for each kind.
@@ -109,8 +113,22 @@ def _time(value: Any) -> str:
     return text
 
 
+def quiet(now: datetime, quiet_from: str, quiet_to: str) -> bool:
+    """Whether a local time falls in the quiet hours, across midnight too.
+    The same time at both ends means no quiet hours."""
+    at = now.strftime("%H:%M")
+    if quiet_from == quiet_to:
+        return False
+    if quiet_from < quiet_to:
+        return quiet_from <= at < quiet_to
+    return at >= quiet_from or at < quiet_to
+
+
 def _percent(value: Any) -> float:
-    """A percentage, any finite number; below PERCENT_LOWEST reads as it."""
+    """A percentage, any finite number; below PERCENT_LOWEST reads as it.
+    A true or false is not a number."""
+    if isinstance(value, bool):
+        raise vol.Invalid("expected a number")
     number = float(value)
     if not math.isfinite(number):
         raise vol.Invalid("expected a number")
@@ -129,7 +147,10 @@ _KIND = vol.Schema({
 })
 SCHEMA = vol.Schema({
     vol.Required("on"): bool,
-    vol.Required("speakers"): [vol.All(str, vol.Match(r"^(media_player|assist_satellite)\.[a-z0-9_]+$"))],
+    vol.Required("speakers"): vol.All(
+        [vol.All(str, vol.Match(r"^(media_player|assist_satellite)\.[a-z0-9_]+$"))],
+        vol.Length(max=SPEAKERS_MOST), lambda chosen: list(dict.fromkeys(chosen)),
+    ),
     vol.Required("quiet_from"): _time,
     vol.Required("quiet_to"): _time,
     vol.Required("suppress_restarts"): bool,
@@ -190,55 +211,68 @@ def counts_sync(
     connection: Any, day: str, chosen: dict[str, Any], normals: dict[str, dict[str, Normal]] | None = None
 ) -> dict[str, dict[str, Any]]:
     """How often each kind would have fired on `day`, at the thresholds
-    chosen, from the rows kept: an event's count and a voice's count. A
-    kind without a threshold has one count for both. A learned kind is
+    chosen, from the rows kept: an event's count and a voice's count,
+    each out of the times judged (rule NOTE-03). A learned kind is
     counted against each one's alert floor from `normals`, and lists what
-    stood out at the event's percentage (rule NOTE-04)."""
+    stood out at the event's percentage (rule NOTE-04). A voice's count
+    leaves out what fell in the quiet hours (rule NOTE-06)."""
     kinds = chosen["kinds"]
     normals = normals or {}
     found: dict[str, dict[str, Any]] = {}
 
-    every_stall = 0 if chosen.get("suppress_restarts") else 1
+    def heard(at: str) -> bool:
+        """Whether a time outside the quiet hours, so it would be spoken."""
+        try:
+            local = dt_util.as_local(datetime.fromisoformat(at))
+        except (TypeError, ValueError):
+            return True
+        return not quiet(local, chosen["quiet_from"], chosen["quiet_to"])
 
-    def over(sql: str, seconds: float | None, scale: float = 1.0) -> int | None:
-        if seconds is None:
-            return None
-        return int(connection.execute(sql, {"day": day, "over": seconds * scale, "all": every_stall}).fetchone()[0])
+    def by_seconds(key: str, rows: list[tuple[str, float]]) -> dict[str, Any]:
+        settings = kinds[key]
+        counted: dict[str, Any] = {"of": len(rows)}
+        for side in ("event", "voice"):
+            over = settings[f"{side}_over"]
+            counted[side] = None if over is None else sum(
+                1 for at, seconds in rows if seconds >= over and (side == "event" or heard(at))
+            )
+        return counted
 
-    for key, sql, scale in (
-        ("home_assistant_latency",
-         "SELECT COUNT(*) FROM stalls WHERE local_date = :day AND seen_by != 'workers'"
-         " AND (during_start_up = 0 OR :all = 1) AND seconds >= :over", 1.0),
-        ("command_latency", "SELECT COUNT(*) FROM commands WHERE local_date = :day AND held_ms >= :over", 1000.0),
-    ):
-        found[key] = {
-            "event": over(sql, kinds[key]["event_over"], scale),
-            "voice": over(sql, kinds[key]["voice_over"], scale),
-        }
+    stalls = [
+        (at, seconds) for at, seconds, start_up in connection.execute(
+            "SELECT ended_utc, seconds, during_start_up FROM stalls WHERE local_date = ? AND seen_by != 'workers'",
+            (day,),
+        )
+        if not (start_up and chosen.get("suppress_restarts"))
+    ]
+    found["home_assistant_latency"] = by_seconds("home_assistant_latency", stalls)
+    found["command_latency"] = by_seconds("command_latency", [
+        (at, held / 1000) for at, held in connection.execute(
+            "SELECT sent_utc, held_ms FROM commands WHERE local_date = ?", (day,)
+        )
+    ])
     for key, sql in (
         ("device_latency",
-         "SELECT entity_id, device_ms / 1000.0 FROM answers WHERE local_date = ? AND device_ms > 0"),
+         "SELECT sent_utc, entity_id, device_ms / 1000.0 FROM answers WHERE local_date = ? AND device_ms > 0"),
         ("combined_latency",
-         "SELECT entity_id, (home_ms + device_ms) / 1000.0 FROM answers WHERE local_date = ? AND device_ms > 0"),
+         "SELECT sent_utc, entity_id, (home_ms + device_ms) / 1000.0 FROM answers"
+         " WHERE local_date = ? AND device_ms > 0"),
+        # A script another run called is told through that run (rule NOTE-05).
         ("automations_delayed",
-         "SELECT entity_id, own_seconds FROM automation_runs WHERE local_date = ? AND own_seconds > 0"),
+         "SELECT started_utc, entity_id, own_seconds FROM automation_runs"
+         " WHERE local_date = ? AND own_seconds > 0 AND called_by IS NULL"),
     ):
-        found[key] = _learned_counts(connection.execute(sql, (day,)), normals.get(key, {}), kinds[key])
-    delaying = []
-    for (held,) in connection.execute(
-        "SELECT held FROM automation_runs WHERE local_date = ? AND delaying != '[]'", (day,)
-    ):
-        delaying.append(own_hold(_loads(held)))
-    found["automations_delaying"] = {
-        side: (None if kinds["automations_delaying"][f"{side}_over"] is None
-               else sum(1 for held in delaying if held >= kinds["automations_delaying"][f"{side}_over"]))
-        for side in ("event", "voice")
-    }
-    for key, event_kind in (("slow_updates", "updates_slow"),):
-        count = int(connection.execute(
-            "SELECT COUNT(*) FROM events WHERE local_date = ? AND kind = ?", (day, event_kind)
-        ).fetchone()[0])
-        found[key] = {"event": count, "voice": count}
+        found[key] = _learned_counts(connection.execute(sql, (day,)), normals.get(key, {}), kinds[key], heard)
+    found["automations_delaying"] = by_seconds("automations_delaying", [
+        (at, own_hold(_loads(held)) if delaying != "[]" else 0.0)
+        for at, held, delaying in connection.execute(
+            "SELECT started_utc, held, delaying FROM automation_runs WHERE local_date = ?", (day,)
+        )
+    ])
+    changes = connection.execute(
+        "SELECT at_utc FROM events WHERE local_date = ? AND kind IN ('updates_slow', 'updates_usual_pace')", (day,)
+    ).fetchall()
+    found["slow_updates"] = {"event": len(changes), "voice": sum(1 for (at,) in changes if heard(at)), "of": None}
     return found
 
 
@@ -259,17 +293,21 @@ def own_hold(held: list[Any]) -> float:
     )
 
 
-def _learned_counts(rows: Any, normals: dict[str, Normal], kind: dict[str, Any]) -> dict[str, Any]:
-    """Counts against each one's own alert floor, and the times that stood
-    out at the event's percentage, longest first."""
-    counts = {"event": 0, "voice": 0}
+def _learned_counts(
+    rows: Any, normals: dict[str, Normal], kind: dict[str, Any], heard: Callable[[str], bool]
+) -> dict[str, Any]:
+    """Counts against each one's own alert floor, out of the times judged,
+    and the times that stood out at the event's percentage, longest
+    first."""
+    counts = {"event": 0, "voice": 0, "of": 0}
     stood_out: list[dict[str, Any]] = []
-    for key, seconds in rows:
+    for at, key, seconds in rows:
         normal = normals.get(key)
         if normal is None or seconds is None:
             continue
+        counts["of"] += 1
         for side in ("event", "voice"):
-            if seconds >= normal.alert_floor(kind[f"{side}_percent"] or 0.0):
+            if seconds >= normal.alert_floor(kind[f"{side}_percent"] or 0.0) and (side == "event" or heard(at)):
                 counts[side] += 1
         floor = normal.alert_floor(kind["event_percent"] or 0.0)
         if seconds >= floor:

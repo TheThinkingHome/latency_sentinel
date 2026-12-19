@@ -72,6 +72,7 @@ def async_register_dashboard_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe_changes)
     websocket_api.async_register_command(hass, ws_announcements)
     websocket_api.async_register_command(hass, ws_save_announcements)
+    websocket_api.async_register_command(hass, ws_test_announcement)
     websocket_api.async_register_command(hass, ws_settings)
     websocket_api.async_register_command(hass, ws_save_settings)
 
@@ -420,6 +421,23 @@ async def ws_save_announcements(
         entry, options={**entry.options, announcements.CONF_ANNOUNCEMENTS: chosen}
     )
     connection.send_result(msg["id"], await _announcements_reply(hass, watch, chosen))
+
+
+@websocket_api.websocket_command({"type": "latency_sentinel/announcements/test"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_test_announcement(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Send Test Alert (rule NOTE-07): said on the speakers kept, fired as
+    its own event, and each speaker's result sent back."""
+    watch = _watch(hass)
+    if watch is None:
+        _not_loaded(connection, msg["id"])
+        return
+    connection.send_result(msg["id"], await watch.alerts.async_test())
 
 
 @websocket_api.require_admin

@@ -33,8 +33,8 @@ Speaking is sent to Home Assistant and never waited for.
 
 from __future__ import annotations
 
+import asyncio
 import time
-from datetime import datetime
 from typing import Any
 
 from homeassistant.core import Context, CoreState, HomeAssistant, callback
@@ -42,6 +42,7 @@ from homeassistant.loader import async_get_loaded_integration
 from homeassistant.util import dt as dt_util
 
 from . import announcements
+from .announcements import quiet
 from .const import DOMAIN, LOGGER
 from .normals import Normal
 
@@ -50,6 +51,15 @@ EVENT_PREFIX = f"{DOMAIN}_"
 # are its own announcement's.
 SPOKEN_SECONDS = 120
 SIDES = ("event", "voice")
+# A speaker that has not finished in this long is given up on.
+SPEAK_TIMEOUT_SECONDS = 30
+# A backup Home Assistant never said had ended stops holding alerts back
+# after this long.
+BACKUP_HOLDS_AT_MOST_SECONDS = 2 * 3600
+# Never spoken while Home Assistant is going down, whatever the boxes say.
+GOING_DOWN = frozenset({CoreState.stopping, CoreState.final_write, CoreState.stopped, CoreState.not_running})
+TEST_EVENT = f"{EVENT_PREFIX}test"
+TEST_WORDS = "This is a test alert from Latency Sentinel."
 
 
 def event_type(kind: str) -> str:
@@ -60,17 +70,6 @@ def event_type(kind: str) -> str:
 def seconds_words(seconds: float) -> str:
     """Seconds as spoken: one decimal from a second, two below."""
     return f"{seconds:.1f}" if seconds >= 1 else f"{seconds:.2f}"
-
-
-def quiet(now: datetime, quiet_from: str, quiet_to: str) -> bool:
-    """Whether a local time falls in the quiet hours, across midnight too.
-    The same time at both ends means no quiet hours."""
-    at = now.strftime("%H:%M")
-    if quiet_from == quiet_to:
-        return False
-    if quiet_from < quiet_to:
-        return quiet_from <= at < quiet_to
-    return at >= quiet_from or at < quiet_to
 
 
 @callback
@@ -92,7 +91,7 @@ class Alerts:
         # Each learned kind's normals, by entity, from yesterday.
         self.normals: dict[str, dict[str, Normal]] = {}
         self.normals_from: str | None = None
-        self.backing_up = False
+        self._backup_since: float | None = None
         self.fired: dict[str, int] = {}
         self.spoken: dict[str, int] = {}
         self.spoken_failed = 0
@@ -101,7 +100,22 @@ class Alerts:
         self._held_back: dict[str, int] = {}
         # Each speaker spoken on, and when.
         self._spoken_on: dict[str, float] = {}
+        # One announcement at a time; what comes meanwhile waits, and is
+        # said as the newest with how many more (rule NOTE-06).
+        self._speaking = False
+        self._waiting: list[str] = []
         self.processor_seconds = 0.0
+
+    @property
+    def backing_up(self) -> bool:
+        """Whether Home Assistant is making a backup, for at most
+        BACKUP_HOLDS_AT_MOST_SECONDS."""
+        since = self._backup_since
+        return since is not None and time.monotonic() - since < BACKUP_HOLDS_AT_MOST_SECONDS
+
+    @backing_up.setter
+    def backing_up(self, value: bool) -> None:
+        self._backup_since = time.monotonic() if value else None
 
     # ------------------------------------------------------------ deciding
 
@@ -149,12 +163,15 @@ class Alerts:
         settings = self._kind(kind)
         return [side for side in SIDES if settings and settings.get(side)]
 
-    def _tell(self, kind: str, sides: list[str], data: dict[str, Any], words: str) -> None:
+    def _tell(self, kind: str, sides: list[str], data: dict[str, Any], words: str, speak: bool = True) -> bool:
+        """Fire the event and speak, as chosen; whether the voice side
+        passed."""
         if "event" in sides:
             self.fired[kind] = self.fired.get(kind, 0) + 1
             self.hass.bus.async_fire(event_type(kind), data)
-        if "voice" in sides:
+        if "voice" in sides and speak:
             self._speak(kind, words)
+        return "voice" in sides
 
     def _own(self, entity_id: str) -> bool:
         """Whether a command or answer is Latency Sentinel's own speaking."""
@@ -162,8 +179,10 @@ class Alerts:
         return spoken is not None and time.monotonic() - spoken < SPOKEN_SECONDS
 
     def _name(self, entity_id: str) -> str:
+        """The name Home Assistant shows, never the entity id where it has
+        one."""
         state = self.hass.states.get(entity_id)
-        return str(state.attributes.get("friendly_name") or entity_id) if state is not None else entity_id
+        return state.name if state is not None else entity_id
 
     def _integration_name(self, domain: str) -> str:
         try:
@@ -174,12 +193,13 @@ class Alerts:
     # ------------------------------------------------------------ speaking
 
     def _speak(self, kind: str, words: str) -> None:
-        """Say it on each speaker ticked, outside the quiet hours, at most
-        once in the minutes chosen; one held back is counted into the next
-        (rule NOTE-06)."""
+        """Say it on each speaker ticked, outside the quiet hours and never
+        while Home Assistant goes down, at most once in the minutes chosen;
+        one held back is counted into the next (rule NOTE-06)."""
         chosen = self.settings
-        speakers = list(chosen.get("speakers") or [])
-        if not speakers or quiet(dt_util.now(), chosen["quiet_from"], chosen["quiet_to"]):
+        if not chosen.get("speakers") or self.hass.state in GOING_DOWN:
+            return
+        if quiet(dt_util.now(), chosen["quiet_from"], chosen["quiet_to"]):
             return
         now = time.monotonic()
         every = (chosen.get("speak_every_minutes") or 0) * 60
@@ -192,28 +212,85 @@ class Alerts:
             words = f"{words} And {held} more since."
         self._last_spoken[kind] = now
         self.spoken[kind] = self.spoken.get(kind, 0) + 1
-        satellites = [one for one in speakers if one.startswith("assist_satellite.")]
-        players = [one for one in speakers if one.startswith("media_player.")]
-        engine = chosen.get("speak_with") or next((one["entity_id"] for one in speech_engines(self.hass)), "")
-        if not engine:
-            players = []
-        for one in (*satellites, *players):
-            self._spoken_on[one] = now
-        context = Context()
-        if satellites:
-            self._send("assist_satellite", "announce", {"entity_id": satellites, "message": words}, context)
-        if players:
-            self._send("tts", "speak", {"entity_id": engine, "media_player_entity_id": players, "message": words}, context)
+        self._say(words)
 
-    def _send(self, domain: str, service: str, data: dict[str, Any], context: Context) -> None:
-        async def call() -> None:
-            try:
-                await self.hass.services.async_call(domain, service, data, blocking=True, context=context)
-            except Exception:  # noqa: BLE001 - a speaker that cannot speak never stops the watch
-                self.spoken_failed += 1
-                LOGGER.debug("Could not speak an alert with %s.%s", domain, service, exc_info=True)
+    def _say(self, words: str) -> None:
+        """One announcement at a time: what comes while one is spoken waits
+        for it, and the newest is said with how many more came."""
+        if self._speaking:
+            self._waiting.append(words)
+            return
+        self._speaking = True
+        self.hass.async_create_background_task(self._async_say(words), f"{DOMAIN} speak")
 
-        self.hass.async_create_background_task(call(), f"{DOMAIN} speak")
+    async def _async_say(self, words: str) -> None:
+        try:
+            await asyncio.gather(*(
+                self._async_one(entity_id, words, failed_count=True) for entity_id in self._speakers()
+            ))
+        finally:
+            self._speaking = False
+            if self._waiting and self.hass.state not in GOING_DOWN:
+                waited, self._waiting = self._waiting, []
+                more = len(waited) - 1
+                self._say(f"{waited[-1]} And {more} more since." if more else waited[-1])
+            self._waiting = []
+
+    def _speakers(self) -> list[str]:
+        """The speakers ticked that can speak: a media player only when
+        there is an engine to speak with."""
+        engine = self._engine()
+        return [
+            one for one in self.settings.get("speakers") or ()
+            if one.startswith("assist_satellite.") or (engine and one.startswith("media_player."))
+        ]
+
+    def _engine(self) -> str:
+        return self.settings.get("speak_with") or next(
+            (one["entity_id"] for one in speech_engines(self.hass)), ""
+        )
+
+    async def _async_one(self, entity_id: str, words: str, failed_count: bool) -> str | None:
+        """Speak on one speaker; None when it spoke, else why it could not."""
+        self._spoken_on[entity_id] = time.monotonic()
+        if entity_id.startswith("assist_satellite."):
+            domain, service, data = "assist_satellite", "announce", {"entity_id": entity_id, "message": words}
+        else:
+            engine = self._engine()
+            if not engine:
+                return "no text-to-speech engine"
+            domain, service, data = "tts", "speak", {
+                "entity_id": engine, "media_player_entity_id": entity_id, "message": words,
+            }
+        try:
+            async with asyncio.timeout(SPEAK_TIMEOUT_SECONDS):
+                await self.hass.services.async_call(domain, service, data, blocking=True, context=Context())
+        except TimeoutError:
+            why = f"no answer in {SPEAK_TIMEOUT_SECONDS} seconds"
+        except Exception as err:  # noqa: BLE001 - a speaker that cannot speak never stops the watch
+            LOGGER.debug("Could not speak on %s", entity_id, exc_info=True)
+            why = str(err) or type(err).__name__
+        else:
+            return None
+        if failed_count:
+            self.spoken_failed += 1
+        return why
+
+    async def async_test(self) -> dict[str, Any]:
+        """The Send Test Alert button (rule NOTE-07): said on each speaker
+        ticked, whatever the On switch, the quiet hours or the minutes say,
+        and fired as its own event; each speaker's result."""
+        speakers = list(self.settings.get("speakers") or ())
+        engine = self._engine()
+        self.hass.bus.async_fire(TEST_EVENT, {"speakers": speakers, "engine": engine})
+        results = await asyncio.gather(*(self._async_one(one, TEST_WORDS, failed_count=False) for one in speakers))
+        return {
+            "engine": engine,
+            "speakers": [
+                {"entity_id": one, "name": self._name(one), "spoke": why is None, "why": why}
+                for one, why in zip(speakers, results, strict=True)
+            ],
+        }
 
     # ------------------------------------------------------------- hearing
 
@@ -226,15 +303,13 @@ class Alerts:
             device = answer.device_ms / 1000
             combined = (answer.home_ms + answer.device_ms) / 1000
             name = self._name(answer.entity_id)
-            for kind, seconds, words in (
-                ("device_latency", device, f"{name} took {seconds_words(device)} seconds."),
-                ("combined_latency", combined,
-                 f"{name} took {seconds_words(combined)} seconds, Home Assistant and the device together."),
-            ):
+            voiced: list[str] = []
+            for kind, seconds in (("device_latency", device), ("combined_latency", combined)):
                 found = self._over_floor(kind, answer.entity_id, seconds)
                 if found is not None:
                     sides, floor, normal = found
-                    self._tell(kind, sides, {
+                    # Spoken once below, whichever passed.
+                    if self._tell(kind, sides, {
                         "entity_id": answer.entity_id,
                         "name": name,
                         "seconds": round(seconds, 3),
@@ -243,7 +318,18 @@ class Alerts:
                         "alert_floor_seconds": round(floor, 3),
                         "typical_seconds": round(normal.typical, 3),
                         "sent_by": answer.who,
-                    }, words)
+                    }, "", speak=False):
+                        voiced.append(kind)
+            # One answer is said once: both passing, the whole time and the
+            # device's part of it (rule NOTE-06).
+            if voiced == ["device_latency", "combined_latency"]:
+                self._speak("combined_latency",
+                            f"{name} took {seconds_words(combined)} seconds, {seconds_words(device)} of it the device.")
+            elif voiced == ["device_latency"]:
+                self._speak("device_latency", f"{name} took {seconds_words(device)} seconds.")
+            elif voiced == ["combined_latency"]:
+                self._speak("combined_latency",
+                            f"{name} took {seconds_words(combined)} seconds, Home Assistant and the device together.")
         self.processor_seconds += time.perf_counter() - started
 
     @callback
@@ -285,7 +371,9 @@ class Alerts:
         alert floor, and Delaying Others, by the longest stall its own
         step caused."""
         started = time.perf_counter()
-        found = self._over_floor("automations_delayed", run.entity_id, run.own_seconds)
+        # A script another run called is told through that run, whose time
+        # holds it, so one slow moment is told once (rule NOTE-05).
+        found = None if run.called_by else self._over_floor("automations_delayed", run.entity_id, run.own_seconds)
         if found is not None:
             sides, floor, normal = found
             self._tell("automations_delayed", sides, {
@@ -332,6 +420,7 @@ class Alerts:
             "fired_since_start": dict(self.fired),
             "spoken_since_start": dict(self.spoken),
             "spoken_held_back": dict(self._held_back),
+            "waiting_to_be_spoken": len(self._waiting),
             "speaking_failed": self.spoken_failed,
             "processor_seconds": round(self.processor_seconds, 6),
         }
