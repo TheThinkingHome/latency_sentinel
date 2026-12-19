@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 19 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -216,3 +216,12 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Read when opened; a save's reply is the page as saved.** Never redrawn by a live refresh, so nothing typed is drawn over, and no timer runs. Admins only, as the whole page is (rule [DASH-01](#dash-01-a-sidebar-page-for-admins)).
 
 *Proof:* [`test_settings_page.py`](../tests/test_settings_page.py), [`check_settings_page.js`](../tools/panel_checks/check_settings_page.js), [`check_frame.js`](../tools/panel_checks/check_frame.js).
+
+### DASH-23 Automations That Cannot Be Timed
+
+**The Automations view names each automation Home Assistant keeps no trace of, those written in YAML with no `id`, with a link to how to give one an id.** Latency Sentinel times an automation from its trace, and Home Assistant keeps none for an automation without an id, so its runs are missing from the view without a word. Found on a tester's gate package, 19 December 2026: none of its 10 automations had an id, so none was timed and their commands had no sender. James: "can we give them an ID and then document this in the wiki".
+- **Which:** each automation with no entry in the entity registry, the mark of one with no id, read when the view asks; scripts always have one.
+- **What it says:** "2 automations can't be timed because they have no id: Car Record and Gate Clock." and the link "How to give an automation an id", to the wiki's Late Automations page. Past ten names, the first ten and how many more. Shown whether or not anything ran in the period.
+
+*Proof:* [`test_untimed_automations.py`](../tests/test_untimed_automations.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
