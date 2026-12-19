@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.8 (2026-12-18)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.8 (2026-12-19)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -255,6 +255,13 @@ function expand(reply) {
   }));
   return reply;
 }
+// Names in a sentence: "A", "A and B", "A, B and C"; past ten, the
+// first ten and how many more.
+function wordsList(names) {
+  const shown = names.length > 10 ? [...names.slice(0, 10), `${names.length - 10} more`] : names;
+  return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+}
+
 const thousands = (n) => n.toLocaleString("en-US");
 
 function plural(count, one, many) {
@@ -303,6 +310,8 @@ const DEVICE_SORTS = {
 };
 // How long the bar's note stays (rule DASH-12).
 const NOTE_SECONDS = 30;
+// The wiki section on giving an automation an id (rule DASH-23).
+const WIKI_NO_ID = "https://github.com/TheThinkingHome/latency_sentinel/wiki/Late-Automations#an-automation-is-missing";
 const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
 // The automation timing as the status tile says it, and its dot.
 const TIMING = {
@@ -313,6 +322,12 @@ const TIMING = {
 };
 
 // Each kind on the Alerts view: its title and what it is (rule NOTE-01).
+// Device and Combined Latency are timed by Device Sentinel: where it is
+// set up, which devices it times; where not, that it is needed and where
+// to get it (rule NOTE-02).
+const NEEDS_DEVICE_SENTINEL = new Set(["device_latency", "combined_latency"]);
+const DS_TIMES_URL = "https://github.com/TheThinkingHome/device_sentinel/wiki/Automation-Events#response-event";
+const DS_GET_URL = "https://my.home-assistant.io/redirect/hacs_repository/?owner=TheThinkingHome&repository=device_sentinel&category=integration";
 const ANNOUNCE_WORDS = {
   device_latency: ["Device Latency", "Latency caused by the device or its network."],
   command_latency: ["Command Latency", "Latency caused within Home Assistant while sending the command."],
@@ -513,6 +528,8 @@ const STYLE = `
   .announce .say { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   .announce .what { color: var(--secondary-text-color); font-size: 13px; }
   .announce .count { white-space: nowrap; }
+  .announce tr.unready .say { opacity: 0.45; }
+  .announce .timedby a { color: var(--primary-color); }
   .settingspage .setting { border-top: 1px solid var(--divider-color); padding: 6px 10px; }
   .settingspage .heading { background: none; border: 0; color: inherit; cursor: pointer;
     font-size: 16px; padding: 8px 0; display: flex; gap: 12px; align-items: baseline; width: 100%; text-align: left; }
@@ -1092,6 +1109,12 @@ class LatencySentinelPanel extends HTMLElement {
   _paintAutos() {
     const title = el("h2", {}, "Automations");
     const reply = this._autos;
+    // Automations written in YAML with no id leave no trace, so they are
+    // named here rather than missing without a word (rule DASH-23).
+    const untimed = reply && reply.untimed && reply.untimed.length ? el("p", { class: "note untimed" },
+      `${reply.untimed.length === 1 ? "1 automation can't" : `${thousands(reply.untimed.length)} automations can't`}`
+      + ` be timed because ${reply.untimed.length === 1 ? "it has" : "they have"} no id: ${wordsList(reply.untimed)}. `,
+      el("a", { href: WIKI_NO_ID, target: "_blank", rel: "noopener noreferrer" }, "How to give an automation an id")) : null;
     if (!reply) {
       this._autosBox.replaceChildren(title, el("p", { class: "muted" }, "Reading\u2026"));
       return;
@@ -1103,12 +1126,12 @@ class LatencySentinelPanel extends HTMLElement {
     const period = periodFor(reply);
     if (!reply.automations.length) {
       this._autosBox.replaceChildren(title, el("p", { class: "muted" }, reply.automation_timing === "off"
-        ? "Automation timing is off while monitoring is off." : `No automation or script ran ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`));
+        ? "Automation timing is off while monitoring is off." : `No automation or script ran ${period.none.replace(/^No stalls /, "").replace(/\.$/, "")}.`), ...(untimed ? [untimed] : []));
       return;
     }
     const summary = el("p", { class: "summary" },
       `${thousands(reply.runs_total)} runs, ${thousands(reply.stalled_runs)} held up by a stall or holding others up.`);
-    const notes = [];
+    const notes = untimed ? [untimed] : [];
     if (reply.automation_timing === "paused" || reply.automation_timing === "stalled runs only") {
       notes.push(el("p", { class: "note" }, reply.automation_timing === "paused"
         ? "Automation timing is paused by the budget, so runs since are not timed."
@@ -1441,18 +1464,31 @@ class LatencySentinelPanel extends HTMLElement {
         el("label", {}, box(chosen.suppress_backups, (s, on) => { s.suppress_backups = on; }, "Suppress alerts while Home Assistant makes a backup"),
           "Suppress alerts while Home Assistant makes a backup")));
     this._annCounts = {};
+    const dsReady = Boolean(reply.device_sentinel && reply.device_sentinel.ready);
+    const away = (words, href) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, words);
     const rows = reply.kinds.map((key) => {
       const kind = chosen.kinds[key];
       const [name, what] = ANNOUNCE_WORDS[key] || [key, ""];
+      const needsDs = NEEDS_DEVICE_SENTINEL.has(key);
       const side = (part, label) => {
         const over = kind[`${part}_over`];
-        return el("td", { "data-label": label === "event" ? "Event" : "Voice" }, el("span", { class: "say" },
+        const say = el("span", { class: "say" },
           box(kind[part], (s, on) => { s.kinds[key][part] = on; }, `${name}: ${label}`),
-          over === null ? "when it starts" : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]));
+          over === null ? "when it starts" : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]);
+        // Without Device Sentinel there is nothing to time, so the row
+        // stays but cannot be chosen.
+        if (needsDs && !dsReady) say.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+        return el("td", { "data-label": label === "event" ? "Event" : "Voice" }, say);
       };
       const count = el("td", { class: "count", "data-label": "Yesterday" });
       this._annCounts[key] = count;
-      return el("tr", {}, el("td", {}, name, el("div", { class: "what" }, what)), side("event", "event"), side("voice", "voice"), count);
+      const timedBy = !needsDs ? null : dsReady
+        ? el("div", { class: "what timedby" }, "Timed by Device Sentinel for the devices it can time. See the Response Event section of ",
+          away("Device Sentinel's Automation Events wiki", DS_TIMES_URL), ".")
+        : el("div", { class: "what timedby" }, "Needs Device Sentinel, which times how long each device takes to carry out a command. ",
+          away("Get Device Sentinel", DS_GET_URL));
+      return el("tr", needsDs && !dsReady ? { class: "unready" } : {},
+        el("td", {}, name, el("div", { class: "what" }, what), timedBy), side("event", "event"), side("voice", "voice"), count);
     });
     this._annBox.replaceChildren(title,
       el("p", { class: "muted" }, "Choose how Latency Sentinel sends its alerts: as an event your automations can use, spoken on a voice assistant, or both. Quiet hours apply to voice only."),
