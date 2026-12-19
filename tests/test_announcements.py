@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_announcements.py, Version: 0.0.8 (2026-12-18)
+# File: tests/test_announcements.py, Version: 0.0.8 (2026-12-19)
 
 """What the user chooses to be told: kept beside the other settings,
 read and saved from the dashboard without setting Latency Sentinel up
@@ -73,7 +73,7 @@ async def _ask(hass: HomeAssistant, hass_ws_client, message: dict) -> dict:
 async def test_the_view_reads_the_settings_and_the_voice_assistants(
     hass: HomeAssistant, loaded_entry, hass_ws_client
 ) -> None:
-    hass.states.async_set("media_player.kitchen", "idle", {"friendly_name": "Kitchen speaker"})
+    hass.states.async_set("media_player.kitchen", "idle", {"friendly_name": "Kitchen speaker", "supported_features": 1 << 20})
     hass.states.async_set("assist_satellite.hall", "idle", {"friendly_name": "Hall voice"})
     hass.states.async_set("light.porch", "on", {"friendly_name": "Porch"})
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
@@ -189,3 +189,31 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
     assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 3, "voice": 1}
     assert reply["result"]["counts"]["combined_latency"] == {"event": 1, "voice": 1}
     assert json.dumps(reply["result"]["counts"])
+
+
+async def test_what_can_speak_is_listed_with_two_alike_told_apart(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Voice assistants, and media players that take announcements; a
+    television that only plays media is left out. Two of one name get
+    their area, or their entity where they have none (rule NOTE-02)."""
+    from homeassistant.helpers import area_registry as ar  # noqa: PLC0415
+    from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+    announce, play = 1 << 20, 1 << 9
+    lounge = ar.async_get(hass).async_create("Lounge")
+    entities = er.async_get(hass)
+    for object_id in ("lounge_speaker", "office_speaker"):
+        entities.async_get_or_create("media_player", "demo", object_id, suggested_object_id=object_id)
+    entities.async_update_entity("media_player.lounge_speaker", area_id=lounge.id)
+    hass.states.async_set("media_player.lounge_speaker", "idle", {"friendly_name": "Speaker", "supported_features": announce})
+    hass.states.async_set("media_player.office_speaker", "idle", {"friendly_name": "Speaker", "supported_features": announce})
+    hass.states.async_set("media_player.tv", "idle", {"friendly_name": "TV", "supported_features": play})
+    hass.states.async_set("assist_satellite.hall", "idle", {"friendly_name": "Hall voice"})
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "latency_sentinel/announcements"})
+    reply = (await client.receive_json())["result"]
+    assert [(one["entity_id"], one["name"]) for one in reply["voice_assistants"]] == [
+        ("assist_satellite.hall", "Hall voice"),
+        ("media_player.lounge_speaker", "Speaker (Lounge)"),
+        ("media_player.office_speaker", "Speaker (office_speaker)"),
+    ]
+    assert reply["device_sentinel"]["ready"] is False

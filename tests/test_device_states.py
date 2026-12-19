@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-18)
+# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-19)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -610,9 +610,9 @@ def test_a_called_script_that_started_after_the_command_gives_it_no_step(hass: H
         return datetime.fromisoformat(f"2026-12-17T21:28:{text}+00:00")
 
     steps = [
-        (at("19.731500"), at("19.732045"), "sequence/2 step"),
-        (at("19.732045"), at("19.732580"), "sequence/3 input_text.set_value"),
-        (at("19.732580"), at("19.733700"), "sequence/4 input_text.set_value"),
+        (at("19.731500"), at("19.732030"), "sequence/2 step"),
+        (at("19.732030"), at("19.732560"), "sequence/3 input_text.set_value"),
+        (at("19.732560"), at("19.733700"), "sequence/4 input_text.set_value"),
         (at("19.733900"), at("19.734100"), "Parcel Box Loop: sequence/0 input_text.set_value"),
     ]
     # The manager's two texts, 0.5 ms apart: each keeps its own step.
@@ -624,9 +624,35 @@ def test_a_called_script_that_started_after_the_command_gives_it_no_step(hass: H
     )
     # The run's own steps keep their leeway: one stamped 3 ms after its
     # command still sent it; the called script's, 0.05 ms after, did not.
-    assert commands_module._step_that_sent(steps, at("19.729045"), "input_text.set_value") == (
+    assert commands_module._step_that_sent(steps, at("19.729030"), "input_text.set_value") == (
         "sequence/3 input_text.set_value"
     )
     assert commands_module._step_that_sent(steps, at("19.733850"), "input_text.set_value") == (
         "sequence/4 input_text.set_value"
+    )
+
+
+def test_each_alike_command_takes_the_step_that_had_started(hass: HomeAssistant) -> None:
+    """A tester's trace: the manager's two text steps began 0.32 ms apart,
+    each a moment before its own command. The first command, nearer the
+    second step's start than its own, keeps its own step."""
+    def at(text: str) -> datetime:
+        return datetime.fromisoformat(f"2026-12-19T12:30:{text}+00:00")
+
+    steps = [
+        (at("52.744041"), at("52.744199"), "sequence/2 step"),
+        (at("52.744199"), at("52.744522"), "sequence/3 input_text.set_value"),
+        (at("52.744522"), at("52.745009"), "sequence/4 input_text.set_value"),
+        (at("52.745009"), at("52.745330"), "sequence/5 step"),
+    ]
+    assert commands_module._step_that_sent(steps, at("52.744382"), "input_text.set_value") == (
+        "sequence/3 input_text.set_value"
+    )
+    assert commands_module._step_that_sent(steps, at("52.744724"), "input_text.set_value") == (
+        "sequence/4 input_text.set_value"
+    )
+    # Stamped after its command, as on the developer's house: the first
+    # alike step after the moment, within the leeway.
+    assert commands_module._step_that_sent(steps, at("52.744100"), "input_text.set_value") == (
+        "sequence/3 input_text.set_value"
     )
