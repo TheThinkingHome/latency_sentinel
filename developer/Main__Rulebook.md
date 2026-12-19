@@ -16,7 +16,7 @@
 
 ## Sections
 
-127 rules in all.
+128 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@
 | 03 | AUTO | Automations and Scripts | 11 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
 | 05 | CAUSE | Causes | 10 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
-| 06 | NOTE | Alerts | 5 | [Rulebook__06_NOTE_Announcements.md](Rulebook__06_NOTE_Announcements.md) |
+| 06 | NOTE | Alerts | 6 | [Rulebook__06_NOTE_Announcements.md](Rulebook__06_NOTE_Announcements.md) |
 | 07 | REP | Repairs | not yet written | |
 | 08 | CFG | Settings | 6 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
 | 09 | STOR | Storage | 12 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |

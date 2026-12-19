@@ -12,7 +12,7 @@ This section covers the alerts Latency Sentinel sends as latency happens: an eve
   - **Command Latency:** "Latency caused within Home Assistant while sending the command." The time a stall held the command inside Home Assistant, never how long the action ran: on James's house in the week to 18 December 2026 every command over 2 seconds was an announcement, a camera recording, a gate script, an update install or an email, and the longest hold was 0.86 seconds.
   - **Combined Latency:** "Latency caused within Home Assistant while sending the command and by the device executing it." The two added, for a command whose device answered, against that device's own alert floor.
   - **Home Assistant Latency:** "Latency caused when Home Assistant freezes, making everything wait until the freeze ends." A stall's length, pile-ups included; a wait for the workers is not a freeze (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)).
-  - **Automations & Scripts Delayed:** "Latency caused when something elsewhere in Home Assistant holds up an automation or script." The run's own time, against that automation's or script's own alert floor.
+  - **Automations & Scripts Delayed:** "Latency caused when an automation or script takes longer than its usual time." The run's own time, against that automation's or script's own alert floor, whatever held it. Its first wording, "when something elsewhere in Home Assistant holds up an automation or script", fit a threshold on the stall that held the run; with each run judged against its own normal (rule NOTE-04) it was changed to say how it fires (19 December 2026, 0.0.8l, James's "yes. build it." to the change offered).
   - **Automations & Scripts Delaying Others:** "Latency caused when one of the automation's or script's actions freezes Home Assistant, holding up everything else." The length of the longest stall the run's own step caused.
   - **Slow Updates:** "Latency caused when an integration takes longer than usual to update." No threshold: Latency Sentinel's own judgement against the integration's usual time. A failing update and the recorder falling behind cause no latency of their own and are not alerts; the dashboard still lists them.
 - **Thresholds:** one for the event and one for the voice (James, 17 December 2026: "seperate thresholds"). For Device, Combined and Delayed, a percentage of each one's alert floor, 0 % to begin with (rule NOTE-04). For the others, whose normal is no wait at all, 0.1 to 300 seconds: 1 second for the event and 3 for the voice to begin with.
@@ -24,7 +24,7 @@ This section covers the alerts Latency Sentinel sends as latency happens: an eve
 
 ### NOTE-02 The Alerts View
 
-**The dashboard's seventh view, "Alerts", at `/latency-sentinel/alerts`: the switch at the top, the voice assistants, the quiet hours and the restart and backup boxes, then a row for each kind with its title in Title Case, its detail in sentence case, its event and voice choices and thresholds, and its count yesterday.** It has no period chip. A change is kept 0.6 seconds after the last one and said in the bar; a threshold out of range is put back and not kept. The view is read when it is opened and never redrawn by a live refresh, so a box being changed is never lost.
+**The dashboard's seventh view, "Alerts", at `/latency-sentinel/alerts`: the switch at the top, the voice assistants, the engine a speaker speaks with and how often a kind may be spoken (rule NOTE-06), the quiet hours and the restart and backup boxes, then a row for each kind with its title in Title Case, its detail in sentence case, its event and voice choices and thresholds, and its count yesterday.** It has no period chip. A change is kept 0.6 seconds after the last one and said in the bar; a threshold out of range is put back and not kept. The view is read when it is opened and never redrawn by a live refresh, so a box being changed is never lost.
 - **What can speak:** every voice assistant (`assist_satellite`), and each media player that takes announcements; a television that only plays media is left out. Two of one name are told apart by their area, or failing that by their entity. James, 19 December 2026, after his house listed 15, three of them named "[LG] webOS TV OLED65C3PSA": "yes" to listing only what can speak, with the area where two names match.
 - **Device and Combined Latency are Device Sentinel's to time.** With Device Sentinel set up at a version the Devices view can read (rule [DASH-20](Rulebook__13_DASH_Dashboard.md)), each row carries a second line, "Timed by Device Sentinel for the devices it can time. See the Response Event section of Device Sentinel's Automation Events wiki.", linked to that section (James, 19 December 2026). Without it the rows stay, their boxes greyed and not to be chosen, and the line reads "Needs Device Sentinel, which times how long each device takes to carry out a command. Get Device Sentinel", linked to its page in the marketplace through Home Assistant. James, 19 December 2026: "I wouldn't leave them off. I would make the check boxes and # of seconds unselectible."
 
@@ -57,6 +57,24 @@ This section covers the alerts Latency Sentinel sends as latency happens: an eve
 - `latency_sentinel_automations_delaying`: `entity_id`, `name`, `seconds`, `caused_by`.
 - `latency_sentinel_slow_updates`: `integration`, `name`, `state` (`slow` when an integration's updates turn slow, `usual` when they come back), `seconds`, `usual_seconds`.
 
-Each check is a few comparisons on what Latency Sentinel has already measured, and its time is added to Latency Sentinel's own (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)). The diagnostics download lists how many of each kind have normals and how many events fired since the start. Voice comes in a later build.
+Each check is a few comparisons on what Latency Sentinel has already measured, and its time is added to Latency Sentinel's own (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)). The diagnostics download lists how many of each kind have normals, how many events fired and were spoken since the start, how many are held back and how many could not be spoken.
 
 *Proof:* [`test_alerts.py`](../tests/test_alerts.py).
+
+### NOTE-06 Spoken
+
+**Each kind whose Voice box is ticked and whose voice threshold or alert floor is passed is spoken on every voice assistant and speaker ticked under Speak On, outside the quiet hours, under the same On switch and the same boxes to suppress restarts and backups as the events.** A voice assistant announces it (`assist_satellite.announce`). A media player says it through the text-to-speech engine chosen under Speak With, the first there is by name to begin with; with none, only voice assistants speak, and the tab says so. What is said is short and plain:
+- Device Latency: "Sink Lights took 9.4 seconds." Combined: the same, then "Home Assistant and the device together."
+- Command Latency: "Home Assistant held Front Gate for 1.5 seconds."
+- Home Assistant Latency: "Home Assistant froze for 3.1 seconds, caused by Philips Hue." The integration by its name, or nothing after the seconds where the cause is not known.
+- Automations & Scripts Delayed: "Window Shades took 4.2 seconds." Delaying Others: "Window Shades froze Home Assistant for 1.4 seconds."
+- Slow Updates: "Weather updates are slow." and "Weather updates are back to their usual pace."
+- Seconds with one decimal from a second, two below.
+
+**How often:** "Speak each kind at most once every __ minutes", 0 to begin with, no limit, up to a day (James, 19 December 2026: "right now, no time limit, unless you put a configurable time limit on the dashboard."). One held back is counted into the next spoken, "And 2 more since." Events are never held back.
+
+**Its own speaking is never told.** A voice assistant can take 12 seconds to speak, and Latency Sentinel times that like any command (found on The Panorama, 12 December 2026: 12.8 and 7.7 seconds). So a command or answer of a speaker it spoke on in the last 120 seconds is neither fired nor spoken, or one alert would set off the next. It is still kept and shown.
+
+**Never waited for.** Speaking is sent to Home Assistant in the background; a speaker that cannot speak is counted in the diagnostics and never stops the watch.
+
+*Proof:* [`test_alerts.py`](../tests/test_alerts.py), [`check_announcements.js`](../tools/panel_checks/check_announcements.js).
