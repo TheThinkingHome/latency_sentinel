@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-18)
+// File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-19)
 // Panel checks: the Alerts view (rules NOTE-02, NOTE-03): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
@@ -43,6 +43,17 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("A kind with no threshold counts in the same words", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts") && !failing.querySelector('input[type="number"]'));
   const voices = [...view.querySelectorAll(".top label.voice")];
+  // Device and Combined Latency need Device Sentinel (rule NOTE-02).
+  const rowOf = (title) => [...view.querySelectorAll("tbody tr")].find((tr) => text(tr.children[0]).startsWith(title));
+  const device = rowOf("Device Latency");
+  check("Without Device Sentinel, its rows stay but cannot be chosen",
+    device && [...device.querySelectorAll("input")].every((i) => i.disabled)
+    && [...rowOf("Combined Latency").querySelectorAll("input")].every((i) => i.disabled)
+    && [...rowOf("Command Latency").querySelectorAll("input")].every((i) => !i.disabled));
+  check("And say Device Sentinel is needed, with where to get it",
+    text(device.querySelector(".timedby")) === "Needs Device Sentinel, which times how long each device takes to carry out a command. Get Device Sentinel"
+    && device.querySelector(".timedby a").getAttribute("href").includes("repository=device_sentinel"), text(device.querySelector(".timedby")));
+  check("Rows Device Sentinel doesn't time say nothing of it", !rowOf("Command Latency").querySelector(".timedby"));
   check("Each voice assistant by its friendly name, none chosen", voices.map((v) => text(v)).join("|") === "Hall voice|Kitchen speaker" && voices.every((v) => !v.querySelector("input").checked), voices.map((v) => text(v)));
   check("One set of quiet hours", view.querySelectorAll('.top input[type="time"]').length === 2 && view.querySelectorAll('tbody input[type="time"]').length === 0);
 
@@ -73,5 +84,16 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   opened.subscriptions[0].callback({ marker: 200 });
   await settle();
   check("A live refresh leaves the boxes as they are", view.querySelector('tbody input[type="number"]') === before && root.querySelector(".pane .announce") === view);
+
+  // With Device Sentinel set up: chosen as any other, with which devices
+  // it times.
+  const withDs = await open("full", { route: { prefix: "/latency-sentinel", path: "/alerts" }, change: {
+    announcements: (reply) => { reply.device_sentinel = { ready: true, version: "0.31.9" }; return reply; } } });
+  await settle();
+  const dsView = withDs.root.querySelector(".pane .announce");
+  const dsRow = [...dsView.querySelectorAll("tbody tr")].find((tr) => text(tr.children[0]).startsWith("Device Latency"));
+  check("With Device Sentinel, its rows can be chosen", [...dsRow.querySelectorAll("input")].every((i) => !i.disabled));
+  check("And say which devices it times", text(dsRow.querySelector(".timedby")) === "Timed by Device Sentinel for the devices it can time. See the Response Event section of Device Sentinel's Automation Events wiki."
+    && dsRow.querySelector(".timedby a").getAttribute("href").endsWith("/wiki/Automation-Events#response-event"), text(dsRow.querySelector(".timedby")));
   finish();
 })();

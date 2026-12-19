@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-18)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-19)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -324,7 +324,11 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client, monkey
     monkeypatch.setattr(figures, "async_device_sentinel", _ready)
     await _earlier_days(watch.database)
     # Two voice assistants to choose from (rule NOTE-02).
-    hass.states.async_set("media_player.kitchen_speaker", "idle", {"friendly_name": "Kitchen speaker"})
+    # A speaker that takes announcements is listed; a television that only
+    # plays media is not (rule NOTE-02).
+    hass.states.async_set("media_player.kitchen_speaker", "idle",
+                          {"friendly_name": "Kitchen speaker", "supported_features": 1 << 20})
+    hass.states.async_set("media_player.lounge_tv", "idle", {"friendly_name": "Lounge TV", "supported_features": 1 << 9})
     hass.states.async_set("assist_satellite.hall_voice", "idle", {"friendly_name": "Hall voice"})
     payloads["full"] = await _replies(hass, hass_ws_client, PERIODS, days=True)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)

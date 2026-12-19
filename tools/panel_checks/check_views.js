@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.8 (2026-12-17)
+// File: tools/panel_checks/check_views.js, Version: 0.0.8 (2026-12-19)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -45,6 +45,18 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Read when the view opens, for its period", opened.asked.includes("automations:today"), opened.asked);
   const autos = payloads.full.automations.today;
   check("How many runs, how many held up or holding", text(root.querySelector(".autos .summary")) === `${autos.runs_total} runs, ${autos.stalled_runs} held up by a stall or holding others up.`, text(root.querySelector(".autos .summary")));
+  check("No note when every automation has an id", !root.querySelector(".autos .untimed"));
+  // Automations with no id are named, with how to give them one (rule DASH-23).
+  const untimed = await open("full", { route: at("/automations"), change: {
+    automations: (reply) => { reply.untimed = ["Car Record", "Gate Clock"]; return reply; } } });
+  await settle();
+  const note = untimed.root.querySelector(".autos .untimed");
+  check("Automations with no id are named", note && text(note).startsWith("2 automations can't be timed because they have no id: Car Record and Gate Clock."), note && text(note));
+  check("With a link to how to give one an id", note && note.querySelector("a").getAttribute("href").endsWith("/wiki/Late-Automations#an-automation-is-missing"));
+  const one = await open("full", { route: at("/automations"), change: {
+    automations: (reply) => { reply.untimed = ["Car Record"]; return reply; } } });
+  await settle();
+  check("One is said as one", text(one.root.querySelector(".autos .untimed")).startsWith("1 automation can't be timed because it has no id: Car Record."));
   const first = root.querySelector(".autos table tbody tr");
   check("Held-up ones first, each named and counted", text(first.children[0]) === "Porch lights" && text(first.children[2]) === "1" && text(first.children[3]) === "None", text(first));
   check("An automation opens its traces", first.querySelector("a.cause").getAttribute("href") === "/config/automation/trace/porch_1");
