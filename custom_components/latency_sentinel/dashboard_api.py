@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.0.8 (2026-12-19)
 
 """The WebSocket commands behind the dashboard, admins only (rule
 DASH-01).
@@ -28,6 +28,9 @@ import probatio as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
@@ -35,7 +38,16 @@ from homeassistant.util import dt as dt_util
 from . import announcements, settings_page
 
 from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
-from .figures import PERIODS, DayNotKept, async_automations, async_device_answers, async_devices, async_period, async_stall
+from .figures import (
+    PERIODS,
+    DayNotKept,
+    async_automations,
+    async_device_answers,
+    async_device_sentinel,
+    async_devices,
+    async_period,
+    async_stall,
+)
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
@@ -173,7 +185,20 @@ async def ws_automations(
     except DayNotKept:
         connection.send_error(msg["id"], "not_kept", "That day is no longer kept.")
         return
+    reply["untimed"] = untimed_automations(hass)
     connection.send_result(msg["id"], reply)
+
+
+@callback
+def untimed_automations(hass: HomeAssistant) -> list[str]:
+    """The automations Home Assistant keeps no trace of, by name: those
+    written in YAML with no id, which have no registry entry. Their runs
+    cannot be timed (rule DASH-23)."""
+    registry = er.async_get(hass)
+    return sorted(
+        state.name for state in hass.states.async_all("automation")
+        if registry.async_get(state.entity_id) is None
+    )
 
 
 @websocket_api.require_admin
@@ -293,18 +318,51 @@ async def _announcements_reply(hass: HomeAssistant, watch: LoopWatch, chosen: di
     counts: dict[str, Any] = {}
     if watch.database is not None and watch.database.is_open:
         counts = await watch.database.async_announcement_counts(yesterday, chosen)
-    voice_assistants = sorted(
-        ({"entity_id": state.entity_id, "name": state.name}
-         for domain in ("assist_satellite", "media_player") for state in hass.states.async_all(domain)),
-        key=lambda one: one["name"].casefold(),
-    )
     return {
         "settings": chosen,
         "kinds": [kind.key for kind in announcements.KINDS],
         "counted_day": yesterday.isoformat(),
         "counts": counts,
-        "voice_assistants": voice_assistants,
+        "voice_assistants": voice_assistants(hass),
+        # Device and Combined Latency are Device Sentinel's to time; the
+        # same check as the Devices view (rules NOTE-02, DASH-20).
+        "device_sentinel": await async_device_sentinel(hass),
     }
+
+
+@callback
+def voice_assistants(hass: HomeAssistant) -> list[dict[str, str]]:
+    """What can speak an alert (rule NOTE-02): every voice assistant, and
+    each media player that takes announcements; a television that only
+    plays media is left out. Two of one name are told apart by their
+    area, or failing that by their entity."""
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+    areas = ar.async_get(hass)
+    found = [
+        state for state in hass.states.async_all(("assist_satellite", "media_player"))
+        if state.domain == "assist_satellite"
+        or int(state.attributes.get("supported_features") or 0) & MediaPlayerEntityFeature.MEDIA_ANNOUNCE
+    ]
+    names = [state.name for state in found]
+
+    def area_of(entity_id: str) -> str | None:
+        entry = entities.async_get(entity_id)
+        if entry is None:
+            return None
+        area_id = entry.area_id
+        if area_id is None and entry.device_id and (device := devices.async_get(entry.device_id)):
+            area_id = device.area_id
+        area = areas.async_get_area(area_id) if area_id else None
+        return area.name if area else None
+
+    listed = []
+    for state in found:
+        name = state.name
+        if names.count(name) > 1:
+            name = f"{name} ({area_of(state.entity_id) or state.entity_id.partition('.')[2]})"
+        listed.append({"entity_id": state.entity_id, "name": name})
+    return sorted(listed, key=lambda one: one["name"].casefold())
 
 
 @websocket_api.require_admin

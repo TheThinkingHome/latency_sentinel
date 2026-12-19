@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-19)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -653,9 +653,10 @@ def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime,
     """The step that sent a command (rule LOOP-19). Home Assistant
     announces a command a moment before its trace stamps the step, and
     each step runs to the next one's start, so the step before can also
-    hold the moment. Of the steps whose action is the command's, the one
-    that started nearest the moment it was sent wins, so two alike sent
-    a moment apart each keep their own; failing that, the latest to
+    hold the moment. Of the steps whose action is the command's, the
+    latest to start by the moment it was sent wins, so two alike sent a
+    moment apart each keep their own; when none had started, the first
+    stamped after it, within the leeway. Failing both, the latest to
     start. A step of a script the run called counts
     only once it had started when the command was sent: a script called
     just after the command did not send it."""
@@ -665,11 +666,14 @@ def _step_that_sent(steps: list[tuple[datetime, datetime, str]], sent: datetime,
         return ""
     wanted = service.partition(".")[2]
     alike = [
-        (abs(start - sent), -start.timestamp(), label) for start, label in held
+        (start, label) for start, label in held
         if (kind := label.rsplit(" ", 1)[-1]) == service or (wanted and kind.partition(".")[2] == wanted)
     ]
+    started = [step for step in alike if step[0] <= sent]
+    if started:
+        return max(started)[1]
     if alike:
-        return min(alike)[2]
+        return min(alike)[1]
     return max(held)[1]
 
 
