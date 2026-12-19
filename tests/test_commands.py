@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_commands.py, Version: 0.0.8 (2026-12-19)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -240,6 +240,28 @@ async def test_who_sent_it_is_the_run_with_its_context(hass: HomeAssistant, load
     await _send(hass, device, context)
     await _settle(hass)
     assert _told(loaded_entry)[0][1][2] == "automation.porch_lights"
+
+
+async def test_a_command_from_an_automation_with_no_id_names_it(hass: HomeAssistant, loaded_entry, device) -> None:
+    """An automation with no id keeps no trace, but Home Assistant still
+    announces its start with the context its commands carry: the command
+    names it, with the step kept as "no id". A run of another context is
+    not taken for it (rule LOOP-19)."""
+    watch = loaded_entry.runtime_data
+    context = Context()
+    hass.bus.async_fire("automation_triggered", {"name": "Gate Clock", "entity_id": "automation.gate_clock"}, context=context)
+    hass.bus.async_fire("automation_triggered", {"name": "Other", "entity_id": "automation.other"}, context=Context())
+    await hass.async_block_till_done()
+    device.work = 0.6
+    await _send(hass, device, context)
+    await _send(hass, device, Context())
+    await _settle(hass)
+    kept = {command.who: command for command in watch.commands.unwritten}
+    assert kept["automation.gate_clock"].step == commands.STEP_NO_ID
+    assert "automation.other" not in kept
+    assert watch.automations.has_no_id("automation.gate_clock")
+    # Nothing waits for a trace that will never come.
+    assert not watch.commands.awaiting
 
 
 async def test_a_script_an_automation_called_is_who_sent_it(hass: HomeAssistant, loaded_entry, device) -> None:
