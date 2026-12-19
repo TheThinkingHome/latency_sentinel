@@ -354,6 +354,12 @@ const LEARNED_WORDS = {
   automations_delayed: ["your automations and scripts took", "Each automation and script is assigned its own alert floor based on its individual statistics."],
 };
 const LEARNED_HELP = "Be conservative. 0% already filters out normal latency.";
+// What a test alert did, in words: each speaker spoke or why not.
+function testWords(reply) {
+  if (!reply.speakers.length) return "Test event sent. No speaker is ticked under Speak On.";
+  const each = reply.speakers.map((one) => (one.spoke ? `${one.name} spoke` : `${one.name} could not speak (${one.why})`));
+  return `Test sent: ${each.join(", ")}.`;
+}
 // How long after the last change the settings are kept.
 const ANNOUNCE_SAVE_MS = 600;
 
@@ -548,6 +554,8 @@ const STYLE = `
   .announce tr.unready .say { opacity: 0.45; }
   .announce .timedby a { color: var(--primary-color); }
   .announce input.percent { width: 4.6em; }
+  .announce button.testalert { margin-top: 8px; }
+  .announce .testresult { max-width: 22em; white-space: normal; }
   .announce .every { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
   .announce .top select { max-width: 100%; }
   .announce .normal { margin-top: 4px; }
@@ -1427,6 +1435,22 @@ class LatencySentinelPanel extends HTMLElement {
     this._annTimer = setTimeout(() => this._saveAnnouncements(), ANNOUNCE_SAVE_MS);
   }
 
+  async _testAnnouncement(button, result) {
+    button.disabled = true;
+    button.textContent = "Sending\u2026";
+    try {
+      if (this._annTimer) { clearTimeout(this._annTimer); this._annTimer = null; await this._saveAnnouncements(); }
+      const reply = await this._call({ type: "latency_sentinel/announcements/test" });
+      const words = testWords(reply);
+      result.textContent = words;
+      this._say(words);
+    } catch (err) {
+      result.textContent = "The test could not be sent. Press Refresh and try again.";
+    }
+    button.disabled = false;
+    button.textContent = "Send Test Alert";
+  }
+
   async _saveAnnouncements() {
     const asked = this._ann.settings;
     try {
@@ -1511,9 +1535,14 @@ class LatencySentinelPanel extends HTMLElement {
         this._changeAnnouncements((s) => { s.speak_every_minutes = number; });
       },
     });
+    // Send Test Alert (rule NOTE-07): what is chosen is kept first, then
+    // said, and each speaker's result shown.
+    const testResult = el("div", { class: "what testresult", "aria-live": "polite" });
+    const testButton = el("button", { class: "pill testalert", onclick: () => this._testAnnouncement(testButton, testResult) },
+      "Send Test Alert");
     const top = el("div", { class: "top" },
       el("label", {}, box(chosen.on, (s, on) => { s.on = on; }, "Alerts on"), "On"),
-      el("div", { class: "group" }, el("div", { class: "what" }, "Speak On"), ...voices),
+      el("div", { class: "group" }, el("div", { class: "what" }, "Speak On"), ...voices, testButton, testResult),
       el("div", { class: "group" }, el("div", { class: "what" }, "Speak With"), engines,
         el("label", { class: "every" }, "Speak each kind at most once every", minutes, "minutes"),
         el("div", { class: "what" }, "0 speaks every one.")),
@@ -1582,9 +1611,12 @@ class LatencySentinelPanel extends HTMLElement {
       if (normal) normal.replaceChildren(...this._normalWords(key, count));
       if (!count) { cell.replaceChildren(el("span", { class: "muted" }, "Not counted")); continue; }
       // Said the same way on every row, a kind with no threshold too.
-      const events = `${count.event} as events`;
+      // Out of the times judged, where there is a total (rule NOTE-03).
+      const of = typeof count.of === "number" ? ` of ${count.of.toLocaleString()}` : "";
+      const events = `${count.event}${of} as events`;
+      const spoken = `${count.voice}${of} spoken`;
       if (!count.stood_out || !count.stood_out.length) {
-        cell.replaceChildren(events, el("div", { class: "what" }, `${count.voice} spoken`));
+        cell.replaceChildren(events, el("div", { class: "what" }, spoken));
         continue;
       }
       const open = this._annOpen.has(key);
@@ -1595,7 +1627,7 @@ class LatencySentinelPanel extends HTMLElement {
           if (this._annOpen.has(key)) this._annOpen.delete(key); else this._annOpen.add(key);
           this._paintAnnouncementCounts();
         } }, events),
-        el("div", { class: "what" }, `${count.voice} spoken`), list].filter(Boolean));
+        el("div", { class: "what" }, spoken), list].filter(Boolean));
     }
   }
 
