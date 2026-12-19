@@ -32,7 +32,7 @@ This section covers the alerts Latency Sentinel sends as latency happens: an eve
 
 ### NOTE-03 What Each Choice Would Have Cost
 
-**Beside each kind, how often it would have fired yesterday at the thresholds chosen, as events and as spoken announcements, counted from the rows Latency Sentinel already keeps, in a worker thread.** Device, Combined and Delayed are counted against each one's alert floor (rule NOTE-04), and their count opens to list, by name, the times that stood out at the event's percentage, longest first, 50 at most. A run delaying others is counted when the longest stall its own step caused reached the threshold. A stall while Home Assistant starts or stops is not counted while the box to suppress restarts is ticked. The counts are read again with each change kept, so a threshold's cost is seen before it is chosen. On James's house on 16 December 2026, Home Assistant stalled for 0.5 seconds or more 138 times and never for 1 second.
+**Beside each kind, how often it would have fired yesterday at the thresholds chosen, as events and as spoken announcements, counted from the rows Latency Sentinel already keeps, in a worker thread.** Device, Combined and Delayed are counted against each one's alert floor (rule NOTE-04), and their count opens to list, by name, the times that stood out at the event's percentage, longest first, 50 at most. A run delaying others is counted when the longest stall its own step caused reached the threshold. A stall while Home Assistant starts or stops is not counted while the box to suppress restarts is ticked. Each count is out of the times judged, "5 of 194 as events" and "34 of 194 spoken" (James, 19 December 2026: "it should show 34 of 64"): for a learned kind, the times of the devices or runs with an alert floor; for the others, every command, every freeze counted, or every run. Slow Updates counts its changes, slow and back to usual, with no total. A spoken count leaves out what fell in the quiet hours, which would never have been said. The counts are read again with each change kept, so a threshold's cost is seen before it is chosen. On James's house on 16 December 2026, Home Assistant stalled for 0.5 seconds or more 138 times and never for 1 second.
 
 *Proof:* [`test_announcements.py`](../tests/test_announcements.py).
 
@@ -49,11 +49,11 @@ This section covers the alerts Latency Sentinel sends as latency happens: an eve
 
 ### NOTE-05 The Events
 
-**Each kind fires its own event, `latency_sentinel_<kind>`, when Alerts is on, the kind's Event box is ticked and the time passes its threshold or alert floor.** Nothing fires while Home Assistant starts or stops, nor while it makes a backup, when the boxes to suppress them are ticked; quiet hours are for voice alone. Each event carries names and times only, never what a command asked for:
+**Each kind fires its own event, `latency_sentinel_<kind>`, when Alerts is on, the kind's Event box is ticked and the time passes its threshold or alert floor.** Nothing fires while Home Assistant starts or stops, nor while it makes a backup, when the boxes to suppress them are ticked; quiet hours are for voice alone. A backup Home Assistant never says has ended stops holding alerts back after two hours. Each event carries names and times only, never what a command asked for:
 - `latency_sentinel_device_latency` and `latency_sentinel_combined_latency`: `entity_id`, `name`, `seconds`, `home_assistant_seconds`, `device_seconds`, `alert_floor_seconds`, `typical_seconds`, `sent_by`.
 - `latency_sentinel_command_latency`: `entity_id`, `name`, `seconds` held, `held_by`, `sent_by`.
 - `latency_sentinel_home_assistant_latency`: `seconds`, `caused_by`.
-- `latency_sentinel_automations_delayed`: `entity_id`, `name`, `seconds`, `alert_floor_seconds`, `typical_seconds`, `held_by`.
+- `latency_sentinel_automations_delayed`: `entity_id`, `name`, `seconds`, `alert_floor_seconds`, `typical_seconds`, `held_by`. A script another run called is told through that run, whose time holds it, so one slow moment is told once: on James's house on 17 December 2026 the gate's chain of scripts would otherwise have told it three times.
 - `latency_sentinel_automations_delaying`: `entity_id`, `name`, `seconds`, `caused_by`.
 - `latency_sentinel_slow_updates`: `integration`, `name`, `state` (`slow` when an integration's updates turn slow, `usual` when they come back), `seconds`, `usual_seconds`.
 
@@ -69,12 +69,23 @@ Each check is a few comparisons on what Latency Sentinel has already measured, a
 - Home Assistant Latency: "Home Assistant froze for 3.1 seconds, caused by Philips Hue." The integration by its name, or nothing after the seconds where the cause is not known.
 - Automations & Scripts Delayed: "Window Shades took 4.2 seconds." Delaying Others: "Window Shades froze Home Assistant for 1.4 seconds."
 - Slow Updates: "Weather updates are slow." and "Weather updates are back to their usual pace."
-- Seconds with one decimal from a second, two below.
+- Seconds with one decimal from a second, two below. Each by the name Home Assistant shows, never its entity id where it has a name.
+- At most 50 speakers, each once.
+
+**One answer, one sentence.** When Device and Combined Latency both pass for one answer, it is said once, "Sink Lights took 6.2 seconds, 6.1 of it the device."; both events fire. Found by replaying James's week: 1 to 6 answers a day were said twice.
+
+**One at a time.** An alert that comes while one is being spoken waits; when it ends, the newest waiting is said with how many more came, "And 1998 more since." Found by an attack, 19 December 2026: 2,000 slow answers at once made 2,000 announcements. A speaker that has not finished in 30 seconds is given up on and counted. Nothing is spoken while Home Assistant goes down, whatever the box to suppress restarts says; the events still go by the box.
 
 **How often:** "Speak each kind at most once every __ minutes", 0 to begin with, no limit, up to a day (James, 19 December 2026: "right now, no time limit, unless you put a configurable time limit on the dashboard."). One held back is counted into the next spoken, "And 2 more since." Events are never held back.
 
 **Its own speaking is never told.** A voice assistant can take 12 seconds to speak, and Latency Sentinel times that like any command (found on The Panorama, 12 December 2026: 12.8 and 7.7 seconds). So a command or answer of a speaker it spoke on in the last 120 seconds is neither fired nor spoken, or one alert would set off the next. It is still kept and shown.
 
 **Never waited for.** Speaking is sent to Home Assistant in the background; a speaker that cannot speak is counted in the diagnostics and never stops the watch.
+
+*Proof:* [`test_alerts.py`](../tests/test_alerts.py), [`check_announcements.js`](../tools/panel_checks/check_announcements.js).
+
+### NOTE-07 Send Test Alert
+
+**A "Send Test Alert" button under Speak On says "This is a test alert from Latency Sentinel." on each speaker ticked, with the engine chosen, and fires `latency_sentinel_test` with `speakers` and `engine`, whatever the On switch, the quiet hours and the minutes say.** James, 19 December 2026: "One thing I think we need is a test button to test the settings." A change waiting to be kept is kept first. The person waits for it, so each speaker's result is shown under the button and in the bar: "Test sent: Hall voice spoke, Kitchen speaker could not speak (no answer in 30 seconds)." With no speaker ticked: "Test event sent. No speaker is ticked under Speak On." Its own event name keeps it from setting off an automation made for a real alert. A test is not counted as spoken or as failed, and its time on a speaker is never told.
 
 *Proof:* [`test_alerts.py`](../tests/test_alerts.py), [`check_announcements.js`](../tools/panel_checks/check_announcements.js).
