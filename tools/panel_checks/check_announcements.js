@@ -3,7 +3,7 @@
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
 // File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-19)
-// Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04): every kind
+// Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04, NOTE-06): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
 // and backups left out; a change kept a moment later, and the view
@@ -80,6 +80,28 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await wait(700);
   check("A threshold out of range is put back, not kept", voiceOver.value === "3" && opened.saves.length === 2, [voiceOver.value, opened.saves.length]);
 
+  // What a speaker speaks with, and how often a kind may be spoken (rule
+  // NOTE-06).
+  const engine = view.querySelector('.top select[aria-label="Speak with"]');
+  check("Speak With lists the engines by name, the first chosen to begin with",
+    engine && [...engine.options].map((o) => o.textContent).join("|") === "Cloud speech|Piper" && engine.value === "tts.cloud_say",
+    engine && [...engine.options].map((o) => o.textContent));
+  const every = view.querySelector('.top input[aria-label="Speak each kind at most once every, in minutes"]');
+  check("No limit on speaking to begin with", every && every.value === "0" && text(every.parentElement).includes("Speak each kind at most once every"));
+  const savesBefore = opened.saves.length;
+  engine.value = "tts.piper";
+  engine.dispatchEvent(new opened.window.Event("change"));
+  every.value = "10";
+  every.dispatchEvent(new opened.window.Event("change"));
+  await wait(700);
+  const spoken = opened.saves[opened.saves.length - 1];
+  check("Both kept as chosen", opened.saves.length === savesBefore + 1 && spoken.speak_with === "tts.piper" && spoken.speak_every_minutes === 10, spoken);
+  every.value = "-1";
+  every.dispatchEvent(new opened.window.Event("change"));
+  await wait(700);
+  check("Minutes below 0 are put back, not kept", every.value === "10" && opened.saves.length === savesBefore + 1, every.value);
+  check("Delayed says how it is judged", text(rowOf("Automations & Scripts Delayed").querySelector(".what")) === "Latency caused when an automation or script takes longer than its usual time.");
+
   const before = view.querySelector('tbody input[type="number"]');
   opened.subscriptions[0].callback({ marker: 200 });
   await settle();
@@ -113,6 +135,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         { key: "light.sink", name: "Sink light", seconds: 9.43, alert_floor: 0.55 },
         { key: "light.sink", name: "Sink light", seconds: 3.85, alert_floor: 0.55 }] };
       reply.counts.automations_delayed = { event: 0, voice: 0, range: [0.001, 26], with_normal: 59, stood_out: [] };
+      reply.counts.combined_latency = { event: 1, voice: 1, range: [0.0002, 2.31], with_normal: 40, stood_out: [
+        { key: "light.sink", name: "Sink light", seconds: 9.43, alert_floor: 0.55 }] };
       return reply;
     } } });
   await settle();
@@ -121,9 +145,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("James's words for the range and the floors",
     text(lRow("Device Latency").querySelector(".normal")) === "Yesterday your devices took 0.06 to 2.31 seconds. Each device is assigned its own alert floor based on its individual statistics.Be conservative. 0% already filters out normal latency.",
     text(lRow("Device Latency").querySelector(".normal")));
+  check("No stray words in a count", [...lView.querySelectorAll("td.count")].every((td) => !/null|undefined/.test(text(td))),
+    [...lView.querySelectorAll("td.count")].map((td) => text(td)));
   check("Automations in their own words, a quick one in thousandths",
     text(lRow("Automations & Scripts Delayed").querySelector(".normal")).startsWith("Yesterday your automations and scripts took 0.001 to 26.0 seconds. Each automation and script is assigned its own alert floor based on its individual statistics."),
     text(lRow("Automations & Scripts Delayed").querySelector(".normal")));
+  check("A range under a thousandth says so", text(lRow("Combined Latency").querySelector(".normal")).startsWith("Yesterday your devices took under 0.001 to 2.31 seconds."),
+    text(lRow("Combined Latency").querySelector(".normal")));
   const opener = lRow("Device Latency").querySelector("td.count button.linkish");
   check("What stood out opens from the count", opener && text(opener) === "2 as events" && opener.getAttribute("aria-expanded") === "false"
     && !lRow("Device Latency").querySelector("ul.stoodout"), text(lRow("Device Latency").children[3]));

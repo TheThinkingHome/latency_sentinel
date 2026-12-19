@@ -330,6 +330,9 @@ async def test_capture(hass: HomeAssistant, loaded_entry, hass_ws_client, monkey
                           {"friendly_name": "Kitchen speaker", "supported_features": 1 << 20})
     hass.states.async_set("media_player.lounge_tv", "idle", {"friendly_name": "Lounge TV", "supported_features": 1 << 9})
     hass.states.async_set("assist_satellite.hall_voice", "idle", {"friendly_name": "Hall voice"})
+    # Two engines a speaker can speak with (rule NOTE-06).
+    hass.states.async_set("tts.piper", "unknown", {"friendly_name": "Piper"})
+    hass.states.async_set("tts.cloud_say", "unknown", {"friendly_name": "Cloud speech"})
     payloads["full"] = await _replies(hass, hass_ws_client, PERIODS, days=True)
     watch.automations.set_mode(AUTOMATIONS_PAUSED)
     payloads["paused"] = await _replies(hass, hass_ws_client)
