@@ -127,6 +127,7 @@ function fmtSeconds(seconds) {
 // A number of seconds alone, for a range said in words (rule NOTE-04):
 // thousandths below a hundredth, so a quick automation is not "0.00".
 function fmtNumber(seconds) {
+  if (seconds < 0.0005) return "under 0.001";
   if (seconds < 0.01) return seconds.toFixed(3);
   return seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2);
 }
@@ -341,7 +342,7 @@ const ANNOUNCE_WORDS = {
   command_latency: ["Command Latency", "Latency caused within Home Assistant while sending the command."],
   combined_latency: ["Combined Latency", "Latency caused within Home Assistant while sending the command and by the device executing it."],
   home_assistant_latency: ["Home Assistant Latency", "Latency caused when Home Assistant freezes, making everything wait until the freeze ends."],
-  automations_delayed: ["Automations & Scripts Delayed", "Latency caused when something elsewhere in Home Assistant holds up an automation or script."],
+  automations_delayed: ["Automations & Scripts Delayed", "Latency caused when an automation or script takes longer than its usual time."],
   automations_delaying: ["Automations & Scripts Delaying Others", "Latency caused when one of the automation's or script's actions freezes Home Assistant, holding up everything else."],
   slow_updates: ["Slow Updates", "Latency caused when an integration takes longer than usual to update."],
 };
@@ -547,6 +548,8 @@ const STYLE = `
   .announce tr.unready .say { opacity: 0.45; }
   .announce .timedby a { color: var(--primary-color); }
   .announce input.percent { width: 4.6em; }
+  .announce .every { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+  .announce .top select { max-width: 100%; }
   .announce .normal { margin-top: 4px; }
   .announce button.linkish { font: inherit; color: var(--primary-color); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
   .announce button.linkish:hover { text-decoration: underline; }
@@ -1487,9 +1490,33 @@ class LatencySentinelPanel extends HTMLElement {
             s.speakers = on ? [...new Set([...s.speakers, one.entity_id])] : s.speakers.filter((id) => id !== one.entity_id);
           }, `Speak on ${one.name}`), one.name))
       : [el("span", { class: "muted" }, "No voice assistant or media player found")];
+    // What a speaker that is not a voice assistant speaks with, and how
+    // often each kind may be spoken (rule NOTE-06).
+    const engineList = reply.speech_engines || [];
+    const engines = engineList.length
+      ? el("select", { "aria-label": "Speak with", onchange: (ev) => this._changeAnnouncements((s) => { s.speak_with = ev.target.value; }) },
+        ...engineList.map((one, index) => {
+          const option = el("option", { value: one.entity_id }, one.name);
+          option.selected = chosen.speak_with ? chosen.speak_with === one.entity_id : index === 0;
+          return option;
+        }))
+      : el("span", { class: "muted" }, "No text-to-speech engine found: only voice assistants can speak");
+    let lastEvery = chosen.speak_every_minutes || 0;
+    const minutes = el("input", {
+      type: "number", min: "0", max: "1440", step: "1", value: String(lastEvery), "aria-label": "Speak each kind at most once every, in minutes",
+      onchange: (ev) => {
+        const number = Number(ev.target.value);
+        if (ev.target.value === "" || !Number.isInteger(number) || number < 0 || number > 1440) { ev.target.value = String(lastEvery); return; }
+        lastEvery = number;
+        this._changeAnnouncements((s) => { s.speak_every_minutes = number; });
+      },
+    });
     const top = el("div", { class: "top" },
       el("label", {}, box(chosen.on, (s, on) => { s.on = on; }, "Alerts on"), "On"),
       el("div", { class: "group" }, el("div", { class: "what" }, "Speak On"), ...voices),
+      el("div", { class: "group" }, el("div", { class: "what" }, "Speak With"), engines,
+        el("label", { class: "every" }, "Speak each kind at most once every", minutes, "minutes"),
+        el("div", { class: "what" }, "0 speaks every one.")),
       el("div", { class: "group" }, el("div", { class: "what" }, "Quiet Hours"),
         el("span", { class: "say" }, clock(chosen.quiet_from, (s, at) => { s.quiet_from = at; }, "Quiet from"),
           "to", clock(chosen.quiet_to, (s, at) => { s.quiet_to = at; }, "Quiet to"))),
@@ -1563,12 +1590,12 @@ class LatencySentinelPanel extends HTMLElement {
       const open = this._annOpen.has(key);
       const list = open ? el("ul", { class: "stoodout" }, ...count.stood_out.map((item) =>
         el("li", {}, `${item.name}: ${fmtRun(item.seconds)}, alert floor ${fmtRun(item.alert_floor)}`))) : null;
-      cell.replaceChildren(
+      cell.replaceChildren(...[
         el("button", { class: "linkish", "aria-expanded": String(open), onclick: () => {
           if (this._annOpen.has(key)) this._annOpen.delete(key); else this._annOpen.add(key);
           this._paintAnnouncementCounts();
         } }, events),
-        el("div", { class: "what" }, `${count.voice} spoken`), list);
+        el("div", { class: "what" }, `${count.voice} spoken`), list].filter(Boolean));
     }
   }
 
