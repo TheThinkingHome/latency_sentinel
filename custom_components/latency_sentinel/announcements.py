@@ -68,6 +68,8 @@ LEARNED = frozenset(kind.key for kind in KINDS if kind.learned)
 # than -100 % reads as -100 %.
 THRESHOLD_RANGE = (0.1, 300.0)
 PERCENT_LOWEST = -100.0
+# The longest a kind can be kept quiet after it is spoken: a day.
+SPEAK_EVERY_MOST = 1440
 # How many of yesterday's times that stood out are listed for each kind.
 STOOD_OUT_LISTED = 50
 DEFAULT_QUIET = ("22:00", "07:00")
@@ -82,6 +84,11 @@ def defaults() -> dict[str, Any]:
         "quiet_to": DEFAULT_QUIET[1],
         "suppress_restarts": True,
         "suppress_backups": True,
+        # The text-to-speech engine a media player speaks with; empty takes
+        # the first there is. Voice assistants need none (rule NOTE-06).
+        "speak_with": "",
+        # Each kind spoken at most once in this many minutes; 0, no limit.
+        "speak_every_minutes": 0,
         "kinds": {
             kind.key: {
                 "event": False, "event_over": kind.event_over, "voice": False, "voice_over": kind.voice_over,
@@ -127,6 +134,8 @@ SCHEMA = vol.Schema({
     vol.Required("quiet_to"): _time,
     vol.Required("suppress_restarts"): bool,
     vol.Required("suppress_backups"): bool,
+    vol.Optional("speak_with"): vol.All(str, vol.Match(r"^(tts\.[a-z0-9_]+)?$")),
+    vol.Optional("speak_every_minutes"): vol.All(vol.Coerce(int), vol.Range(min=0, max=SPEAK_EVERY_MOST)),
     vol.Required("kinds"): vol.Schema({vol.Optional(key): _KIND for key in KIND_KEYS}),
 })
 
@@ -138,7 +147,10 @@ def settings(options: dict[str, Any]) -> dict[str, Any]:
     kept = options.get(CONF_ANNOUNCEMENTS)
     if not isinstance(kept, dict):
         return chosen
-    for key in ("on", "speakers", "quiet_from", "quiet_to", "suppress_restarts", "suppress_backups"):
+    for key in (
+        "on", "speakers", "quiet_from", "quiet_to", "suppress_restarts", "suppress_backups", "speak_with",
+        "speak_every_minutes",
+    ):
         if key in kept:
             chosen[key] = kept[key]
     for key, kind in (kept.get("kinds") or {}).items():

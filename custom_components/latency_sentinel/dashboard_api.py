@@ -36,6 +36,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from . import announcements, settings_page
+from .alerts import speech_engines
 
 from .const import DATA_PANEL_FILE, DOMAIN, RELEASE_NOTES_URL
 from .figures import (
@@ -331,6 +332,9 @@ async def _announcements_reply(hass: HomeAssistant, watch: LoopWatch, chosen: di
         "counted_day": yesterday.isoformat(),
         "counts": counts,
         "voice_assistants": voice_assistants(hass),
+        # What a speaker that is not a voice assistant speaks with (rule
+        # NOTE-06).
+        "speech_engines": speech_engines(hass),
         # Device and Combined Latency are Device Sentinel's to time; the
         # same check as the Devices view (rules NOTE-02, DASH-20).
         "device_sentinel": await async_device_sentinel(hass),
