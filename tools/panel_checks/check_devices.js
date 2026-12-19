@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_devices.js, Version: 0.0.7 (2026-12-15)
+// File: tools/panel_checks/check_devices.js, Version: 0.0.8 (2026-12-19)
 // Panel checks: Devices (rules DASH-20, LOOP-19). Every command to a
 // device, with Device Sentinel's answer where it sent one, by integration
 // and by device, read each time the view opens; a device Device Sentinel
@@ -134,6 +134,17 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
     before && text(before.querySelector(".answerwords")).includes("held by Philips Hue for 0.21 s") && before.querySelector(".answerbar .stall") === null,
     before && text(before));
   check("The step of the run that sent it", answers.some((row) => text(row.children[1]).includes("at action/1 light.turn_on")));
+  // An automation with no id names no step, and says how to give it one
+  // (rule LOOP-19).
+  const noId = await open("full", { route: AT, change: { device_answers: (reply) => {
+    reply.answers[0] = { ...reply.answers[0], who: "automation.gate_clock", who_name: "Gate Clock", who_link: null, step: "no id" };
+  } } });
+  deviceRows(noId.root)[0].querySelector("button.opener").click();
+  await settle();
+  const noIdRow = box(noId.root).querySelector("table.answers tbody tr");
+  check("No step, because the automation has no id, with how to give it one",
+    text(noIdRow.children[1]).includes("Gate Clock") && text(noIdRow.querySelector(".tag.step")) === "no step, because the automation has no id. How to give an automation an id"
+    && noIdRow.querySelector(".tag.step a").getAttribute("href").endsWith("/wiki/Late-Automations#an-automation-is-missing"), text(noIdRow.children[1]));
   deviceRows(root)[0].querySelector("button.opener").click();
   await settle();
   check("Closes again", box(root).querySelector("table.answers") === null);

@@ -3,7 +3,7 @@
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
 // File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-19)
-// Panel checks: the Alerts view (rules NOTE-02, NOTE-03): every kind
+// Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
 // and backups left out; a change kept a moment later, and the view
@@ -95,5 +95,52 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("With Device Sentinel, its rows can be chosen", [...dsRow.querySelectorAll("input")].every((i) => !i.disabled));
   check("And say which devices it times", text(dsRow.querySelector(".timedby")) === "Timed by Device Sentinel for the devices it can time. See the Response Event section of Device Sentinel's Automation Events wiki."
     && dsRow.querySelector(".timedby a").getAttribute("href").endsWith("/wiki/Automation-Events#response-event"), text(dsRow.querySelector(".timedby")));
+
+  // Each one's own alert floor (rule NOTE-04): a percentage for the
+  // learned kinds, 0 % to begin with, and the row says yesterday's range.
+  const percents = [...dsRow.querySelectorAll('input[type="number"]')];
+  check("A learned kind takes a percentage of each alert floor, 0 to begin with",
+    percents.length === 2 && percents.every((i) => i.value === "0" && i.classList.contains("percent"))
+    && text(dsRow.children[1]).endsWith("alert floor%"), [percents.map((i) => i.value), text(dsRow.children[1])]);
+  check("With no normal yet, the row says what it waits for",
+    text(dsRow.querySelector(".normal")) === "No alert floor yet: each needs 10 times in a day, or in seven days, before it can alert.Be conservative. 0% already filters out normal latency.",
+    text(dsRow.querySelector(".normal")));
+  check("A kind judged in seconds has no such line", !rowOf("Command Latency").querySelector(".normal"));
+  const learned = await open("full", { route: at("/alerts"), change: {
+    announcements: (reply) => {
+      reply.device_sentinel = { ready: true, version: "0.31.9" };
+      reply.counts.device_latency = { event: 2, voice: 2, range: [0.06, 2.31], with_normal: 40, stood_out: [
+        { key: "light.sink", name: "Sink light", seconds: 9.43, alert_floor: 0.55 },
+        { key: "light.sink", name: "Sink light", seconds: 3.85, alert_floor: 0.55 }] };
+      reply.counts.automations_delayed = { event: 0, voice: 0, range: [0.001, 26], with_normal: 59, stood_out: [] };
+      return reply;
+    } } });
+  await settle();
+  const lView = learned.root.querySelector(".pane .announce");
+  const lRow = (title) => [...lView.querySelectorAll("tbody tr")].find((tr) => text(tr.children[0]).startsWith(title));
+  check("James's words for the range and the floors",
+    text(lRow("Device Latency").querySelector(".normal")) === "Yesterday your devices took 0.06 to 2.31 seconds. Each device is assigned its own alert floor based on its individual statistics.Be conservative. 0% already filters out normal latency.",
+    text(lRow("Device Latency").querySelector(".normal")));
+  check("Automations in their own words, a quick one in thousandths",
+    text(lRow("Automations & Scripts Delayed").querySelector(".normal")).startsWith("Yesterday your automations and scripts took 0.001 to 26.0 seconds. Each automation and script is assigned its own alert floor based on its individual statistics."),
+    text(lRow("Automations & Scripts Delayed").querySelector(".normal")));
+  const opener = lRow("Device Latency").querySelector("td.count button.linkish");
+  check("What stood out opens from the count", opener && text(opener) === "2 as events" && opener.getAttribute("aria-expanded") === "false"
+    && !lRow("Device Latency").querySelector("ul.stoodout"), text(lRow("Device Latency").children[3]));
+  opener.click();
+  await settle();
+  const listed = [...lRow("Device Latency").querySelectorAll("ul.stoodout li")].map((li) => text(li));
+  check("Listed by name, with its time and alert floor", listed.join("|") === "Sink light: 9.43 s, alert floor 0.55 s|Sink light: 3.85 s, alert floor 0.55 s", listed);
+  const lPercent = lRow("Device Latency").querySelector('input[type="number"]');
+  lPercent.value = "-10";
+  lPercent.dispatchEvent(new learned.window.Event("change"));
+  await wait(700);
+  await settle();
+  const lKept = learned.saves[0] && learned.saves[0].kinds.device_latency;
+  check("A percentage below zero is kept as asked", lKept && lKept.event_percent === -10 && lKept.event_over === null, lKept);
+  lPercent.value = "";
+  lPercent.dispatchEvent(new learned.window.Event("change"));
+  await wait(700);
+  check("An empty box is put back, not kept", lPercent.value === "-10" && learned.saves.length === 1, [lPercent.value, learned.saves.length]);
   finish();
 })();
