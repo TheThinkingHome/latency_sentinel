@@ -3,7 +3,7 @@
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
 // File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-19)
-// Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04, NOTE-06): every kind
+// Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04, NOTE-06, NOTE-07): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
 // and backups left out; a change kept a moment later, and the view
@@ -38,9 +38,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const stalled = rows.find((r) => text(r.children[0]).startsWith("Home Assistant Latency"));
   const [eventOver, voiceOver] = stalled.querySelectorAll('input[type="number"]');
   check("Separate thresholds for event and voice", eventOver.value === "1" && voiceOver.value === "3", [eventOver.value, voiceOver.value]);
-  check("Yesterday's counts beside each", text(stalled.children[3]) === "1 as events0 spoken", text(stalled.children[3]));
+  check("Yesterday's counts beside each, out of the times judged", /^1 of \d[\d,]* as events0 of \d[\d,]* spoken$/.test(text(stalled.children[3])), text(stalled.children[3]));
   const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
-  check("A kind with no threshold counts in the same words", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
+  check("A kind with no threshold counts in the same words, with no total", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts") && !failing.querySelector('input[type="number"]'));
   const voices = [...view.querySelectorAll(".top label.voice")];
   // Device and Combined Latency need Device Sentinel (rule NOTE-02).
@@ -102,6 +102,15 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("Minutes below 0 are put back, not kept", every.value === "10" && opened.saves.length === savesBefore + 1, every.value);
   check("Delayed says how it is judged", text(rowOf("Automations & Scripts Delayed").querySelector(".what")) === "Latency caused when an automation or script takes longer than its usual time.");
 
+  // Send Test Alert (rule NOTE-07).
+  const testButton = view.querySelector(".top button.testalert");
+  check("A Send Test Alert button under Speak On", testButton && text(testButton) === "Send Test Alert");
+  testButton.click();
+  await settle();
+  await wait(50);
+  check("With no speaker ticked, it says so", text(view.querySelector(".testresult")) === "Test event sent. No speaker is ticked under Speak On."
+    && opened.tests.length === 1, text(view.querySelector(".testresult")));
+
   const before = view.querySelector('tbody input[type="number"]');
   opened.subscriptions[0].callback({ marker: 200 });
   await settle();
@@ -131,7 +140,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const learned = await open("full", { route: at("/alerts"), change: {
     announcements: (reply) => {
       reply.device_sentinel = { ready: true, version: "0.31.9" };
-      reply.counts.device_latency = { event: 2, voice: 2, range: [0.06, 2.31], with_normal: 40, stood_out: [
+      reply.counts.device_latency = { event: 2, voice: 2, of: 194, range: [0.06, 2.31], with_normal: 40, stood_out: [
         { key: "light.sink", name: "Sink light", seconds: 9.43, alert_floor: 0.55 },
         { key: "light.sink", name: "Sink light", seconds: 3.85, alert_floor: 0.55 }] };
       reply.counts.automations_delayed = { event: 0, voice: 0, range: [0.001, 26], with_normal: 59, stood_out: [] };
@@ -153,11 +162,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("A range under a thousandth says so", text(lRow("Combined Latency").querySelector(".normal")).startsWith("Yesterday your devices took under 0.001 to 2.31 seconds."),
     text(lRow("Combined Latency").querySelector(".normal")));
   const opener = lRow("Device Latency").querySelector("td.count button.linkish");
-  check("What stood out opens from the count", opener && text(opener) === "2 as events" && opener.getAttribute("aria-expanded") === "false"
+  check("What stood out opens from the count", opener && text(opener) === "2 of 194 as events" && opener.getAttribute("aria-expanded") === "false"
     && !lRow("Device Latency").querySelector("ul.stoodout"), text(lRow("Device Latency").children[3]));
   opener.click();
   await settle();
   const listed = [...lRow("Device Latency").querySelectorAll("ul.stoodout li")].map((li) => text(li));
+  check("A learned kind's count is out of the times judged", text(lRow("Device Latency").querySelector("td.count button")) === "2 of 194 as events",
+    text(lRow("Device Latency").querySelector("td.count button")));
   check("Listed by name, with its time and alert floor", listed.join("|") === "Sink light: 9.43 s, alert floor 0.55 s|Sink light: 3.85 s, alert floor 0.55 s", listed);
   const lPercent = lRow("Device Latency").querySelector('input[type="number"]');
   lPercent.value = "-10";
@@ -170,5 +181,24 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   lPercent.dispatchEvent(new learned.window.Event("change"));
   await wait(700);
   check("An empty box is put back, not kept", lPercent.value === "-10" && learned.saves.length === 1, [lPercent.value, learned.saves.length]);
+
+  // A test with speakers: what was chosen is kept first, then each
+  // speaker's result shown, in the bar too.
+  const tested = await open("full", { route: at("/alerts"), change: { announcementsTest: () => ({ engine: "tts.piper", speakers: [
+    { entity_id: "assist_satellite.hall_voice", name: "Hall voice", spoke: true, why: null },
+    { entity_id: "media_player.kitchen_speaker", name: "Kitchen speaker", spoke: false, why: "no answer in 30 seconds" }] }) } });
+  await settle();
+  const tView = tested.root.querySelector(".pane .announce");
+  const hall = tView.querySelector('.top label.voice input');
+  hall.checked = true;
+  hall.dispatchEvent(new tested.window.Event("change"));
+  tView.querySelector(".top button.testalert").click();
+  await settle();
+  await wait(50);
+  check("A change waiting to be kept is kept before the test", tested.saves.length === 1 && tested.tests.length === 1, [tested.saves.length, tested.tests.length]);
+  const said = "Test sent: Hall voice spoke, Kitchen speaker could not speak (no answer in 30 seconds).";
+  check("Each speaker's result, by name", text(tView.querySelector(".testresult")) === said, text(tView.querySelector(".testresult")));
+  check("And in the bar", text(tested.root.querySelector(".toolbar .note")) === said, text(tested.root.querySelector(".toolbar .note")));
+  check("The button is ready again", !tView.querySelector(".top button.testalert").disabled);
   finish();
 })();

@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-18)
+// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-19)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -71,6 +71,7 @@ async function open(house = "full", {
   const subscriptions = [];
   const services = [];
   const saves = [];
+  const tests = [];
   panel.route = route || { prefix: "/latency-sentinel", path: "" };
   panel.hass = {
     callService: async (domain, service, data) => {
@@ -121,6 +122,13 @@ async function open(house = "full", {
             for (const field of heading.fields) if (field.id in message.changes) field.value = message.changes[field.id];
           }
           return { saved: true, page };
+        }
+        // Send Test Alert (rule NOTE-07): each speaker kept, said or not.
+        if (kind === "announcements/test") {
+          tests.push(true);
+          const answer = change && change.announcementsTest;
+          if (answer) return answer();
+          return { engine: "", speakers: [] };
         }
         if (kind === "announcements" || kind === "announcements/save") {
           if (kind === "announcements/save") saves.push(JSON.parse(JSON.stringify(message.settings)));
@@ -190,7 +198,7 @@ async function open(house = "full", {
     if (where === prefix || where.startsWith(`${prefix}/`)) panel.route = { prefix, path: where.slice(prefix.length) };
   });
   await settle();
-  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods, services, navigated, saves };
+  return { window, panel, root: panel.shadowRoot, errors, asked, subscriptions, periods, services, navigated, saves, tests };
 }
 
 // A period's reply with its rows written out by name, as the page does.
