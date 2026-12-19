@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/responses.py, Version: 0.0.7 (2026-12-14)
+# File: custom_components/latency_sentinel/responses.py, Version: 0.0.8 (2026-12-19)
 
 """Device Sentinel's measure of a device's answer (rule LOOP-17).
 
@@ -172,6 +172,8 @@ class ResponseWatch:
         # Told as each answer is kept, so an open dashboard can light
         # Refresh (rule DASH-10).
         self.on_kept: Callable[[], None] | None = None
+        # Each answer kept, for the alerts (rule NOTE-05).
+        self.on_alert: Callable[[Answer], None] | None = None
 
     # ------------------------------------------------------------ listening
 
@@ -407,6 +409,9 @@ class ResponseWatch:
         if len(self.unwritten) > UNWRITTEN_AT_MOST:
             del self.unwritten[0]
             self.let_go += 1
+        if self.on_alert is not None:
+            with contextlib.suppress(Exception):
+                self.on_alert(answer)
         if self.on_kept is not None:
             self.on_kept()
 

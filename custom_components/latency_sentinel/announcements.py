@@ -2,15 +2,17 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-19)
 
 """What the user wants told, and when (rule NOTE-01).
 
 Each kind of slow moment can be sent as an event an automation can use,
-spoken on a voice assistant, both, or neither, each with its own
-threshold. Spoken ones keep quiet between the quiet hours. Nothing is
-chosen until the user chooses it, so a house that chooses nothing pays
-nothing for it.
+spoken on a voice assistant, both, or neither. Device, Combined and
+Delayed are judged against each device's or automation's own normal,
+moved by a percentage the person chooses (rule NOTE-04); the others,
+whose normal is no wait at all, by a number of seconds. Spoken ones keep
+quiet between the quiet hours. Nothing is chosen until the user chooses
+it, so a house that chooses nothing pays nothing for it.
 
 The settings are kept in the entry's options beside the others; a
 change to them alone takes effect without setting Latency Sentinel up
@@ -24,11 +26,15 @@ of a threshold before choosing it.
 from __future__ import annotations
 
 import copy
+import json
+import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 import probatio as vol
+
+from .normals import Normal
 
 # The key in the entry's options.
 CONF_ANNOUNCEMENTS = "announcements"
@@ -37,25 +43,33 @@ CONF_ANNOUNCEMENTS = "announcements"
 @dataclass(frozen=True)
 class Kind:
     """One kind that can be told: its key, and the default thresholds in
-    seconds, or None where it has no threshold."""
+    seconds, or None where it has none. A learned kind is judged against
+    each one's own alert floor, moved by a percentage, instead."""
 
     key: str
     event_over: float | None
     voice_over: float | None
+    learned: bool = False
 
 
 KINDS: tuple[Kind, ...] = (
-    Kind("device_latency", 2.0, 5.0),
-    Kind("command_latency", 2.0, 5.0),
-    Kind("combined_latency", 2.0, 5.0),
+    Kind("device_latency", None, None, learned=True),
+    Kind("command_latency", 1.0, 3.0),
+    Kind("combined_latency", None, None, learned=True),
     Kind("home_assistant_latency", 1.0, 3.0),
-    Kind("automations_delayed", 1.0, 3.0),
+    Kind("automations_delayed", None, None, learned=True),
     Kind("automations_delaying", 1.0, 3.0),
     Kind("slow_updates", None, None),
 )
 KIND_KEYS = tuple(kind.key for kind in KINDS)
-# A threshold can be set from a tenth of a second to five minutes.
+LEARNED = frozenset(kind.key for kind in KINDS if kind.learned)
+# A threshold in seconds can be set from a tenth of a second to five
+# minutes. A percentage has no limit but the floors (rule NOTE-04): lower
+# than -100 % reads as -100 %.
 THRESHOLD_RANGE = (0.1, 300.0)
+PERCENT_LOWEST = -100.0
+# How many of yesterday's times that stood out are listed for each kind.
+STOOD_OUT_LISTED = 50
 DEFAULT_QUIET = ("22:00", "07:00")
 
 
@@ -69,7 +83,10 @@ def defaults() -> dict[str, Any]:
         "suppress_restarts": True,
         "suppress_backups": True,
         "kinds": {
-            kind.key: {"event": False, "event_over": kind.event_over, "voice": False, "voice_over": kind.voice_over}
+            kind.key: {
+                "event": False, "event_over": kind.event_over, "voice": False, "voice_over": kind.voice_over,
+                "event_percent": 0.0 if kind.learned else None, "voice_percent": 0.0 if kind.learned else None,
+            }
             for kind in KINDS
         },
     }
@@ -85,12 +102,23 @@ def _time(value: Any) -> str:
     return text
 
 
+def _percent(value: Any) -> float:
+    """A percentage, any finite number; below PERCENT_LOWEST reads as it."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise vol.Invalid("expected a number")
+    return max(number, PERCENT_LOWEST)
+
+
 _THRESHOLD = vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=THRESHOLD_RANGE[0], max=THRESHOLD_RANGE[1])))
+_PERCENT = vol.Any(None, _percent)
 _KIND = vol.Schema({
     vol.Required("event"): bool,
     vol.Required("event_over"): _THRESHOLD,
     vol.Required("voice"): bool,
     vol.Required("voice_over"): _THRESHOLD,
+    vol.Optional("event_percent"): _PERCENT,
+    vol.Optional("voice_percent"): _PERCENT,
 })
 SCHEMA = vol.Schema({
     vol.Required("on"): bool,
@@ -117,11 +145,19 @@ def settings(options: dict[str, Any]) -> dict[str, Any]:
         if key in chosen["kinds"] and isinstance(kind, dict):
             chosen["kinds"][key].update({name: kind[name] for name in chosen["kinds"][key] if name in kind})
     for kind in KINDS:
-        # A kind with no threshold never carries one.
+        chosen_kind = chosen["kinds"][kind.key]
+        # A kind with no threshold in seconds never carries one; a learned
+        # kind's seconds kept by an earlier release are let go, and it
+        # starts at 0 % (rule NOTE-04).
         if kind.event_over is None:
-            chosen["kinds"][kind.key]["event_over"] = None
+            chosen_kind["event_over"] = None
         if kind.voice_over is None:
-            chosen["kinds"][kind.key]["voice_over"] = None
+            chosen_kind["voice_over"] = None
+        for side in ("event", "voice"):
+            if not kind.learned:
+                chosen_kind[f"{side}_percent"] = None
+            elif not isinstance(chosen_kind[f"{side}_percent"], (int, float)):
+                chosen_kind[f"{side}_percent"] = 0.0
     return chosen
 
 
@@ -138,50 +174,54 @@ def only_announcements_changed(before: dict[str, Any], after: dict[str, Any]) ->
     }
 
 
-def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, dict[str, int | None]]:
+def counts_sync(
+    connection: Any, day: str, chosen: dict[str, Any], normals: dict[str, dict[str, Normal]] | None = None
+) -> dict[str, dict[str, Any]]:
     """How often each kind would have fired on `day`, at the thresholds
     chosen, from the rows kept: an event's count and a voice's count. A
-    kind without a threshold has one count for both."""
+    kind without a threshold has one count for both. A learned kind is
+    counted against each one's alert floor from `normals`, and lists what
+    stood out at the event's percentage (rule NOTE-04)."""
     kinds = chosen["kinds"]
-    found: dict[str, dict[str, int | None]] = {}
+    normals = normals or {}
+    found: dict[str, dict[str, Any]] = {}
+
+    every_stall = 0 if chosen.get("suppress_restarts") else 1
 
     def over(sql: str, seconds: float | None, scale: float = 1.0) -> int | None:
         if seconds is None:
             return None
-        return int(connection.execute(sql, (day, seconds * scale)).fetchone()[0])
+        return int(connection.execute(sql, {"day": day, "over": seconds * scale, "all": every_stall}).fetchone()[0])
 
     for key, sql, scale in (
-        ("home_assistant_latency", "SELECT COUNT(*) FROM stalls WHERE local_date = ? AND seconds >= ?", 1.0),
-        ("command_latency", "SELECT COUNT(*) FROM commands WHERE local_date = ? AND total_ms >= ?", 1000.0),
-        ("device_latency", "SELECT COUNT(*) FROM answers WHERE local_date = ? AND device_ms >= ?", 1000.0),
-        ("combined_latency",
-         "SELECT COUNT(*) FROM answers WHERE local_date = ? AND home_ms + device_ms >= ?", 1000.0),
+        ("home_assistant_latency",
+         "SELECT COUNT(*) FROM stalls WHERE local_date = :day AND seen_by != 'workers'"
+         " AND (during_start_up = 0 OR :all = 1) AND seconds >= :over", 1.0),
+        ("command_latency", "SELECT COUNT(*) FROM commands WHERE local_date = :day AND held_ms >= :over", 1000.0),
     ):
         found[key] = {
             "event": over(sql, kinds[key]["event_over"], scale),
             "voice": over(sql, kinds[key]["voice_over"], scale),
         }
-    stalls = [
-        (datetime.fromisoformat(ended), seconds)
-        for ended, seconds in connection.execute(
-            "SELECT ended_utc, seconds FROM stalls WHERE local_date = ?", (day,)
-        )
-    ]
     for key, sql in (
+        ("device_latency",
+         "SELECT entity_id, device_ms / 1000.0 FROM answers WHERE local_date = ? AND device_ms > 0"),
+        ("combined_latency",
+         "SELECT entity_id, (home_ms + device_ms) / 1000.0 FROM answers WHERE local_date = ? AND device_ms > 0"),
         ("automations_delayed",
-         "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delayed_by != '[]'"),
-        ("automations_delaying",
-         "SELECT started_utc, own_seconds FROM automation_runs WHERE local_date = ? AND delaying != '[]'"),
+         "SELECT entity_id, own_seconds FROM automation_runs WHERE local_date = ? AND own_seconds > 0"),
     ):
-        runs = [
-            _longest_stall(stalls, datetime.fromisoformat(started), own or 0.0)
-            for started, own in connection.execute(sql, (day,))
-        ]
-        found[key] = {
-            side: (None if kinds[key][f"{side}_over"] is None
-                   else sum(1 for held in runs if held >= kinds[key][f"{side}_over"]))
-            for side in ("event", "voice")
-        }
+        found[key] = _learned_counts(connection.execute(sql, (day,)), normals.get(key, {}), kinds[key])
+    delaying = []
+    for (held,) in connection.execute(
+        "SELECT held FROM automation_runs WHERE local_date = ? AND delaying != '[]'", (day,)
+    ):
+        delaying.append(own_hold(_loads(held)))
+    found["automations_delaying"] = {
+        side: (None if kinds["automations_delaying"][f"{side}_over"] is None
+               else sum(1 for held in delaying if held >= kinds["automations_delaying"][f"{side}_over"]))
+        for side in ("event", "voice")
+    }
     for key, event_kind in (("slow_updates", "updates_slow"),):
         count = int(connection.execute(
             "SELECT COUNT(*) FROM events WHERE local_date = ? AND kind = ?", (day, event_kind)
@@ -190,12 +230,51 @@ def counts_sync(connection: Any, day: str, chosen: dict[str, Any]) -> dict[str, 
     return found
 
 
-def _longest_stall(stalls: list[tuple[datetime, float]], started: datetime, own: float) -> float:
-    """The longest stall that ended inside a run, or 0."""
-    ended = started + timedelta(seconds=own)
+def _loads(text: Any) -> list[Any]:
+    try:
+        value = json.loads(text or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def own_hold(held: list[Any]) -> float:
+    """The longest stall a run's own step caused, from its held list
+    (rule AUTO-11), or 0."""
     return max(
-        (seconds for stall_ended, seconds in stalls
-         if started <= stall_ended <= ended + timedelta(seconds=seconds)),
+        (float(h.get("seconds") or 0.0) for h in held if isinstance(h, dict) and h.get("caused")),
         default=0.0,
     )
+
+
+def _learned_counts(rows: Any, normals: dict[str, Normal], kind: dict[str, Any]) -> dict[str, Any]:
+    """Counts against each one's own alert floor, and the times that stood
+    out at the event's percentage, longest first."""
+    counts = {"event": 0, "voice": 0}
+    stood_out: list[dict[str, Any]] = []
+    for key, seconds in rows:
+        normal = normals.get(key)
+        if normal is None or seconds is None:
+            continue
+        for side in ("event", "voice"):
+            if seconds >= normal.alert_floor(kind[f"{side}_percent"] or 0.0):
+                counts[side] += 1
+        floor = normal.alert_floor(kind["event_percent"] or 0.0)
+        if seconds >= floor:
+            stood_out.append({"key": key, "seconds": round(seconds, 3), "alert_floor": round(floor, 3)})
+    stood_out.sort(key=lambda item: -item["seconds"])
+    found = normals_range(normals)
+    return {
+        **counts,
+        "stood_out": stood_out[:STOOD_OUT_LISTED],
+        "range": found,
+        "with_normal": len(normals),
+    }
+
+
+def normals_range(normals: dict[str, Normal]) -> list[float] | None:
+    """The shortest and longest time kept across them, or None."""
+    if not normals:
+        return None
+    return [round(min(n.low for n in normals.values()), 3), round(max(n.high for n in normals.values()), 3)]
 

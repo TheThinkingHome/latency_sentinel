@@ -74,6 +74,9 @@ HELD = "command_held"
 KINDS = (HELD,)
 # Who sent a command, when a person did.
 PERSON = "person"
+# The step kept for a command from an automation with no id: it keeps no
+# trace, so it has no step to name (rule LOOP-19).
+STEP_NO_ID = "no id"
 # A turn shorter than this is not named in words.
 TURN_NAMED_MS = 50
 # A run that started this soon after a command was sent can still have
@@ -256,6 +259,10 @@ class CommandWatch:
         self.step_updates: list[tuple[str, str, str, str]] = []
         self.let_go = 0
         self.on_kept: Callable[[], None] | None = None
+        # Whether an automation was heard to run with no id (rule LOOP-19).
+        self.has_no_id: Callable[[str], bool] | None = None
+        # Each command kept, for the alerts (rule NOTE-05).
+        self.on_alert: Callable[[KeptCommand], None] | None = None
         # What Device Sentinel says of a device now (rule LOOP-20).
         self.state_of: Callable[[str], str] | None = None
         # The action each context asked for lately, by entity domain.
@@ -529,6 +536,11 @@ class CommandWatch:
         """Keep a command for the next write; the oldest let go past the
         most kept. A command whose run was read before it was kept is given
         its step here."""
+        if (
+            not command.step and command.who.startswith("automation.")
+            and self.has_no_id is not None and self.has_no_id(command.who)
+        ):
+            command.step = STEP_NO_ID
         if not command.step and command.who.startswith(("automation.", "script.")):
             sent = datetime.fromisoformat(command.sent_utc)
             for who, steps in reversed(self._runs_read):
@@ -540,6 +552,9 @@ class CommandWatch:
         if len(self.unwritten) > UNWRITTEN_AT_MOST:
             del self.unwritten[0]
             self.let_go += 1
+        if self.on_alert is not None:
+            with contextlib.suppress(Exception):
+                self.on_alert(command)
 
     def written(self, commands: int, step_updates: int = 0) -> None:
         """The first `commands` commands and `step_updates` steps filled in

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-19)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -32,7 +32,7 @@ from typing import Any, TypeVar
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from . import announcements
+from . import announcements, normals
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .commands import HELD_SECONDS, CommandDay, KeptCommand
@@ -800,16 +800,51 @@ class StallDatabase:
         ).fetchall()
         return [update_day_from_row(row) for row in rows]
 
-    async def async_announcement_counts(self, local_date: date, chosen: dict[str, Any]) -> dict[str, Any]:
+    async def async_announcement_counts(
+        self, local_date: date, chosen: dict[str, Any], learned: dict[str, dict[str, normals.Normal]] | None = None
+    ) -> dict[str, Any]:
         """How often each kind would have fired on `local_date` at the
-        thresholds chosen, counted in a worker thread (rule NOTE-03)."""
+        thresholds chosen, counted in a worker thread (rules NOTE-03,
+        NOTE-04)."""
         async with self._lock:
-            return await self._job(self._announcement_counts_sync, local_date.isoformat(), chosen)
+            return await self._job(self._announcement_counts_sync, local_date.isoformat(), chosen, learned)
 
-    def _announcement_counts_sync(self, day: str, chosen: dict[str, Any]) -> dict[str, Any]:
+    def _announcement_counts_sync(
+        self, day: str, chosen: dict[str, Any], learned: dict[str, dict[str, normals.Normal]] | None
+    ) -> dict[str, Any]:
         if self._connection is None:
             return {}
-        return announcements.counts_sync(self._connection, day, chosen)
+        return announcements.counts_sync(self._connection, day, chosen, learned)
+
+    async def async_normals(self, local_date: date) -> dict[str, dict[str, normals.Normal]]:
+        """Each device's and automation's normal from `local_date`, or
+        from the seven days to it where that day had few times, worked
+        out in a worker thread after midnight (rule NOTE-04)."""
+        async with self._lock:
+            return await self._job(self._normals_sync, local_date)
+
+    def _normals_sync(self, local_date: date) -> dict[str, dict[str, normals.Normal]]:
+        if self._connection is None:
+            return {}
+        day = local_date.isoformat()
+        first = (local_date - timedelta(days=normals.DAYS_WHEN_FEW - 1)).isoformat()
+        found: dict[str, dict[str, normals.Normal]] = {}
+        for kind, sql in (
+            ("device_latency", "SELECT local_date, entity_id, device_ms / 1000.0 FROM answers"
+             " WHERE local_date BETWEEN ? AND ? AND device_ms > 0"),
+            ("combined_latency", "SELECT local_date, entity_id, (home_ms + device_ms) / 1000.0 FROM answers"
+             " WHERE local_date BETWEEN ? AND ? AND device_ms > 0"),
+            ("automations_delayed", "SELECT local_date, entity_id, own_seconds FROM automation_runs"
+             " WHERE local_date BETWEEN ? AND ? AND own_seconds > 0"),
+        ):
+            yesterday: dict[str, list[float]] = {}
+            week: dict[str, list[float]] = {}
+            for at, key, seconds in self._connection.execute(sql, (first, day)):
+                week.setdefault(key, []).append(seconds)
+                if at == day:
+                    yesterday.setdefault(key, []).append(seconds)
+            found[kind] = normals.fit_all(yesterday, week)
+        return found
 
     async def async_load_answer_days(self, local_date: date) -> list[ResponseDay]:
         """One day's answers from Device Sentinel for each integration,

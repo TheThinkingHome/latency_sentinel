@@ -1,0 +1,131 @@
+# Copyright (C) 2026 James Lander, The Thinking Home
+# Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
+# Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
+#   Repository: https://github.com/TheThinkingHome/latency_sentinel
+# File: custom_components/latency_sentinel/normals.py, Version: 0.0.8 (2026-12-19)
+
+"""Each device's and each automation's own normal, and its alert floor
+(rule NOTE-04).
+
+Worked out once after midnight from yesterday's times, or from the last
+seven days for a device or an automation with fewer than FEWEST_TIMES
+yesterday, so a change that makes a house faster is learned the next
+day. The method is Device Sentinel's Log-Normal Percentile, read on
+single times instead of daily longest gaps: it works on the logarithm of
+each time, sets aside every time more than CLIP_DEVIATIONS spreads above
+or below the average, and repeats until nothing more is set aside. The
+spread never falls below CLIP_SPREAD_FLOOR, so a very steady device is
+not given an alert floor a hair above its usual time.
+
+The alert floor sits at the edge the fit draws, CLIP_DEVIATIONS spreads
+above the typical time: above every time kept and below every time set
+aside above. The person moves it by a percentage of itself, the same for
+every device or automation of a kind. However far it is lowered, no
+alert floor falls below the shortest time kept or below GLOBAL_FLOOR.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+# Device Sentinel's figures, from its Log-Normal Percentile.
+CLIP_DEVIATIONS = 2.5
+CLIP_SPREAD_FLOOR = 0.15
+# Fewer times than this yesterday and the last seven days are read; fewer
+# than this in seven days and there is no normal yet, so no alert.
+FEWEST_TIMES = 10
+DAYS_WHEN_FEW = 7
+# Nothing shorter is told as an alert, whatever the percentage.
+GLOBAL_FLOOR = 0.2
+# The learned kinds, and what each is worked out from.
+LEARNED_KINDS = ("device_latency", "combined_latency", "automations_delayed")
+
+
+@dataclass(frozen=True, slots=True)
+class Normal:
+    """One device's or automation's normal, in seconds."""
+
+    typical: float
+    floor: float
+    low: float
+    high: float
+    times: int
+    set_aside: int
+
+    def alert_floor(self, percent: float) -> float:
+        """The alert floor moved by `percent` of itself, never below the
+        shortest time kept or GLOBAL_FLOOR."""
+        return max(self.floor * (1 + percent / 100), self.low, GLOBAL_FLOOR)
+
+    def as_dict(self) -> dict[str, float | int]:
+        return {
+            "typical": round(self.typical, 3),
+            "floor": round(self.floor, 3),
+            "low": round(self.low, 3),
+            "high": round(self.high, 3),
+            "times": self.times,
+            "set_aside": self.set_aside,
+        }
+
+
+def _spread(values: list[float]) -> float:
+    count = len(values)
+    mean = math.fsum(values) / count
+    return math.sqrt(math.fsum((value - mean) ** 2 for value in values) / count)
+
+
+def fit(times: Iterable[float]) -> Normal | None:
+    """The normal of a run of times in seconds, or None below FEWEST_TIMES
+    usable ones. A time that is not a positive finite number is not read."""
+    usable = [
+        float(value) for value in times
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    ]
+    if len(usable) < FEWEST_TIMES:
+        return None
+    logs = [math.log(value) for value in usable]
+    kept = logs
+    for _ in range(len(logs)):
+        mean = statistics.fmean(kept)
+        spread = max(_spread(kept), CLIP_SPREAD_FLOOR)
+        survivors = [value for value in kept if mean - CLIP_DEVIATIONS * spread <= value <= mean + CLIP_DEVIATIONS * spread]
+        if len(survivors) == len(kept) or not survivors:
+            break
+        kept = survivors
+    mean = statistics.fmean(kept)
+    spread = max(_spread(kept), CLIP_SPREAD_FLOOR)
+    try:
+        floor = math.exp(mean + CLIP_DEVIATIONS * spread)
+    except OverflowError:
+        return None
+    if not math.isfinite(floor):
+        return None
+    # The times themselves, not their logarithms back again.
+    lowest, highest = min(kept), max(kept)
+    kept_times = [value for value, log in zip(usable, logs, strict=True) if lowest <= log <= highest]
+    return Normal(
+        typical=math.exp(mean),
+        floor=floor,
+        low=min(kept_times),
+        high=max(kept_times),
+        times=len(usable),
+        set_aside=len(usable) - len(kept),
+    )
+
+
+def fit_all(yesterday: dict[str, list[float]], week: dict[str, list[float]]) -> dict[str, Normal]:
+    """Each one's normal: from yesterday's times, or from the week's where
+    yesterday had fewer than FEWEST_TIMES."""
+    found: dict[str, Normal] = {}
+    for key in set(yesterday) | set(week):
+        times = yesterday.get(key, [])
+        if len(times) < FEWEST_TIMES:
+            times = week.get(key, [])
+        normal = fit(times)
+        if normal is not None:
+            found[key] = normal
+    return found
+

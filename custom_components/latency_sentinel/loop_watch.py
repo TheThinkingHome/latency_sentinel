@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.8 (2026-12-19)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -36,6 +37,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from .alerts import Alerts
 from .automations import AutomationRun, AutomationWatch
 from .budget import Budget, BudgetStep
 from .cause import (
@@ -75,7 +77,7 @@ from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
 from .responses import Answer, ResponseDay, ResponseWatch
 from .device_states import DeviceStates
-from .updates import OWN_TIMER_INTEGRATION, UpdateWatch
+from .updates import OWN_TIMER_INTEGRATION, SLOW, USUAL_PACE, UpdateWatch
 from .watchdog import LOOK_SECONDS, Watchdog
 
 T = TypeVar("T")
@@ -254,6 +256,14 @@ class LoopWatch:
         self.automations.on_steps = self.commands.name_steps
         self.responses.on_kept = self.mark_changed
         self.automations.on_kept = self.mark_changed
+        # The alerts as events (rule NOTE-05), told of each thing measured.
+        self.alerts = Alerts(hass)
+        self.responses.on_alert = self.alerts.answer
+        self.commands.on_alert = self.alerts.command
+        self.automations.on_alert = self.alerts.run
+        # Commands from an automation with no id still name it (rule
+        # LOOP-19).
+        self.commands.has_no_id = self.automations.has_no_id
 
     @property
     def monitoring(self) -> bool:
@@ -411,6 +421,13 @@ class LoopWatch:
         """Keep an integration's updates starting or ending a time of
         failing or of being slow (rule LOOP-15)."""
         self.happenings.note(kind, integration, detail)
+        if kind in (SLOW, USUAL_PACE):
+            parts = detail.split("|")
+            with contextlib.suppress(Exception):
+                if kind == SLOW:
+                    self.alerts.update(True, integration, parts[0], _seconds(parts[1]), _seconds(parts[3]))
+                else:
+                    self.alerts.update(False, integration, parts[0], _seconds(parts[2]), None)
 
     @callback
     def _recorder_stopped(self) -> None:
@@ -629,6 +646,8 @@ class LoopWatch:
         if len(self.today_stalls) > STALLS_HELD_PER_DAY:
             del self.today_stalls[0]
         self._unwritten_stalls.append(stall)
+        with contextlib.suppress(Exception):
+            self.alerts.stall(stall)
         self.mark_changed()
         if not during_start_up and counted:
             self.last_stall = stall
@@ -643,6 +662,23 @@ class LoopWatch:
         self._start_today_if_new_day()
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
         self._write_soon()
+        # Yesterday's normals once yesterday is written (rule NOTE-04).
+        self.hass.async_create_background_task(self.async_learn_normals(), f"{DOMAIN} normals")
+
+    async def async_learn_normals(self, write_first: bool = True) -> None:
+        """Work out each device's and automation's normal from yesterday,
+        after anything still held for it is written (rule NOTE-04)."""
+        if self.database is None or not self.database.is_open:
+            return
+        if write_first:
+            await self.async_write()
+        yesterday = dt_util.now().date() - timedelta(days=1)
+        try:
+            self.alerts.normals = await self.database.async_normals(yesterday)
+        except Exception:  # noqa: BLE001 - the alerts wait a day rather than stop the watch
+            LOGGER.debug("Could not work out the normals", exc_info=True)
+            return
+        self.alerts.normals_from = yesterday.isoformat()
 
     @callback
     def _start_today_if_new_day(self) -> None:
@@ -670,6 +706,7 @@ class LoopWatch:
         written = self.database.write_processor_seconds if self.database is not None else 0.0
         return (
             self.cost_total_seconds + self.watchdog.thread_cpu_seconds + self.automations.processor_seconds + written
+            + self.alerts.processor_seconds
         )
 
     @callback
@@ -979,3 +1016,8 @@ class LoopWatch:
                 del self._unwritten_days[: len(days) - 1]
                 del self.automations.unwritten[: len(runs)]
 
+
+def _seconds(milliseconds: str) -> float | None:
+    """A time a happening's detail carries in milliseconds, in seconds,
+    or None where it is blank."""
+    return int(milliseconds) / 1000 if milliseconds else None

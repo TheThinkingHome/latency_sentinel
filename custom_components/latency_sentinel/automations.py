@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.8 (2026-12-19)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -74,6 +74,11 @@ SETTLED_SECONDS = 1.0
 # A run still going after this long is let go: a run that long is a
 # wait, not a delay to be judged (rule AUTO-02).
 LONGEST_RUN_KEPT_SECONDS = 6 * 3600
+# An automation with no id keeps no trace: a command sent up to this long
+# after its run started is still taken as its, and this many of its runs
+# are remembered (rule LOOP-19).
+NO_ID_RUN_SECONDS = 600
+NO_ID_RUNS_KEPT = 50
 # At most this many runs wait to be read at once (rule AUTO-02).
 RUNS_WAITING_AT_MOST = 500
 
@@ -233,6 +238,10 @@ class AutomationWatch:
         self.hass = hass
         self._stalls = stalls
         self._waiting: dict[str, _Waiting] = {}
+        # Runs of automations with no id, briefly, and which they are
+        # (rule LOOP-19).
+        self._no_id_runs: deque[tuple[str, str, datetime]] = deque(maxlen=NO_ID_RUNS_KEPT)
+        self._no_id: set[str] = set()
         self._normals: dict[str, deque[float]] = {}
         self._unsub_events: list[CALLBACK_TYPE] = []
         self._scripts: deque[AutomationRun] = deque(maxlen=SCRIPT_RUNS_KEPT)
@@ -252,6 +261,8 @@ class AutomationWatch:
         # Told as each run is kept, so an open dashboard can light Refresh
         # (rule DASH-10).
         self.on_kept: Callable[[], None] | None = None
+        # Each run kept, for the alerts (rule NOTE-05).
+        self.on_alert: Callable[[AutomationRun], None] | None = None
         # Told each run as it is read, with its working steps, so the
         # commands it sent can be given their step (rule LOOP-19).
         self.on_steps: Callable[[AutomationRun], None] | None = None
@@ -346,6 +357,11 @@ class AutomationWatch:
             # only; its id is the automation's or the script's id.
             entry = er.async_get(self.hass).async_get(entity_id)
             item_id = entry.unique_id if entry is not None else None
+        if not item_id and kind == "automation" and entity_id:
+            # It keeps no trace, so it cannot be timed, but a command it
+            # sends still names it (rule LOOP-19).
+            self._no_id_runs.append((event.context.id, entity_id, event.time_fired))
+            self._no_id.add(entity_id)
         if item_id and len(self._waiting) < RUNS_WAITING_AT_MOST:
             self._waiting[f"{event.context.id} {entity_id}"] = _Waiting(
                 kind,
@@ -433,7 +449,26 @@ class AutomationWatch:
         found = self._latest(context_id, sent, sent)
         if found is None and leeway > 0:
             found = self._latest(context_id, sent + timedelta(seconds=leeway), sent)
+        if found is None:
+            found = self._no_id_sender(context_id, sent + timedelta(seconds=leeway))
         return found
+
+    def _no_id_sender(self, context_id: str, started_by_then: datetime) -> str | None:
+        """The automation with no id whose run has this context and had
+        started by then, the latest started (rule LOOP-19). It keeps no
+        trace, so when it finished is not known: a run started more than
+        NO_ID_RUN_SECONDS before is not counted."""
+        for heard_context, entity_id, started in reversed(self._no_id_runs):
+            if heard_context != context_id or started > started_by_then:
+                continue
+            if (started_by_then - started).total_seconds() > NO_ID_RUN_SECONDS:
+                return None
+            return entity_id
+        return None
+
+    def has_no_id(self, entity_id: str) -> bool:
+        """Whether this automation was heard to run with no id."""
+        return entity_id in self._no_id
 
     def source_of(self, context_id: str, entity_id: str) -> str:
         """What set off this context's run of this automation, as Home
@@ -494,6 +529,9 @@ class AutomationWatch:
         """Count the run and put it in line for the database."""
         self._count(run)
         self.unwritten.append(run)
+        if self.on_alert is not None:
+            with contextlib.suppress(Exception):
+                self.on_alert(run)
         if self.on_steps is not None:
             with contextlib.suppress(Exception):
                 self.on_steps(run)

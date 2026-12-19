@@ -313,14 +313,21 @@ def _entry_of(hass: HomeAssistant, watch: LoopWatch) -> Any:
 
 async def _announcements_reply(hass: HomeAssistant, watch: LoopWatch, chosen: dict[str, Any]) -> dict[str, Any]:
     """The settings, what each would have fired yesterday, and the voice
-    assistants there are to speak on (rules NOTE-01, NOTE-03)."""
+    assistants there are to speak on (rules NOTE-01, NOTE-03). A learned
+    kind is counted against each one's alert floor from yesterday, with
+    the range kept and what stood out, by name (rule NOTE-04)."""
     yesterday = dt_util.now().date() - timedelta(days=1)
     counts: dict[str, Any] = {}
     if watch.database is not None and watch.database.is_open:
-        counts = await watch.database.async_announcement_counts(yesterday, chosen)
+        counts = await watch.database.async_announcement_counts(yesterday, chosen, watch.alerts.normals)
+    for count in counts.values():
+        for item in count.get("stood_out") or ():
+            state = hass.states.get(item["key"])
+            item["name"] = str(state.attributes.get("friendly_name") or item["key"]) if state is not None else item["key"]
     return {
         "settings": chosen,
         "kinds": [kind.key for kind in announcements.KINDS],
+        "learned": sorted(announcements.LEARNED),
         "counted_day": yesterday.isoformat(),
         "counts": counts,
         "voice_assistants": voice_assistants(hass),

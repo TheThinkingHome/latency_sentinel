@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.8 (2026-12-19)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -123,6 +123,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     watch.responses.restore(await clock.wait(database.async_load_answer_days(today)))
     watch.commands.restore(await clock.wait(database.async_load_command_days(today)))
     watch.device_states.restore(await clock.wait(database.async_load_device_states()))
+    # The alerts' settings, and each device's and automation's normal
+    # from yesterday (rules NOTE-04, NOTE-05).
+    watch.alerts.settings = announcements.settings(dict(entry.options))
+    await clock.wait(watch.async_learn_normals(write_first=False))
     # A restart or a reload starts at full detail: said, when the last
     # step had left it below (rules BUD-06, BUD-07).
     watch.budget.started_after(await clock.wait(database.async_last_budget_step()))
@@ -218,6 +222,7 @@ async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     announcements are read where they are used (rule NOTE-01)."""
     watch = entry.runtime_data
     options = dict(entry.options)
+    watch.alerts.settings = announcements.settings(options)
     if not announcements.only_announcements_changed(watch.options_set_up, options):
         watch.change_settings(
             options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES),
