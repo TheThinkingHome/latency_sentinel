@@ -1570,7 +1570,7 @@ class LatencySentinelPanel extends HTMLElement {
           box(kind[part], (s, on) => { s.kinds[key][part] = on; }, `${name}: ${label}`),
           learned
             ? ["alert floor", percent(kind[`${part}_percent`] ?? 0, (s, number) => { s.kinds[key][`${part}_percent`] = number; }, `${name}: ${label} alert floor, in percent`), "%"]
-            : over === null ? "when it starts"
+            : over === null ? "when it starts and ends"
               : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]);
         // Without Device Sentinel there is nothing to time, so the row
         // stays but cannot be chosen.
