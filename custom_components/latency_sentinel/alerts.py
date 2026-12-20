@@ -43,6 +43,7 @@ from homeassistant.util import dt as dt_util
 
 from . import announcements
 from .announcements import quiet
+from .cause import EVENT_LOOP, FINISHED_WORK, MANY
 from .const import DOMAIN, LOGGER
 from .normals import Normal
 
@@ -59,6 +60,15 @@ BACKUP_HOLDS_AT_MOST_SECONDS = 2 * 3600
 # Never spoken while Home Assistant is going down, whatever the boxes say.
 GOING_DOWN = frozenset({CoreState.stopping, CoreState.final_write, CoreState.stopped, CoreState.not_running})
 TEST_EVENT = f"{EVENT_PREFIX}test"
+# Causes that are not an integration, as the dashboard says them, aloud.
+SAID_NOT_INTEGRATIONS = {
+    "python": "Python garbage collection",
+    "homeassistant": "Home Assistant",
+    "another_thread": "code outside the event loop",
+    EVENT_LOOP: "Python's own event loop",
+    FINISHED_WORK: "clearing up finished work",
+    MANY: "many sources",
+}
 TEST_WORDS = "This is a test alert from Latency Sentinel."
 
 
@@ -185,10 +195,15 @@ class Alerts:
         return state.name if state is not None else entity_id
 
     def _integration_name(self, domain: str) -> str:
+        """A cause or integration as said aloud: the dashboard's words for a
+        cause that is no integration, else Home Assistant's name for it,
+        else its domain in words (rule NOTE-06)."""
+        if domain in SAID_NOT_INTEGRATIONS:
+            return SAID_NOT_INTEGRATIONS[domain]
         try:
             return async_get_loaded_integration(self.hass, domain).name
-        except Exception:  # noqa: BLE001 - a name not known is said as its domain
-            return domain
+        except Exception:  # noqa: BLE001 - a name not known is said as its domain, in words
+            return domain.replace("_", " ")
 
     # ------------------------------------------------------------ speaking
 
@@ -322,7 +337,11 @@ class Alerts:
                         voiced.append(kind)
             # One answer is said once: both passing, the whole time and the
             # device's part of it (rule NOTE-06).
-            if voiced == ["device_latency", "combined_latency"]:
+            # Where the device's part reads the same as the whole, Home
+            # Assistant's part is too small to say.
+            if voiced == ["device_latency", "combined_latency"] and seconds_words(device) == seconds_words(combined):
+                self._speak("combined_latency", f"{name} took {seconds_words(combined)} seconds.")
+            elif voiced == ["device_latency", "combined_latency"]:
                 self._speak("combined_latency",
                             f"{name} took {seconds_words(combined)} seconds, {seconds_words(device)} of it the device.")
             elif voiced == ["device_latency"]:
@@ -357,8 +376,9 @@ class Alerts:
         sides = [] if stall.seen_by == "workers" else self._over_seconds("home_assistant_latency", stall.seconds)
         if sides:
             caused = stall.cause.integration or ""
+            said = self._integration_name(caused) if caused and caused != "unknown" else ""
             words = f"Home Assistant froze for {seconds_words(stall.seconds)} seconds"
-            words += f", caused by {self._integration_name(caused)}." if caused else "."
+            words += f", caused by {said}." if said else "."
             self._tell("home_assistant_latency", sides, {
                 "seconds": round(stall.seconds, 3),
                 "caused_by": caused,
@@ -402,6 +422,8 @@ class Alerts:
         usual pace: Slow Updates, once at each."""
         started = time.perf_counter()
         sides = self._every("slow_updates")
+        # An update with no name of its own is said by its integration's.
+        name = name or self._integration_name(integration)
         if sides:
             self._tell("slow_updates", sides, {
                 "integration": integration,
