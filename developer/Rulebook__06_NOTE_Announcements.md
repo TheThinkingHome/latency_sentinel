@@ -64,11 +64,11 @@ Each check is a few comparisons on what Latency Sentinel has already measured, a
 ### NOTE-06 Spoken
 
 **Each kind whose Voice box is ticked and whose voice threshold or alert floor is passed is spoken on every voice assistant and speaker ticked under Speak On, outside the quiet hours, under the same On switch and the same boxes to suppress restarts and backups as the events.** A voice assistant announces it (`assist_satellite.announce`). A media player says it through the text-to-speech engine chosen under Speak With, the first there is by name to begin with; with none, only voice assistants speak, and the tab says so. What is said is short and plain:
-- Device Latency: "Sink Lights took 9.4 seconds." Combined: the same, then "Home Assistant and the device together."
+- Device Latency: "Sink Lights took 9.4 seconds." Combined: the same, then "Home Assistant and the device together." Both for one answer: "Sink Lights took 6.2 seconds, 6.1 of it the device.", or "Sink Lights took 6.2 seconds." where the device's part reads the same as the whole.
 - Command Latency: "Home Assistant held Front Gate for 1.5 seconds."
-- Home Assistant Latency: "Home Assistant froze for 3.1 seconds, caused by Philips Hue." The integration by its name, or nothing after the seconds where the cause is not known.
+- Home Assistant Latency: "Home Assistant froze for 3.1 seconds, caused by Philips Hue." The integration by its name; a cause that is no integration in the dashboard's words ("Python garbage collection", "many sources", "Home Assistant"); one not loaded by its domain in words; nothing after the seconds where the cause is not known. Found by speaking every cause on James's house, 19 December 2026: garbage collection, its most common freeze, was said "caused by python".
 - Automations & Scripts Delayed: "Window Shades took 4.2 seconds." Delaying Others: "Window Shades froze Home Assistant for 1.4 seconds."
-- Slow Updates: "Weather updates are slow." and "Weather updates are back to their usual pace."
+- Slow Updates: "Weather updates are slow." and "Weather updates are back to their usual pace." An update with no name of its own, as a router's or a printer's on James's house, is said and sent by its integration's name. Its boxes read "when it starts and ends".
 - Seconds with one decimal from a second, two below. Each by the name Home Assistant shows, never its entity id where it has a name.
 - At most 50 speakers, each once.
 
