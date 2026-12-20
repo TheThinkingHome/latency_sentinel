@@ -446,3 +446,58 @@ async def test_the_test_alert_says_each_speakers_result(hass: HomeAssistant, loa
     assert tests == [{"speakers": ["assist_satellite.hall", "media_player.kitchen"], "engine": ""}]
     # A test is never counted as a failed alert, nor as spoken.
     assert watch.alerts.spoken_failed == 0 and watch.alerts.spoken == {}
+
+
+@pytest.mark.parametrize(("integration", "words"), [
+    ("python", "Home Assistant froze for 0.40 seconds, caused by Python garbage collection."),
+    ("many", "Home Assistant froze for 0.40 seconds, caused by many sources."),
+    ("homeassistant", "Home Assistant froze for 0.40 seconds, caused by Home Assistant."),
+    ("usgs_earthquakes_feed", "Home Assistant froze for 0.40 seconds, caused by usgs earthquakes feed."),
+    ("unknown", "Home Assistant froze for 0.40 seconds."),
+    (None, "Home Assistant froze for 0.40 seconds."),
+])
+async def test_each_cause_is_said_in_words(hass: HomeAssistant, integration, words: str) -> None:
+    """A cause that is no integration is said as the dashboard says it,
+    never by its code; one not loaded, in words (rule NOTE-06)."""
+    said = _speaking(hass)
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"])
+    alerts.settings["kinds"]["home_assistant_latency"]["voice_over"] = 0.1
+    alerts.stall(SimpleNamespace(seconds=0.4, seen_by="watchdog", cause=Cause(integration, None, (), 1)))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [data["message"] for _, data in said] == [words]
+
+
+async def test_a_loaded_integration_is_said_by_its_name(hass: HomeAssistant, loaded_entry) -> None:
+    said = _speaking(hass)
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"])
+    alerts.stall(SimpleNamespace(seconds=4.0, seen_by="watchdog", cause=Cause("latency_sentinel", None, (), 1)))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [data["message"] for _, data in said] == ["Home Assistant froze for 4.0 seconds, caused by Latency Sentinel."]
+
+
+async def test_an_update_with_no_name_is_said_by_its_integration(hass: HomeAssistant) -> None:
+    """A router's updates carry no name of their own: its integration's is
+    said, and sent in the event."""
+    said = _speaking(hass)
+    alerts = _voiced(hass, speakers=["assist_satellite.hall"])
+    alerts.settings["kinds"]["slow_updates"].update(event=True, voice=True)
+    heard = _heard(hass, "slow_updates")
+    alerts.update(True, "tplink_router", "", 37.4, 30.0)
+    alerts.update(False, "tplink_router", "", 37.4, None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [data["message"] for _, data in said] == [
+        "tplink router updates are slow.", "tplink router updates are back to their usual pace.",
+    ]
+    assert [e["name"] for e in heard] == ["tplink router", "tplink router"]
+
+
+async def test_a_device_that_took_all_the_time_is_said_simply(hass: HomeAssistant) -> None:
+    """Where Home Assistant's part is too small to say, the device's time
+    is not said twice."""
+    said = _speaking(hass)
+    hass.states.async_set("light.sink", "on", {"friendly_name": "Sink Lights"})
+    alerts = _alerts(hass, device_latency={"voice": True}, combined_latency={"voice": True})
+    alerts.settings.update(speakers=["assist_satellite.hall"], quiet_from="00:00", quiet_to="00:00")
+    alerts.answer(_answer(6200, home_ms=0))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [data["message"] for _, data in said] == ["Sink Lights took 6.2 seconds."]
