@@ -41,7 +41,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("Yesterday's counts beside each, out of the times judged", /^1 of \d[\d,]* as events0 of \d[\d,]* spoken$/.test(text(stalled.children[3])), text(stalled.children[3]));
   const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
   check("A kind with no threshold counts in the same words, with no total", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
-  check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts") && !failing.querySelector('input[type="number"]'));
+  check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts and ends") && !failing.querySelector('input[type="number"]'));
   const voices = [...view.querySelectorAll(".top label.voice")];
   // Device and Combined Latency need Device Sentinel (rule NOTE-02).
   const rowOf = (title) => [...view.querySelectorAll("tbody tr")].find((tr) => text(tr.children[0]).startsWith(title));
