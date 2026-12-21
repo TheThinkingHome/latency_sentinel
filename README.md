@@ -29,6 +29,21 @@ Latency Sentinel watches quietly in the background and saves a clear record of e
 - **Keeps a record of what happened.** Restarts, integrations loading or failing, reloads, updates and backups are kept beside the stalls for 14 days, so a slowdown can be lined up with what changed. A stall during one of Home Assistant's own backups is marked "during a backup".
 - **Tells you only what you choose.** Every alert starts off. On the "Alerts" tab, pick the kinds you want as events for your automations, spoken on a voice assistant, or both. Each device and automation is judged against its own usual time, so a blind that always takes two seconds stays quiet while a light that suddenly does is heard.
 
+## Reading the Needle: Most of What You See Is Normal
+
+Latency Sentinel is a tachometer, not a check-engine light.
+
+When a car sits at a stoplight, the tachometer reads zero. Press the gas and the needle climbs through every RPM in between, doing ordinary work the engine was built to handle. It rarely touches the redline. Latency Sentinel watches Home Assistant's event loop the exact same way. It logs every stall it sees, beginning with stalls as short as 0.1 seconds. Most of those entries are just Home Assistant running: Python taking out the trash with garbage collection, an integration refreshing its data, or a template re-rendering.
+
+Every machine has its own redline. A Raspberry Pi 4, for example, is a commuter car that redlines at 3,500 RPM; a more powerful mini-PC is built to rev up to 8,000. The same workload that barely nudges the needle on a mini-PC can rattle the dashboard on a Pi. Compare your house to itself, not to someone else's screenshot.
+
+**Look for two things:**
+
+1. **The redline.** Stalls long enough to feel, where a light answers late, a voice announcement drags, or an automation fires behind schedule.
+2. **The odometer.** A single 0.2-second stall means nothing. Two thousand of them from the same integration or template add up to minutes of your day lost to *death by a thousand cuts*.
+
+The wiki explains [how to read the tachometer and trace a stall to its real source](https://github.com/TheThinkingHome/latency_sentinel/wiki/How-Latency-Sentinel-Works).
+
 ## What's Planned
 
 | Area | Status |
