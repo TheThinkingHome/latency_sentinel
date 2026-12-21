@@ -63,6 +63,7 @@ This section covers what a person sees and sets: the device and its entities, th
 
 **"Stall Outline" on the settings screen keeps each stall's outline: the states saved and templates rendered inside it, by name, each with how long it took (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)). On at first.** James, 21 December 2026: "We can also have a checkbox for it."
 - **Off,** nothing is timed or sampled, and the budget's ladder has no outline steps (rule [BUD-11](Rulebook__12_BUD_Budget.md#bud-11-the-stall-outline-gives-way-in-two-steps)). Switched on or off, it takes effect at once, as a new Keep at Full Detail does (rule [BUD-10](Rulebook__12_BUD_Budget.md#bud-10-a-changed-setting)).
-- **On the Settings page** under its own heading, "Stall Outline", as one box (rule [DASH-22](Rulebook__13_DASH_Dashboard.md#dash-22-the-settings-page)).
+- **How much detail it keeps is the budget's** (James, 21 December 2026: "the budget is what decides to use the more accurate but proccessor heavy method, or the less accurate and lighter method."): "Stall outline" is a choice in Keep at Full Detail, unticked at first (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)). This box only says whether there is an outline at all.
+- **On the Settings page** as one box under Processor Budget, below Keep at Full Detail (rule [DASH-22](Rulebook__13_DASH_Dashboard.md#dash-22-the-settings-page)).
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py).
