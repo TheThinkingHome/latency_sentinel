@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.9 (2026-12-21)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -36,7 +36,7 @@ from . import announcements, normals
 from .automations import RUNS_FOR_NORMAL, AutomationRun, Step
 from .budget import BudgetStep
 from .commands import HELD_SECONDS, CommandDay, KeptCommand
-from .const import AUTOMATIONS_PAUSED, LOGGER
+from .const import AUTOMATIONS_PAUSED, LOGGER, STALLS_HELD_PER_DAY
 from .events import Happening, happenings_from_rows
 from .responses import Answer, ResponseDay
 from .updates import UpdateDay, update_day_from_row
@@ -508,20 +508,45 @@ class StallDatabase:
         if row is not None or totals[0] or totals[1]:
             checks, lateness, processor = row if row is not None else (0, "[]", 0.0)
             day = DayRecord(local_date, checks, json.loads(lateness), processor, totals[0], totals[1], totals[2])
-        return day, self._load_stalls_sync(local_date)
+        # Only the stalls held in memory are read back: the day's counts
+        # come from its totals, and a busy house can keep tens of
+        # thousands of stalls a day, which took a Raspberry Pi 4 most of
+        # 17 seconds to read and turn back into stalls (rule STOR-08).
+        stalls = self._load_stalls_sync(local_date, newest=STALLS_HELD_PER_DAY)
+        if not any(not stall.during_start_up for stall in stalls):
+            # The last stall the sensor shows is never one from start-up;
+            # when every stall held is one, the newest other is read alone.
+            stalls = self._newest_after_start_up_sync(local_date) + stalls
+        return day, stalls
 
-    def _load_stalls_sync(self, local_date: str) -> list[StoredStall]:
-        """Read one day's stalls back, oldest first (rule STOR-08)."""
+    _STALL_COLUMNS = (
+        "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+        " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on FROM stalls"
+    )
+
+    @staticmethod
+    def _stall_from_row(r: Any) -> StoredStall:
+        return StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12])
+
+    def _load_stalls_sync(self, local_date: str, newest: int | None = None) -> list[StoredStall]:
+        """Read one day's stalls back, oldest first, or only its `newest`
+        (rule STOR-08)."""
         connection = self._open_connection()
-        return [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12])
-            for r in connection.execute(
-                "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on FROM stalls"
-                " WHERE local_date = ? ORDER BY id",
-                (local_date,),
-            )
-        ]
+        if newest is None:
+            every = connection.execute(f"{self._STALL_COLUMNS} WHERE local_date = ? ORDER BY id", (local_date,))
+            return [self._stall_from_row(r) for r in every]
+        latest = connection.execute(
+            f"{self._STALL_COLUMNS} WHERE local_date = ? ORDER BY id DESC LIMIT ?", (local_date, newest)
+        ).fetchall()
+        return [self._stall_from_row(r) for r in reversed(latest)]
+
+    def _newest_after_start_up_sync(self, local_date: str) -> list[StoredStall]:
+        """The day's newest stall that did not come during start-up, if any."""
+        row = self._open_connection().execute(
+            f"{self._STALL_COLUMNS} WHERE local_date = ? AND during_start_up = 0 ORDER BY id DESC LIMIT 1",
+            (local_date,),
+        ).fetchone()
+        return [self._stall_from_row(row)] if row is not None else []
 
     def _load_budget_steps_sync(self, local_date: str) -> list[BudgetStep]:
         """Read one day's budget steps back, oldest first (rule BUD-07)."""
@@ -1109,8 +1134,14 @@ class StallDatabase:
         def apart(stall: StoredStall) -> float:
             return abs((datetime.fromisoformat(stall.ended_utc) - ended).total_seconds())
 
-        stalls = self._load_stalls_sync(dt_util.as_local(ended).date().isoformat())
-        closest = min(stalls, key=apart, default=None)
+        # SQLite picks out the stalls that ended near the moment, so only
+        # those are read and decoded, not the whole day (rule DASH-18).
+        rows = self._open_connection().execute(
+            f"{self._STALL_COLUMNS} WHERE local_date = ?"
+            " AND ABS(julianday(ended_utc) - julianday(?)) * 86400.0 < ?",
+            (dt_util.as_local(ended).date().isoformat(), ended.isoformat(), SAME_STALL_SECONDS * 2),
+        ).fetchall()
+        closest = min((self._stall_from_row(r) for r in rows), key=apart, default=None)
         return closest if closest is not None and apart(closest) < SAME_STALL_SECONDS else None
 
     async def async_load_versions(self) -> dict[str, str] | None:
