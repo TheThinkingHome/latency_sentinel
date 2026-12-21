@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 19 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -163,7 +163,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-18 Details
 
 **Details shows one stall in full: its length, what was running and its library, whether Home Assistant was starting, how long Python cleared memory inside it, how it was seen, the watchdog's look, its snapshots, whether one of Home Assistant's own backups was running (rule [DASH-21](#dash-21-during-a-backup)), the entity or service call it was working on (rule [CAUSE-09](Rulebook__05_CAUSE_Causes.md#cause-09-the-entity-or-service-call-it-was-working-on)), why (rule [CAUSE-10](Rulebook__05_CAUSE_Causes.md#cause-10-why-in-plain-words)), and where Home Assistant was held, innermost line first. For a wait for the workers: the most jobs seen waiting, whose jobs held the workers, most first, and that it is not counted as a stall (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)). For work piling up, in place of where Home Assistant was held: the most pieces of work seen waiting, and whose work was waiting, most first, in ordinary type since they are names, not code (rule [LOOP-12](Rulebook__02_LOOP_Main_Loop.md#loop-12-work-piling-up)).** It is the stall whose time was pressed on Stalls, at its own address (`details?stall=` and when it ended), or else the period's longest. Below it, the budget's steps in the period, each in words, with its level, look, how the recorder and the workers were watched ("Every look" or "Once a second while quiet", rule [BUD-09](Rulebook__12_BUD_Budget.md#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), automation timing, Latency Sentinel's own cost and its share of the budget. A restart after a step below full detail, kept before such a restart was recorded as a step, is shown as the step back, from the restart Home Assistant recorded (rule [BUD-06](Rulebook__12_BUD_Budget.md#bud-06-stepping-down-and-back)). With none, it says Latency Sentinel stayed within its budget. A stall no longer kept is said.
-- **Read when shown,** with `latency_sentinel/stall`, by when the stall ended to the millisecond; the period's reply carries its budget steps.
+- **Read when shown,** with `latency_sentinel/stall`, by when the stall ended to the millisecond; only the stalls that ended within a few milliseconds of it are read from the file, never the whole day. The period's reply carries its budget steps.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
 

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
@@ -70,7 +70,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 ### STOR-08 Today Comes Back After a Restart
 
-**When Home Assistant starts, today's record is read back before monitoring starts:** today's checks, stalls, worst stall and last stall, so the sensors carry on from where they were, today's counts of each integration's updates (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)), and today's counts of Device Sentinel's answers (rule [LOOP-17](Rulebook__02_LOOP_Main_Loop.md#loop-17-the-devices-answer-from-device-sentinel)), added to any heard before they were read.
+**When Home Assistant starts, today's record is read back before monitoring starts:** today's checks, stalls, worst stall and last stall, so the sensors carry on from where they were, today's counts of each integration's updates (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)), and today's counts of Device Sentinel's answers (rule [LOOP-17](Rulebook__02_LOOP_Main_Loop.md#loop-17-the-devices-answer-from-device-sentinel)), added to any heard before they were read. Only the stalls held in memory are read back, the newest 5,000 (rule [LOOP-07](Rulebook__02_LOOP_Main_Loop.md#loop-07-the-record-is-capped)); the day's counts come from its totals. The last stall is never one from start-up, so when every stall held came during start-up, the newest other is read on its own.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
 
