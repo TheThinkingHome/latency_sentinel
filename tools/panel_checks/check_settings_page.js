@@ -30,19 +30,21 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
   check("No view on the row is open", !root.querySelector('.tab[aria-selected="true"]'));
   check("Asked for in the person's language", opened.asked.includes("latency_sentinel/settings"));
   const headings = [...page.querySelectorAll("button.heading")];
-  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget|Stall Outline", headings.map((h) => text(h)));
+  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget", headings.map((h) => text(h)));
   check("Every heading closed to begin with", headings.every((h) => h.getAttribute("aria-expanded") === "false") && !page.querySelector(".field"));
   check("A link to Configure", Boolean(page.querySelector('a[href="/config/integrations/integration/latency_sentinel"]')));
 
   headings[1].click();
   const fields = [...page.querySelectorAll(".field")];
   const names = fields.map((f) => text(f.querySelector(".name")));
-  check("Configure's names under the heading", names.join("|") === "Processor Time Budget|Keep at Full Detail", names);
+  check("Configure's names under the heading", names.join("|") === "Processor Time Budget|Keep at Full Detail|Stall Outline", names);
   check("Configure's help under each name", text(fields[0].querySelector(".what")) === payloads.full.settings.headings[1].fields[0].help);
   const budget = fields[0].querySelector('input[type="number"]');
   check("The value Configure shows", budget.value === "20", budget.value);
   const kept = [...fields[1].querySelectorAll('input[type="checkbox"]')];
-  check("A choice for each kind, with Configure's names, as kept", kept.length === 2 && kept.every((b) => b.checked), kept.length);
+  check("A choice for each kind, with Configure's names, as kept", kept.length === 3
+    && kept.map((b) => b.checked).join() === "true,true,false", kept.map((b) => b.checked));
+  check("Stall outline the third choice, unticked at first", text(fields[1]).includes("Stall outline"), text(fields[1]));
   let save = page.querySelector(".pill");
   check("Save greyed with nothing to save", save && save.disabled);
 
@@ -84,12 +86,13 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
   check("A refusal is said in words, never a code", text(other.querySelector(".refused")) === "A setting has a value that is not allowed, so nothing was saved.", text(other.querySelector(".refused")));
   check("The change still waits after a refusal", text(other.querySelector(".waiting")) === "Not saved yet");
 
-  // Stall Outline: one box under its own heading (rule CFG-07).
+  // Stall Outline: one box under Processor Budget, below Keep at Full
+  // Detail (rule CFG-07).
   const third = await open("full", { route: at("/settings") });
   await settle();
   const outlinePage = third.root.querySelector(".pane .settingspage");
-  outlinePage.querySelectorAll("button.heading")[2].click();
-  const outlineField = outlinePage.querySelector(".field");
+  outlinePage.querySelectorAll("button.heading")[1].click();
+  const outlineField = outlinePage.querySelectorAll(".field")[2];
   check("Stall Outline by Configure's name", text(outlineField.querySelector(".name")) === "Stall Outline", text(outlineField));
   const outlineBox = outlineField.querySelectorAll('input[type="checkbox"]');
   check("One box, ticked as kept", outlineBox.length === 1 && outlineBox[0].checked, outlineBox.length);

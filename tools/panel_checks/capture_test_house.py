@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.8 (2026-12-19)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.9 (2026-12-21)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -160,6 +160,15 @@ def _fill(hass: HomeAssistant, watch) -> None:
     watch.record_stall(0.18, _cause("hue", "aiohue"))
     hass.set_state(CoreState.running)
     hass.states.async_set("light.porch", "on", {"friendly_name": "Porch light"})
+    hass.states.async_set("geo_location.quake_1", "12", {"friendly_name": "Quake near Loja"})
+    hass.states.async_set("sensor.quakes_nearby", "2", {"friendly_name": "Quakes nearby"})
+    # Each step inside a stall, timed and sampled (rule CAUSE-11).
+    timed = [(0, "state", "geo_location.quake_1", 0.62), (1, "template", "sensor.quakes_nearby", 0.55),
+             (0, "state", "geo_location.quake_2", 0.31), (1, "template", "sensor.quakes_nearby", 0.27),
+             (2, "state", "sensor.quakes_nearby", 0.02)]
+    sampled = [(0, "not attributed", None, 0.1), (0, "state", "geo_location.quake_1", 0.6),
+               (1, "template", "a template trigger", 0.5)]
+    outlines = {1.42: (timed, "timed"), 0.996: (sampled, "sampled")}
     for seconds, cause in (
         (0.21, _cause("hue", "aiohue")),
         # What it was working on, an entity by its name (rule CAUSE-09).
@@ -173,7 +182,8 @@ def _fill(hass: HomeAssistant, watch) -> None:
         (0.25, ANOTHER_THREAD),
         (0.22, UNKNOWN),
     ):
-        watch.record_stall(seconds, cause)
+        outline, mode = outlines.get(seconds, (None, None))
+        watch.record_stall(seconds, cause, outline=outline, outline_mode=mode)
     # Every worker thread busy, most with one integration's jobs: listed,
     # never counted as a stall (rule LOOP-13).
     watch.record_stall(0.8, workers_busy([("zha", 40), ("google_drive", 20), ("unknown", 4)]),

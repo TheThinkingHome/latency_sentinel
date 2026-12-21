@@ -344,6 +344,50 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     partsText.includes("Held By") && partsText.includes("Philips Hue (on Porch light), reading the data it received")
     && partsText.includes("action/1 light.turn_on"), partsText);
 
+  console.log("Each step inside a stall");
+  // The outline on Details, each dot joined to its parent's by a line
+  // (rule CAUSE-11).
+  const stallOf = async (seconds) => {
+    const opened = await open("full");
+    const row = stallRows(opened.root).find((r) => text(r.children[1]) === seconds);
+    row.querySelector("td.time a").click();
+    await settle();
+    await settle();
+    return opened.root;
+  };
+  root = await stallOf("1.42 s");
+  let outline = root.querySelector(".details .outline");
+  let orows = outline ? [...outline.querySelectorAll(".orow")] : [];
+  check("Headed, and said to be each step timed", text(root.querySelector(".details")).includes("Each Step Inside It")
+    && text(root.querySelector(".details .outline").previousElementSibling.querySelector("strong")) === "Each step timed.");
+  check("The stall at the top, then its steps, its own code last",
+    orows.map((r) => text(r.querySelector(".olabel"))).join("|")
+    === "U.S. Geological Survey Earthquake Hazards (USGS)|State saved: Quake near Lojageo_location.quake_1|Template rendered for Quakes nearbysensor.quakes_nearby"
+    + "|State saved: geo_location.quake_2|Template rendered for Quakes nearbysensor.quakes_nearby|State saved: Quakes nearbysensor.quakes_nearby"
+    + "|Its own code", orows.map((r) => text(r.querySelector(".olabel"))));
+  check("Each with its time", orows.map((r) => text(r.querySelector(".num"))).join() === "1.42 s,0.62 s,0.55 s,0.31 s,0.27 s,0.02 s,0.49 s",
+    orows.map((r) => text(r.querySelector(".num"))));
+  check("Each indented by its depth", orows.map((r) => parseInt(r.querySelector(".olabel").style.paddingLeft, 10)).join() === "22,42,62,42,62,82,42",
+    orows.map((r) => r.querySelector(".olabel").style.paddingLeft));
+  const svg = outline && outline.querySelector("svg.lines");
+  const paths = svg ? [...svg.querySelectorAll("path")].map((p) => p.getAttribute("d")) : [];
+  check("A dot for every step", svg && svg.querySelectorAll("circle").length === orows.length);
+  check("A line from each step's parent's dot to its own, unbroken",
+    paths.join("|") === "M10 13 V39 H30|M30 39 V65 H50|M10 13 V91 H30|M30 91 V117 H50|M50 117 V143 H70|M10 13 V169 H30", paths);
+  check("Bars against the whole stall", orows[0].querySelector(".obar > div").style.width === "100%"
+    && orows[1].querySelector(".obar > div").className === "part-state" && orows[2].querySelector(".obar > div").className === "part-template");
+  root = await stallOf("1.00 s");
+  outline = root.querySelector(".details .outline");
+  orows = outline ? [...outline.querySelectorAll(".orow")] : [];
+  check("Sampled: said, with what not attributed means", text(outline.previousElementSibling).startsWith("Sampled. What Home Assistant was running was read every 10 ms")
+    && text(outline.previousElementSibling).includes("Not attributed\u201d is the time before the stall was first seen"), text(outline && outline.previousElementSibling));
+  check("Sampled: not attributed first, set apart", orows[1].classList.contains("unseen") && text(orows[1].querySelector(".olabel")) === "Not attributed"
+    && outline.querySelector("svg circle.unseen") !== null);
+  check("A trigger's template by its kind", text(orows[3].querySelector(".olabel")) === "Template rendered for a template trigger");
+  root = await stallOf("0.49 s");
+  check("A stall with no steps recorded: said", root.querySelector(".details .outline") === null
+    && text(root.querySelector(".details")).includes("No steps were recorded for this stall"));
+
   console.log("Events while a chip is set");
   ({ root } = await open("full"));
   const events = () => rows(root).filter((r) => r.classList.contains("event")).length;

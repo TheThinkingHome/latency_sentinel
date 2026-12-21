@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_causes.js, Version: 0.0.5 (2026-12-08)
+// File: tools/panel_checks/check_causes.js, Version: 0.0.9 (2026-12-21)
 // Panel checks: Causes (rule DASH-13). Each cause in the
 // period with its stalls, those while starting, its time held up and its
 // share of it, its longest and typical stall, largest share first. The
@@ -21,7 +21,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   check("A row for each cause", list.length === today.by_cause.length && list.length > 0, list.length);
   check("In the server's order", list.every((row, i) => name(row) === today.causes[today.by_cause[i].cause].name), list.map(name));
   check("Largest share first", list.every((row, i) => i === 0 || share(list[i - 1]) >= share(row)), list.map(share));
-  check("Headed as the Stalls list is", [...root.querySelectorAll(".causes th")].map(text).join("|") === "What Was Running|Stalls|Time Held Up|Share|Longest|Typical");
+  check("Headed as the Stalls list is", [...root.querySelectorAll(".causes th")].map(text).join("|") === "What Was Running|Stalls|Time Held Up|Share|Longest|Typical|Where the Time Went");
   const top = today.by_cause[0];
   const first = list[0].children;
   check("Its stalls", text(first[1]) === String(top.stalls));
@@ -45,12 +45,29 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   if (onlyStarting >= 0) {
     const cells = [...list[onlyStarting].children];
     check("Only while starting: said once, not a row of zeros", cells.length === 2
-      && text(cells[1]) === "Only while Home Assistant was starting" && cells[1].getAttribute("colspan") === "5"
+      && text(cells[1]) === "Only while Home Assistant was starting" && cells[1].getAttribute("colspan") === "6"
       && text(list[onlyStarting].querySelector(".tag")) === `${today.by_cause[onlyStarting].start_up_stalls} while starting`, cells.map(text));
   }
   const longest = list.findIndex((row) => row.children[4].classList.contains("long"));
   check("Longest coloured as in Stalls", longest >= 0 || today.by_cause.every((row) => row.longest_seconds < 1));
   check("The period said above", text(root.querySelector(".causes .summary")).startsWith(`Today: ${today.stalls} stalls`), text(root.querySelector(".causes .summary")));
+  // Where each cause's time went, from its stalls with steps recorded
+  // (rule DASH-13).
+  const splitAt = today.by_cause.findIndex((row) => row.split);
+  check("The house has a cause with steps recorded", splitAt >= 0);
+  if (splitAt >= 0) {
+    const cell = list[splitAt].querySelector("td.split");
+    const pieces = [...cell.querySelectorAll(".splitbar > div")];
+    const widths = pieces.map((p) => parseFloat(p.style.width));
+    check("Its time split into parts that make the whole", pieces.length >= 3 && Math.abs(widths.reduce((a, b) => a + b, 0) - 100) < 0.5, widths);
+    check("Templates first, as the legend lists them", pieces[0].className === "part-template", pieces.map((p) => p.className));
+    const row = today.by_cause[splitAt];
+    check("In words, with how many of its stalls when not all", /^Templates \d+%, states saved \d+%, its own code \d+%(, not attributed \d+%)?; from 2 of \d+ stalls$/.test(text(cell.querySelector(".words")))
+      && row.split.stalls < row.stalls, text(cell.querySelector(".words")));
+  }
+  const without = today.by_cause.findIndex((row) => !row.split && row.stalls);
+  check("A cause with no steps recorded: said", without >= 0 && text(list[without].querySelector("td.split")) === "No steps recorded");
+  check("A legend for the parts", text(root.querySelector(".causes .legend")) === "Where the time went:TemplatesStates savedIts own codeNot attributed", text(root.querySelector(".causes .legend")));
   check("Nothing raised", opened.errors.length === 0, opened.errors);
 
   console.log("The period");
