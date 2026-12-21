@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_budget.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_budget.py, Version: 0.0.9 (2026-12-21)
 
 """The budget: the cost measured over 15 minutes, the ladder the
 checklist orders, stepping down and back, what each step changes, and
@@ -84,6 +84,8 @@ def _minutes(budget: Budget, minutes: int, per_hour: float) -> None:
 def test_by_default_automation_timing_gives_way_before_stalls() -> None:
     assert ladder(["stalls", "automations"]) == [
         Rung("watching", WATCHING_QUIETER),
+        Rung("outline", "sampled"),
+        Rung("outline", "off"),
         Rung("automations", AUTOMATIONS_STALLED_ONLY),
         Rung("automations", AUTOMATIONS_PAUSED),
         Rung("stalls", 0.15),
@@ -93,8 +95,16 @@ def test_by_default_automation_timing_gives_way_before_stalls() -> None:
 
 def test_a_kind_not_ticked_gives_way_first() -> None:
     assert [rung.kind for rung in ladder(["automations"])] == [
-        "watching", "stalls", "stalls", "automations", "automations"]
+        "watching", "outline", "outline", "stalls", "stalls", "automations", "automations"]
     assert [rung.kind for rung in ladder(["stalls"])] == [
+        "watching", "outline", "outline", "automations", "automations", "stalls", "stalls"]
+
+
+def test_the_outline_gives_way_after_the_quieter_watching_and_before_any_detection() -> None:
+    """Sampled, then none, right after the first step; with the outline
+    switched off, it has no steps at all (rules BUD-11, CFG-07)."""
+    assert ladder([])[1:3] == [Rung("outline", "sampled"), Rung("outline", "off")]
+    assert [rung.kind for rung in ladder([], outline=False)] == [
         "watching", "automations", "automations", "stalls", "stalls"]
 
 
@@ -140,22 +150,33 @@ async def test_over_the_budget_it_steps_down_once_each_fifteen_minutes(hass: Hom
     assert budget.level == 1, "held while the measure catches up"
     _minutes(budget, 1, OVER)
     assert budget.level == 2
+    assert budget.outline == "sampled"
+    assert watch.watchdog.sampling
+    assert not watch.steps.installed
+    _minutes(budget, 15, OVER)
+    assert budget.level == 3
+    assert budget.outline == "off"
+    assert not watch.watchdog.sampling
+    assert not watch.steps.installed
+    _minutes(budget, 15, OVER)
+    assert budget.level == 4
     assert watch.automations.mode == AUTOMATIONS_STALLED_ONLY
     assert watch.automations.watching
     _minutes(budget, 15, OVER)
-    assert budget.level == 3
+    assert budget.level == 5
     assert watch.automations.mode == AUTOMATIONS_PAUSED
     assert not watch.automations.watching
     _minutes(budget, 15, OVER)
-    assert budget.level == 4
+    assert budget.level == 6
     assert watch.watchdog.look == 0.15
     _minutes(budget, 15, OVER)
-    assert budget.level == 5
+    assert budget.level == 7
     assert watch.watchdog.look == 0.2
     assert watch.watchdog.quieter, "kept on every later step"
-    assert [step.happened for step in budget.steps_today] == ["down"] * 5
-    assert [step.level for step in budget.steps_today] == [1, 2, 3, 4, 5]
-    assert [step.watching for step in budget.steps_today] == [WATCHING_QUIETER] * 5
+    assert [step.happened for step in budget.steps_today] == ["down"] * 7
+    assert [step.level for step in budget.steps_today] == [1, 2, 3, 4, 5, 6, 7]
+    assert [step.watching for step in budget.steps_today] == [WATCHING_QUIETER] * 7
+    assert [step.outline for step in budget.steps_today] == ["timed", "sampled"] + ["off"] * 5
 
 
 async def test_between_seventy_and_a_hundred_percent_it_stays(hass: HomeAssistant, budget) -> None:
@@ -169,8 +190,8 @@ async def test_between_seventy_and_a_hundred_percent_it_stays(hass: HomeAssistan
 async def test_at_the_last_step_still_over_is_recorded_once_each_fifteen_minutes(
     hass: HomeAssistant, budget
 ) -> None:
-    _minutes(budget, 75, OVER)
-    assert budget.level == 5
+    _minutes(budget, 105, OVER)
+    assert budget.level == 7
     _minutes(budget, 15, OVER)
     _minutes(budget, 14, OVER)
     over = [step for step in budget.steps_today if step.happened == "over at the last step"]
@@ -178,7 +199,7 @@ async def test_at_the_last_step_still_over_is_recorded_once_each_fifteen_minutes
     _minutes(budget, 1, OVER)
     over = [step for step in budget.steps_today if step.happened == "over at the last step"]
     assert len(over) == 2
-    assert budget.level == 5
+    assert budget.level == 7
 
 
 # ------------------------------------------------------ stepping back
@@ -186,22 +207,27 @@ async def test_at_the_last_step_still_over_is_recorded_once_each_fifteen_minutes
 
 async def test_under_seventy_percent_for_an_hour_it_steps_back(hass: HomeAssistant, budget) -> None:
     watch = budget.watch
-    _minutes(budget, 75, OVER)
-    assert budget.level == 5
+    _minutes(budget, 105, OVER)
+    assert budget.level == 7
     # With nothing used, the 15-minute measure is under 70 percent from
     # the 9th quiet minute. A cost that lands the measure on exactly 70
     # percent would leave the minute to rounding.
     _minutes(budget, 68, 0.0)
-    assert budget.level == 5
+    assert budget.level == 7
     _minutes(budget, 1, 0.0)
-    assert budget.level == 4
+    assert budget.level == 6
     assert watch.watchdog.look == 0.15
     _minutes(budget, 59, UNDER)
-    assert budget.level == 4, "held an hour after each step back"
+    assert budget.level == 6, "held an hour after each step back"
     _minutes(budget, 1, UNDER)
-    assert budget.level == 3
-    _minutes(budget, 120, UNDER)
+    assert budget.level == 5
+    _minutes(budget, 180, UNDER)
+    assert budget.level == 2
+    assert watch.watchdog.sampling
+    _minutes(budget, 60, UNDER)
     assert budget.level == 1
+    assert watch.steps.installed
+    assert not watch.watchdog.sampling
     assert watch.automations.mode == AUTOMATIONS_FULL
     assert watch.watchdog.quieter, "the first step is the last given back"
     _minutes(budget, 60, UNDER)
@@ -210,7 +236,7 @@ async def test_under_seventy_percent_for_an_hour_it_steps_back(hass: HomeAssista
     assert watch.watchdog.look_seconds is None
     assert not watch.watchdog.quieter
     assert watch.automations.watching
-    assert [step.happened for step in budget.steps_today[-5:]] == ["up"] * 5
+    assert [step.happened for step in budget.steps_today[-7:]] == ["up"] * 7
     assert budget.steps_today[-1].watching == WATCHING_EVERY_LOOK
 
 
@@ -227,7 +253,8 @@ async def test_switching_monitoring_off_and_on_measures_again(hass: HomeAssistan
     assert budget.level == 2
     # The step taken before stays: the quieter watching is still on.
     assert watch.watchdog.quieter
-    assert watch.automations.mode == AUTOMATIONS_STALLED_ONLY
+    assert watch.watchdog.sampling
+    assert not watch.steps.installed
 
 
 # ------------------------------------------------------ the real effects
@@ -337,7 +364,9 @@ async def test_the_diagnostics_show_the_ladder_and_todays_steps(hass: HomeAssist
     assert shown["budget_seconds_per_hour"] == 20
     assert shown["level"] == 1
     assert shown["ladder"][0] == f"watching: {WATCHING_QUIETER}"
-    assert shown["ladder"][1] == f"automations: {AUTOMATIONS_STALLED_ONLY}"
+    assert shown["ladder"][1] == "outline: sampled"
+    assert shown["ladder"][3] == f"automations: {AUTOMATIONS_STALLED_ONLY}"
+    assert shown["outline"] == "timed"
     assert shown["watching"] == WATCHING_QUIETER
     assert shown["automation_timing"] == AUTOMATIONS_FULL
     assert shown["budget_used_percent"] == pytest.approx(150, abs=1)
@@ -357,12 +386,12 @@ async def test_each_step_is_written_to_the_database(hass: HomeAssistant, loaded_
     await loaded_entry.runtime_data.async_write()
     with sqlite3.connect(Path(hass.config.path(FOLDER)) / FILE) as connection:
         rows = connection.execute(
-            "SELECT happened, level, look_seconds, automation_timing, budget_used_percent, watching"
+            "SELECT happened, level, look_seconds, automation_timing, budget_used_percent, watching, outline"
             " FROM budget_steps ORDER BY id"
         ).fetchall()
     assert [row[:4] + row[5:] for row in rows] == [
-        ("down", 1, LOOK_SECONDS, AUTOMATIONS_FULL, WATCHING_QUIETER),
-        ("down", 2, LOOK_SECONDS, AUTOMATIONS_STALLED_ONLY, WATCHING_QUIETER),
+        ("down", 1, LOOK_SECONDS, AUTOMATIONS_FULL, WATCHING_QUIETER, "timed"),
+        ("down", 2, LOOK_SECONDS, AUTOMATIONS_FULL, WATCHING_QUIETER, "sampled"),
     ]
     assert rows[0][4] == pytest.approx(150, abs=1)
     assert budget.unwritten == []

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings_page.py, Version: 0.0.8 (2026-12-18)
+# File: tests/test_settings_page.py, Version: 0.0.9 (2026-12-21)
 
 """The dashboard's Settings page: Configure's settings under headings,
 with Configure's words, saved through the settings screen with only
@@ -33,9 +33,12 @@ async def test_the_page_has_configures_settings_and_words(hass: HomeAssistant, l
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/settings", "language": "en"})
     assert reply["success"], reply
     headings = reply["result"]["headings"]
-    assert [h["title"] for h in headings] == ["Storage", "Processor Budget"]
+    assert [h["title"] for h in headings] == ["Storage", "Processor Budget", "Stall Outline"]
     fields = {f["id"]: f for h in headings for f in h["fields"]}
-    assert list(fields) == [CONF_STORAGE_WRITE_MINUTES, CONF_BUDGET_SECONDS, CONF_FULL_DETAIL]
+    assert list(fields) == [CONF_STORAGE_WRITE_MINUTES, CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline"]
+    assert fields["stall_outline"]["kind"] == "switch"
+    assert fields["stall_outline"]["value"] is True
+    assert fields["stall_outline"]["name"] == "Stall Outline"
     assert fields[CONF_STORAGE_WRITE_MINUTES]["name"] == "Storage Write Interval"
     assert fields[CONF_STORAGE_WRITE_MINUTES]["help"].startswith("How long new stalls are held in memory")
     assert fields[CONF_STORAGE_WRITE_MINUTES]["value"] == DEFAULT_STORAGE_WRITE_MINUTES

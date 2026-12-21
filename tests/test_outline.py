@@ -126,7 +126,9 @@ async def test_the_outline_survives_a_restart(hass: HomeAssistant, loaded_entry)
     with sqlite3.connect(Path(hass.config.path(FOLDER)) / FILE) as connection:
         (row,) = connection.execute("SELECT outline FROM stalls").fetchall()
     connection.close()
-    assert [tuple(step) for step in json.loads(row[0])] == list(kept)
+    stored = json.loads(row[0])
+    assert stored["mode"] == "timed"
+    assert [tuple(step) for step in stored["steps"]] == list(kept)
     assert await hass.config_entries.async_setup(loaded_entry.entry_id)
     await hass.async_block_till_done()
     assert loaded_entry.runtime_data.today_stalls[-1].outline == kept
@@ -191,3 +193,71 @@ async def test_a_step_from_the_work_before_the_stall_is_left_out(hass: HomeAssis
     outline = steps.outline(9.9, 10.40, 0.16, 0.1)
     assert [name for _, _, name, _ in outline] == ["sensor.boiler_tank", "sensor.boiler_average"]
     assert [depth for depth, *_ in outline] == [0, 1]
+
+
+# ------------------------------------------------------------ sampled
+
+
+def test_a_sampled_outline_says_what_was_not_seen_and_each_step_in_order() -> None:
+    """Each hand-off point once, in the order first seen, inner under
+    outer, with the time it was seen; first the time not seen."""
+    from custom_components.latency_sentinel.outline import UNSEEN, sampled_outline  # noqa: PLC0415
+
+    tank = (STATE, "sensor.boiler_tank")
+    average = (TEMPLATE, "sensor.boiler_average")
+    samples = [(0.01, ()), (0.01, (tank,)), (0.01, (tank, average)), (0.01, (tank, average)), (0.01, (tank,))]
+    outline = sampled_outline(samples, 0.15)
+    assert outline == [
+        (0, UNSEEN, None, 0.1),
+        (0, STATE, "sensor.boiler_tank", 0.04),
+        (1, TEMPLATE, "sensor.boiler_average", 0.02),
+    ]
+    assert sampled_outline([], 0.2) is None
+
+
+async def test_a_sampled_stall_names_the_template_inside_it(hass: HomeAssistant, loaded_entry) -> None:
+    """With the outline sampled, nothing is timed; the watchdog reads the
+    stalled loop's stack and the stall's outline names the state saved
+    and the template rendered inside it, and what it did not see
+    (rules BUD-11, CAUSE-11)."""
+    import asyncio  # noqa: PLC0415
+
+    from custom_components.latency_sentinel.outline import UNSEEN  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    watch.set_outline("sampled")
+    assert watch.watchdog.sampling
+    assert not watch.steps.installed
+    owner = Average()
+    template = Template("{{ states('sensor.boiler_tank') }} {{ slow }}", hass)
+
+    class Slower:
+        """Busy, as a template working through many entities is: a loop
+        that only sleeps uses no processor time, and the watchdog reads a
+        loop doing no work only every third look (rule LOOP-09)."""
+
+        def __str__(self) -> str:
+            ends = time.perf_counter() + 0.6
+            while time.perf_counter() < ends:
+                pass
+            return "done"
+
+    async_track_template_result(hass, [TrackTemplate(template, {"slow": Slower()})], owner.updated)
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.3)
+    hass.states.async_set("sensor.boiler_tank", "64")
+    for _ in range(20):
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        stall = next((s for s in reversed(watch.today_stalls) if s.outline_mode == "sampled"), None)
+        if stall is not None:
+            break
+    assert stall is not None, [(s.seconds, s.outline_mode) for s in watch.today_stalls]
+    kinds = [(depth, kind, name) for depth, kind, name, _ in stall.outline]
+    assert kinds[0] == (0, UNSEEN, None)
+    assert (0, STATE, "sensor.boiler_tank") in kinds
+    assert (1, TEMPLATE, "sensor.boiler_average") in kinds
+    seen = {name: seconds for _, _, name, seconds in stall.outline}
+    assert seen["sensor.boiler_average"] >= 0.3
+    assert seen[None] <= 2 * watch.watchdog.look + 0.05
+    assert watch.steps.calls == 0 or not watch.steps.kept

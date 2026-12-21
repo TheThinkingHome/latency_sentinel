@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings.py, Version: 0.0.8 (2026-12-18)
+# File: tests/test_settings.py, Version: 0.0.9 (2026-12-21)
 
 """The settings screen: the Storage Write Interval, the Processor Time
 Budget and Keep at Full Detail, their defaults, their ranges, and that a
@@ -87,9 +87,38 @@ async def test_a_new_budget_and_checklist_take_effect_at_once(hass: HomeAssistan
     assert budget.seconds_per_hour_allowed == 40
     assert budget.full_detail == ["automations"]
     # Stalls are not ticked, so they give way first, after the lighter
-    # watch on the recorder and the workers (rule BUD-09).
-    assert [rung.kind for rung in budget.rungs[:3]] == ["watching", "stalls", "stalls"]
+    # watch on the recorder and the workers (rule BUD-09) and the stall
+    # outline (rule BUD-11).
+    assert [rung.kind for rung in budget.rungs[:5]] == ["watching", "outline", "outline", "stalls", "stalls"]
     assert loaded_entry.runtime_data.monitoring
+
+
+async def test_switching_the_outline_off_takes_effect_at_once(hass: HomeAssistant, loaded_entry) -> None:
+    """Off, no step is timed or sampled and the ladder has no outline
+    steps; on again, each step is timed (rules CFG-07, BUD-11)."""
+    from custom_components.latency_sentinel.const import CONF_STALL_OUTLINE  # noqa: PLC0415
+
+    watch = loaded_entry.runtime_data
+    assert watch.steps.installed
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_STORAGE_WRITE_MINUTES: 5, CONF_BUDGET_SECONDS: 20, CONF_STALL_OUTLINE: False}
+    )
+    await hass.async_block_till_done()
+    assert loaded_entry.options[CONF_STALL_OUTLINE] is False
+    assert watch.outline_mode == "off"
+    assert not watch.steps.installed
+    assert not watch.watchdog.sampling
+    assert "outline" not in [rung.kind for rung in watch.budget.rungs]
+    watch._stall_ended(0.3, [])
+    assert watch.today_stalls[-1].outline is None
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_STORAGE_WRITE_MINUTES: 5, CONF_BUDGET_SECONDS: 20, CONF_STALL_OUTLINE: True}
+    )
+    await hass.async_block_till_done()
+    assert watch.outline_mode == "timed"
+    assert watch.steps.installed
 
 
 @pytest.mark.parametrize("seconds", [4, 121])
