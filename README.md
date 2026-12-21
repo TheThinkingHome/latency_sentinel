@@ -80,7 +80,7 @@ It also hooks in at three more places:
 
 - A small marker task goes into the recorder's queue now and then, to measure how far behind history is (`recorder_watch.py`).
 - A garbage collection callback (`gc.callbacks`) times Python's garbage collection (`watchdog.py`).
-- A watchdog thread reads where the event loop and the worker threads are while Home Assistant is held (`watchdog.py`, `workers.py`). It reads only and changes nothing.
+- A watchdog thread reads where the event loop and the worker threads are while Home Assistant is held (`watchdog.py`, `workers.py`), and when the processor budget asks, samples a stall's stack in place of the two stopwatches above (`outline.py`). It reads only and changes nothing.
 
 Turning **"Monitoring"** off puts every original back, removes the callback, stops the watchdog thread and sends no more markers. If something in your system behaves oddly and you want to rule Latency Sentinel out, turn **"Monitoring"** off, with no restart needed.
 
