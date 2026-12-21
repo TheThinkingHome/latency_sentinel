@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_own_cost.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_own_cost.py, Version: 0.0.9 (2026-12-21)
 
 """Latency Sentinel's own processor time as a diagnostic sensor: the last
 15 minutes in seconds per hour, the budget's own figure, on the quarter
@@ -149,7 +149,10 @@ async def test_the_figure_is_the_watch_and_the_thread_together(hass: HomeAssista
     before = watch.watchdog.thread_cpu_seconds
     figure = watch.own_processor_seconds()
     after = watch.watchdog.thread_cpu_seconds
-    rest = watch.cost_total_seconds + watch.automations.processor_seconds + watch.database.write_processor_seconds
+    rest = (
+        watch.cost_total_seconds + watch.automations.processor_seconds + watch.database.write_processor_seconds
+        + watch.alerts.processor_seconds + watch.steps.processor_seconds
+    )
     assert rest + before - 1e-9 <= figure <= rest + after + 1e-9, (figure, rest, before, after)
     assert watch.watchdog.thread_cpu_seconds > 0
 
@@ -209,14 +212,17 @@ async def test_set_up_is_timed_and_its_own_work_counted(hass: HomeAssistant, loa
 
 async def test_reading_today_back_is_split_into_waiting_and_reading(hass: HomeAssistant, loaded_entry) -> None:
     """Of opening the database and reading today back, how long its jobs
-    waited for a worker thread and how long they read, so a slow start-up
-    can be told apart from a slow file (rule LOOP-08)."""
+    waited for a worker thread, how long they read and the processor time
+    the reading used, so a slow start-up can be told apart from a slow
+    file (rule LOOP-08)."""
     set_up = loaded_entry.runtime_data.set_up
     split = set_up["opening_and_reading_today_back_seconds"]
-    assert set(split) == {"waiting_for_a_worker", "reading"}
+    assert set(split) == {"waiting_for_a_worker", "reading", "reading_processor"}
     assert all(seconds >= 0 for seconds in split.values())
     assert split["reading"] > 0
     assert split["reading"] <= set_up["seconds"] + 0.002
+    # The processor time the reading used is part of its time, rounded.
+    assert split["reading_processor"] <= split["reading"] + 0.002
 
 
 async def test_time_waited_is_not_counted_as_own_work() -> None:
