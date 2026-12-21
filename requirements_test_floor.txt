@@ -15,3 +15,8 @@ home-assistant-frontend==20260930.2
 # The Command Line integration's own requirement, for the test of a
 # stall that names the entity it was working on (rule CAUSE-09).
 jsonpath-python==1.1.6
+#
+# Bluetooth helper the harness patches. home-assistant-bluetooth asks only
+# for 4.0 or newer, and 10.0 removed the function the harness patches, so
+# every test errors at setup. Held at the last version that works.
+habluetooth==7.2.2
