@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.8 (2026-12-19)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.9 (2026-12-21)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -1383,6 +1383,11 @@ class LatencySentinelPanel extends HTMLElement {
           } });
         return el("span", { class: "say" }, input, field.unit, el("span", { class: "what" }, `${field.min} to ${field.max}`));
       }
+      if (field.kind === "switch") {
+        const box = el("input", { type: "checkbox", "aria-label": field.name, onchange: (ev) => change(field, ev.target.checked) });
+        box.checked = Boolean(valueOf(field));
+        return el("div", { class: "choices" }, el("label", {}, box, "On"));
+      }
       return el("div", { class: "choices" }, ...field.choices.map((choice) => {
         const box = el("input", { type: "checkbox", "aria-label": choice.name, onchange: (ev) => {
           const now = valueOf(field).filter((v) => v !== choice.value);
@@ -1945,14 +1950,17 @@ class LatencySentinelPanel extends HTMLElement {
       down: "Stepped down", up: "Stepped back up",
       "over at the last step": "Over the budget, nowhere left to step", over: "Over the budget, nowhere left to step",
       "full detail at start": "Back to full detail when Latency Sentinel started",
-      "full detail after a settings change": "Back to full detail when Keep at Full Detail changed",
+      "full detail after a settings change": "Back to full detail when Keep at Full Detail or Stall Outline changed",
     };
+    // How the stall outline was kept at each step (rule BUD-11).
+    const outlineWords = { timed: "Each step timed", sampled: "Sampled", off: "Off" };
     // A step back at start measured nothing: its cost is left blank.
     const measured = (step) => !["full detail at start", "full detail after a settings change"].includes(step.happened);
     const withDay = !["today", "yesterday", "day"].includes(period.key);
     return [title, el("div", { class: "wide" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "What Happened"), el("th", { class: "num" }, "Level"),
-        el("th", { class: "num" }, "Look"), el("th", {}, "Recorder and Workers"), el("th", {}, "Automation Timing"),
+        el("th", { class: "num" }, "Look"), el("th", {}, "Recorder and Workers"), el("th", {}, "Stall Outline"),
+        el("th", {}, "Automation Timing"),
         el("th", { class: "num" }, "Own Cost"),
         el("th", { class: "num" }, "Of the Budget"))),
       el("tbody", {}, steps.map((step) => el("tr", {},
@@ -1961,6 +1969,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, String(step.level)),
         el("td", { class: "num" }, `${step.look_seconds} s`),
         el("td", {}, step.watching === "once a second while quiet" ? "Once a second while quiet" : "Every look"),
+        el("td", {}, outlineWords[step.outline] || outlineWords.timed),
         el("td", {}, step.automation_timing),
         el("td", { class: "num" }, measured(step) ? `${step.seconds_per_hour.toFixed(2)} s/h` : ""),
         el("td", { class: "num" }, measured(step) ? `${Math.round(step.budget_used_percent)}%` : ""))))))];
