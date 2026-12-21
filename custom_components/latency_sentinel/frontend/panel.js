@@ -377,6 +377,28 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// An SVG element, for the lines joining a stall's outline (rule CAUSE-11).
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return node;
+}
+
+// The outline's geometry: one row's height, one level's indent, and where
+// the first level's dot sits.
+const OUTLINE_ROW = 26;
+const OUTLINE_INDENT = 20;
+const OUTLINE_LEFT = 10;
+
+// The parts of a cause's time on Causes, and on Details' outline bars
+// (rules CAUSE-11, DASH-13), in the order shown.
+const SPLIT_PARTS = [
+  ["template", "templates"],
+  ["state", "states saved"],
+  ["own", "its own code"],
+  ["not attributed", "not attributed"],
+];
+
 const STYLE = `
   [hidden] { display: none !important; }
   :host { display: block; min-height: 100%; background: var(--primary-background-color);
@@ -532,6 +554,28 @@ const STYLE = `
   .tag.felt.long { color: var(--error-color, #db4437); border-color: currentColor; }
   .why { margin-left: 8px; color: var(--secondary-text-color); font-style: italic; } /* why it stalled (rule CAUSE-10) */
   .doing { margin-left: 8px; color: var(--secondary-text-color); } /* what the integration was doing (rule DASH-06) */
+  .outline { position: relative; margin: 4px 10px 8px; }
+  .outline svg.lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .outline svg.lines path { fill: none; stroke: var(--secondary-text-color); stroke-width: 1.5; opacity: 0.6; }
+  .outline svg.lines circle { fill: var(--primary-color); }
+  .outline svg.lines circle.unseen { fill: var(--disabled-text-color, #999); }
+  .orow { display: grid; grid-template-columns: minmax(0, 1fr) 5.5em minmax(60px, 28%); align-items: center; gap: 8px; height: ${OUTLINE_ROW}px; }
+  .orow .olabel { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .orow .olabel .tag { margin-left: 6px; }
+  .orow.root .olabel { font-weight: 500; }
+  .orow.unseen .olabel { color: var(--secondary-text-color); font-style: italic; }
+  .orow .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .obar { height: 8px; border-radius: 4px; background: var(--divider-color); overflow: hidden; }
+  .obar > div, .splitbar > div { height: 100%; }
+  .part-template { background: var(--primary-color); }
+  .part-state { background: var(--accent-color, #ff9800); }
+  .part-own { background: var(--secondary-text-color); }
+  .part-root { background: var(--primary-text-color); opacity: 0.5; }
+  .part-unseen { background: var(--disabled-text-color, #bbb); }
+  .splitbar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--divider-color); min-width: 80px; }
+  .split .words { font-size: 12px; color: var(--secondary-text-color); margin-top: 2px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--secondary-text-color); margin: 0 10px 6px; }
+  .legend span:not(.lead)::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; background: var(--swatch); }
   ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
   ol.where li { padding: 2px 0; }
   ol.owners { margin: 0; padding: 0 10px 0 40px; }
@@ -965,7 +1009,7 @@ class LatencySentinelPanel extends HTMLElement {
       if (!row.stalls && row.start_up_stalls) {
         return el("tr", {},
           el("td", {}, link, el("span", { class: "tag" }, `${row.start_up_stalls} while starting`)),
-          el("td", { class: "startonly", colspan: "5" }, "Only while Home Assistant was starting"));
+          el("td", { class: "startonly", colspan: "6" }, "Only while Home Assistant was starting"));
       }
       return el("tr", {},
         el("td", {}, link, row.start_up_stalls ? el("span", { class: "tag" }, `and ${row.start_up_stalls} while starting`) : null,
@@ -976,13 +1020,45 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.held_seconds) : "None"),
         el("td", {}, el("div", { class: "share" }, bar, el("span", { class: "pct" }, `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`))),
         el("td", { class: `num ${row.stalls ? lengthBand(row.longest_seconds) : ""}` }, row.stalls ? fmtSeconds(row.longest_seconds) : "None"),
-        el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"));
+        el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"),
+        el("td", { class: "split" }, this._splitCell(row)));
     });
-    this._causes.replaceChildren(title, summary, el("div", { class: "wide" }, el("table", {},
+    const swatch = { template: "var(--primary-color)", state: "var(--accent-color, #ff9800)", own: "var(--secondary-text-color)", "not attributed": "var(--disabled-text-color, #bbb)" };
+    const legend = el("p", { class: "legend" }, el("span", { class: "lead" }, "Where the time went:"),
+      ...SPLIT_PARTS.map(([key, words]) => {
+        const item = el("span", {}, words[0].toUpperCase() + words.slice(1));
+        item.style.setProperty("--swatch", swatch[key]);
+        return item;
+      }));
+    this._causes.replaceChildren(title, summary, legend, el("div", { class: "wide" }, el("table", {},
       el("thead", {}, el("tr", {},
         el("th", {}, "What Was Running"), el("th", { class: "num" }, "Stalls"), el("th", { class: "num" }, "Time Held Up"),
-        el("th", {}, "Share"), el("th", { class: "num" }, "Longest"), el("th", { class: "num" }, "Typical"))),
+        el("th", {}, "Share"), el("th", { class: "num" }, "Longest"), el("th", { class: "num" }, "Typical"),
+        el("th", {}, "Where the Time Went"))),
       el("tbody", {}, body))));
+  }
+
+  // Where a cause's time went (rule DASH-13): templates, states saved,
+  // its own code and time not attributed, from its stalls with steps
+  // recorded; how many those were when not all.
+  _splitCell(row) {
+    const split = row.split;
+    if (!split || !split.stalls) return el("span", { class: "muted" }, "No steps recorded");
+    const whole = SPLIT_PARTS.reduce((sum, [key]) => sum + (split[key] || 0), 0);
+    if (whole <= 0) return el("span", { class: "muted" }, "No steps recorded");
+    const bar = el("div", { class: "splitbar" });
+    const words = [];
+    for (const [key, name] of SPLIT_PARTS) {
+      const share = ((split[key] || 0) / whole) * 100;
+      if (share <= 0) continue;
+      const piece = el("div", { class: `part-${key === "not attributed" ? "unseen" : key}`, title: `${name}: ${Math.round(share)}%` });
+      piece.style.width = `${share}%`;
+      bar.append(piece);
+      if (share >= 5) words.push(`${name} ${Math.round(share)}%`);
+    }
+    const text = words.join(", ");
+    return [bar, el("div", { class: "words" }, text.charAt(0).toUpperCase() + text.slice(1),
+      split.stalls < row.stalls ? `; from ${thousands(split.stalls)} of ${thousands(row.stalls)} stalls` : "")];
   }
 
   _stallPath(at) {
@@ -1936,10 +2012,69 @@ class LatencySentinelPanel extends HTMLElement {
       el("h2", {}, `Stall at ${fmtWhen(at, true)}`),
       el("p", { class: "summary" }, why),
       el("table", { class: "kv" }, el("tbody", {}, rows)),
+      ...this._outlineParts(stall),
       el("h3", { class: "section" }, "Where Home Assistant Was Held"),
       el("p", { class: "note" }, "Innermost first: the line Home Assistant was running, then what called it."),
       where,
     ];
+  }
+
+  // Each step inside a stall (rule CAUSE-11): the stall itself at the
+  // top, each state saved and template rendered under what called it, the
+  // cause's own code last; one dot a step, joined to its parent's dot by
+  // a line, with its time and a bar against the whole stall.
+  _outlineParts(stall) {
+    const heading = el("h3", { class: "section" }, "Each Step Inside It");
+    const outline = stall.outline;
+    if (!outline || !outline.steps || !outline.steps.length) {
+      return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall: it came before the outline was kept, while Home Assistant was starting, or with Stall Outline off or given way to the budget.")];
+    }
+    const sampled = outline.mode === "sampled";
+    const note = sampled
+      ? "What Home Assistant was running was read every 10 ms while it was held, so each time is to within 10 ms. \u201cNot attributed\u201d is the time before the stall was first seen."
+      : "Every state saved and every template rendered that took 1 ms or more, in the order they ran, each under the step that called it.";
+    const rows = [{ depth: 0, kind: "root", label: [stall.cause], seconds: stall.seconds }];
+    for (const step of outline.steps) {
+      const id = step.id ? el("span", { class: "tag" }, step.id) : null;
+      const name = step.name || "unknown";
+      const label = {
+        state: [`State saved: ${name}`, id],
+        template: [`Template rendered for ${name}`, id],
+        "not attributed": ["Not attributed"],
+      }[step.kind] || [name, id];
+      rows.push({ depth: step.depth + 1, kind: step.kind, label, seconds: step.seconds });
+    }
+    if (outline.own_seconds >= 0.001) rows.push({ depth: 1, kind: "own", label: ["Its own code"], seconds: outline.own_seconds });
+    const part = { root: "root", state: "state", template: "template", own: "own", "not attributed": "unseen" };
+    const deepest = Math.max(...rows.map((row) => row.depth));
+    const width = OUTLINE_LEFT + deepest * OUTLINE_INDENT + 8;
+    const lines = svgEl("svg", { class: "lines", width: String(width), height: String(rows.length * OUTLINE_ROW), "aria-hidden": "true" });
+    const parents = [];
+    rows.forEach((row, i) => {
+      const x = OUTLINE_LEFT + row.depth * OUTLINE_INDENT;
+      const y = i * OUTLINE_ROW + OUTLINE_ROW / 2;
+      parents[row.depth] = { x, y };
+      parents.length = row.depth + 1;
+      const parent = row.depth > 0 ? parents[row.depth - 1] : null;
+      if (parent) lines.append(svgEl("path", { d: `M${parent.x} ${parent.y} V${y} H${x}` }));
+    });
+    rows.forEach((row, i) => {
+      lines.append(svgEl("circle", {
+        cx: String(OUTLINE_LEFT + row.depth * OUTLINE_INDENT), cy: String(i * OUTLINE_ROW + OUTLINE_ROW / 2),
+        r: row.depth === 0 ? "5" : "4", class: row.kind === "not attributed" ? "unseen" : "",
+      }));
+    });
+    const body = rows.map((row) => {
+      const bar = el("div", { class: "obar" }, el("div", { class: `part-${part[row.kind] || "own"}` }));
+      bar.firstChild.style.width = `${Math.min(stall.seconds > 0 ? (row.seconds / stall.seconds) * 100 : 0, 100)}%`;
+      const label = el("span", { class: "olabel" }, ...row.label);
+      label.style.paddingLeft = `${OUTLINE_LEFT + row.depth * OUTLINE_INDENT + 12}px`;
+      return el("div", { class: `orow ${row.kind === "root" ? "root" : ""} ${row.kind === "not attributed" ? "unseen" : ""}`.trim() },
+        label, el("span", { class: "num" }, fmtSeconds(row.seconds)), bar);
+    });
+    return [heading,
+      el("p", { class: "note" }, el("strong", {}, sampled ? "Sampled." : "Each step timed."), " ", note),
+      el("div", { class: "outline", role: "list", "aria-label": "Each step inside the stall" }, lines, ...body)];
   }
 
   _stepParts(steps, period) {
