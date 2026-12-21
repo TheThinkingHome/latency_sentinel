@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
@@ -23,7 +23,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 **"Keep at Full Detail" on the settings screen is a checklist of the kinds of detection: "Stalls" and "Automation and script timing". Both are ticked at first. A kind not ticked gives way first.**
 - **Within the ticked, and within the unticked,** automation timing gives way before stalls, since a stall is what Latency Sentinel is for.
-- **The ladder:** first the recorder and the worker threads are watched more lightly (rule [BUD-09](#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), whatever is ticked; then each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often) and [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps)), the kinds in the order above. The ladder has five steps.
+- **The ladder:** first the recorder and the worker threads are watched more lightly (rule [BUD-09](#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), whatever is ticked; then the stall outline in two steps, when it is kept (rule [BUD-11](#bud-11-the-stall-outline-gives-way-in-two-steps)); then each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often) and [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps)), the kinds in the order above. The ladder has seven steps, or five with the outline switched off.
 - **A kind added in a later release arrives unticked.**
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_settings.py`](../tests/test_settings.py).
@@ -55,7 +55,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-07 Each Step Is Recorded
 
-**Each step down or back is recorded with its time, the step, the look, how the recorder and the workers are watched, the automation timing, the cost and the share of the budget. At the last step and still over, that is recorded too, at most once each 15 minutes.** The database keeps the steps 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)).
+**Each step down or back is recorded with its time, the step, the look, how the recorder and the workers are watched, how the stall outline is kept, the automation timing, the cost and the share of the budget. At the last step and still over, that is recorded too, at most once each 15 minutes.** The database keeps the steps 14 days (rule [STOR-06](Rulebook__09_STOR_Storage.md#stor-06-how-long-each-is-kept)).
 - **After a restart or a reload,** the day's earlier steps are read back from the database, so the diagnostics list the whole day (James's house, 7 December 2026: the list had started again empty).
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_database.py`](../tests/test_database.py).
@@ -78,8 +78,18 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-10 A Changed Setting
 
-**A new Processor Time Budget is used from the next decision, at the step the detection stands on. A new Keep at Full Detail makes a new ladder, so the detection goes back to full detail and measures again from there.** The old step's number meant a place on the old ladder; on the new one it would name a different thing given up.
-- **Recorded** as a step, "full detail after a settings change", when the detection had stepped down; shown on Details as "Back to full detail when Keep at Full Detail changed", with no cost, as nothing was measured for it.
+**A new Processor Time Budget is used from the next decision, at the step the detection stands on. A new Keep at Full Detail, or Stall Outline switched on or off, makes a new ladder, so the detection goes back to full detail and measures again from there.** The old step's number meant a place on the old ladder; on the new one it would name a different thing given up.
+- **Recorded** as a step, "full detail after a settings change", when the detection had stepped down; shown on Details as "Back to full detail when Keep at Full Detail or Stall Outline changed", with no cost, as nothing was measured for it.
 - **Nothing is set up again** (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)).
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py).
+
+### BUD-11 The Stall Outline Gives Way in Two Steps
+
+**Right after the first step, the stall outline gives way: from each step timed to the stall's stack sampled, then to none.** Timing costs a little on every state saved and template rendered, all day; sampling costs only while a stall lasts; none costs nothing. James, 21 December 2026: "we can do both depending on the budget that is set."
+- **Sampled:** the stopwatch is taken away (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)), and once the watchdog has seen a callback running, it waits out each look in pieces of a hundredth of a second, reading the loop's stack at each while that callback still runs. At most 6,000 samples a stall. Its cost is in the watchdog's own processor time: about 75 µs a sample on the build machine, 15 ms over a 2-second stall.
+- **None:** neither.
+- **With Stall Outline switched off** (rule [CFG-07](Rulebook__08_CFG_Settings.md#cfg-07-stall-outline)), the ladder has no outline steps and nothing is timed or sampled.
+- **Recorded** with each step as "timed", "sampled" or "off", and shown in the diagnostics as `outline`.
+
+*Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_outline.py`](../tests/test_outline.py).

@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Settings (CFG)
 
-*Version: rulebook, 18 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what a person sees and sets: the device and its entities, the Monitoring switch and the sensors.
 
@@ -40,10 +40,11 @@ This section covers what a person sees and sets: the device and its entities, th
 
 ### CFG-05 The Settings Screen
 
-**Latency Sentinel's settings screen, under Configure on its entry, holds three settings: Storage Write Interval, Processor Time Budget and Keep at Full Detail.** A change takes effect at once.
+**Latency Sentinel's settings screen, under Configure on its entry, holds four settings: Storage Write Interval, Processor Time Budget, Keep at Full Detail and Stall Outline.** A change takes effect at once.
 - **The running watch takes the change, as Device Sentinel's does:** nothing is set up again, so the day is not read back and the dashboard is never taken down under the person using it. A new Storage Write Interval starts a new write timer from the change, or waits for Monitoring to come back on. A new budget or a new Keep at Full Detail is handled as rule [BUD-10](Rulebook__12_BUD_Budget.md#bud-10-a-changed-setting) says. James, 18 December 2026, 10:43, after a save on the Settings page took him to his default dashboard: "do it the way DS does because it works."
 - **Storage Write Interval,** in minutes, from 1 to 20, 5 by default. It keeps Device Sentinel's name and option key, so anyone who has set up Device Sentinel knows it. The range is shorter than Device Sentinel's because a write here is small (James, 3 December 2026).
 - **Processor Time Budget and Keep at Full Detail** are described under rules [BUD-01](Rulebook__12_BUD_Budget.md#bud-01-the-budget) and [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail).
+- **Stall Outline** is described under rule [CFG-07](#cfg-07-stall-outline).
 - **The screen says what each setting does** when it is set, and nothing more.
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py).
@@ -57,3 +58,11 @@ This section covers what a person sees and sets: the device and its entities, th
 - **Without the recorder,** only the entity is removed.
 
 *Proof:* [`test_retired.py`](../tests/test_retired.py).
+
+### CFG-07 Stall Outline
+
+**"Stall Outline" on the settings screen keeps each stall's outline: the states saved and templates rendered inside it, by name, each with how long it took (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)). On at first.** James, 21 December 2026: "We can also have a checkbox for it."
+- **Off,** nothing is timed or sampled, and the budget's ladder has no outline steps (rule [BUD-11](Rulebook__12_BUD_Budget.md#bud-11-the-stall-outline-gives-way-in-two-steps)). Switched on or off, it takes effect at once, as a new Keep at Full Detail does (rule [BUD-10](Rulebook__12_BUD_Budget.md#bud-10-a-changed-setting)).
+- **On the Settings page** under its own heading, "Stall Outline", as one box (rule [DASH-22](Rulebook__13_DASH_Dashboard.md#dash-22-the-settings-page)).
+
+*Proof:* [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py).
