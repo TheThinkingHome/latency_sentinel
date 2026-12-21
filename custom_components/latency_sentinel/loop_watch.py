@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.9 (2026-12-21)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -75,6 +75,7 @@ from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
+from .outline import Steps
 from .responses import Answer, ResponseDay, ResponseWatch
 from .device_states import DeviceStates
 from .updates import OWN_TIMER_INTEGRATION, SLOW, USUAL_PACE, UpdateWatch
@@ -110,6 +111,9 @@ class Stall:
     # For a pile-up, the most pieces of work seen waiting their turn
     # (rule LOOP-12).
     waiting_peak: int | None = None
+    # The timed steps inside it, in the order they began: depth, kind,
+    # name and seconds (rule CAUSE-11).
+    outline: tuple[tuple[int, str, str | None, float], ...] | None = None
 
     @property
     def local_date(self) -> str:
@@ -123,6 +127,7 @@ class Stall:
             self.local_date, self.ended.isoformat(), self.seconds, self.during_start_up, self.seen_by,
             cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
             self.cleared_seconds, self.waiting_peak, cause.working_on,
+            outline=[list(step) for step in self.outline] if self.outline else None,
         )
 
     @classmethod
@@ -133,6 +138,7 @@ class Stall:
             datetime.fromisoformat(stored.ended_utc), stored.seconds, stored.during_start_up, cause, stored.seen_by,
             stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
             stored.cleared_seconds, stored.waiting_peak,
+            tuple((int(d), str(k), n, float(t)) for d, k, n, t in stored.outline) if stored.outline else None,
         )
 
 
@@ -242,6 +248,10 @@ class LoopWatch:
             self.automations.started_by, self.updates.updating, self.automations.source_of,
         )
         self._commands_unreadable_said = False
+        # The stopwatch at Home Assistant's hand-off points, for each
+        # stall's outline (rule CAUSE-11).
+        self.steps = Steps()
+        self._steps_unreadable_said = False
         # Device Sentinel's measure of each device's answer, heard while
         # monitoring is on (rule LOOP-17).
         self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
@@ -288,6 +298,7 @@ class LoopWatch:
         self._find_recorder()
         self._time_updates()
         self._time_commands()
+        self._time_steps()
         self.responses.start()
         self.device_states.start()
         self.watchdog.start()
@@ -409,6 +420,20 @@ class LoopWatch:
                 " and ".join(self.commands.unreadable), ISSUES_URL,
             )
 
+    def _time_steps(self) -> None:
+        """Put the stopwatch at Home Assistant's hand-off points, for each
+        stall's outline (rule CAUSE-11). A place not as expected is left
+        alone, said once in the log."""
+        self.steps.install()
+        if self.steps.unreadable and not self._steps_unreadable_said:
+            self._steps_unreadable_said = True
+            LOGGER.warning(
+                "Latency Sentinel could not time %s, so a stall's outline leaves those steps out;"
+                " everything else is still recorded. Home Assistant may have changed this part of its code."
+                " Please report this at %s with your Home Assistant version.",
+                " and ".join(self.steps.unreadable), ISSUES_URL,
+            )
+
     @callback
     def _command_line(self, kind: str, integration: str, detail: str, at: datetime) -> None:
         """Keep a command Home Assistant held (rule LOOP-16), or the
@@ -454,6 +479,7 @@ class LoopWatch:
             self._unsub_component()
             self._unsub_component = None
         self.commands.uninstall()
+        self.steps.uninstall()
         self.responses.stop()
         self.device_states.stop()
         self.budget.stop()
@@ -563,8 +589,12 @@ class LoopWatch:
         switched off is dropped."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self._watchdog_stalls_at.append(self.hass.loop.time())
-        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared)
+        now = self.hass.loop.time()
+        self._watchdog_stalls_at.append(now)
+        # The steps that ran inside it: from two looks before it was
+        # first seen to now (rule CAUSE-11).
+        outline = self.steps.outline(now - seconds - 2 * self.watchdog.look, now, seconds, self.watchdog.look)
+        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline)
 
     @callback
     def _python_held(
@@ -624,7 +654,7 @@ class LoopWatch:
 
     def record_stall(
         self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
-        waiting_peak: int | None = None,
+        waiting_peak: int | None = None, outline: list[tuple[int, str, str | None, float]] | None = None,
     ) -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
@@ -632,6 +662,7 @@ class LoopWatch:
         stall = Stall(
             dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
             round(cleared_seconds, 4) if cleared_seconds else None, waiting_peak,
+            tuple(outline) if outline else None,
         )
         # A wait for the workers is listed but is not a stall: Home
         # Assistant still responded (rule LOOP-13).
@@ -701,12 +732,12 @@ class LoopWatch:
     def own_processor_seconds(self) -> float:
         """All the processor time Latency Sentinel has used since it was
         loaded: its checks on the event loop, its watchdog's thread, its
-        reading of automation runs and its database writes
-        (rule LOOP-08)."""
+        reading of automation runs, its database writes, its alerts and
+        its stopwatch at Home Assistant's hand-off points (rule LOOP-08)."""
         written = self.database.write_processor_seconds if self.database is not None else 0.0
         return (
             self.cost_total_seconds + self.watchdog.thread_cpu_seconds + self.automations.processor_seconds + written
-            + self.alerts.processor_seconds
+            + self.alerts.processor_seconds + self.steps.processor_seconds
         )
 
     @callback
@@ -761,6 +792,17 @@ class LoopWatch:
             "automation_runs": {
                 "runs_read": self.automations.runs_read,
                 "processor_milliseconds": round(self.automations.processor_seconds * 1e3, 3),
+            },
+            # The stopwatch at Home Assistant's hand-off points: calls
+            # timed, the steps kept now, and the processor time added,
+            # from one call's cost measured when it was put in place
+            # (rule CAUSE-11).
+            "outline_steps": {
+                "timing": self.steps.installed,
+                "calls_timed": self.steps.calls,
+                "steps_held": len(self.steps.kept),
+                "microseconds_a_call": round(self.steps.call_seconds * 1e6, 3),
+                "processor_milliseconds": round(self.steps.processor_seconds * 1e3, 3),
             },
             "database_writes": {
                 "writes": self.database.writes if self.database is not None else 0,

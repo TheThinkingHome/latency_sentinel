@@ -62,7 +62,7 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # automation run and each stall that held it; layout 16 keeps every
 # command sent to an entity; layout 17 keeps the step that sent each
 # command and what Device Sentinel said of its device then.
-LAYOUT_VERSION = 17
+LAYOUT_VERSION = 18
 
 T = TypeVar("T")
 
@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     look_seconds REAL,
     cleared_seconds REAL,
     waiting_peak INTEGER,
-    working_on TEXT
+    working_on TEXT,
+    outline TEXT
 );
 CREATE INDEX IF NOT EXISTS stalls_by_date ON stalls (local_date);
 CREATE TABLE IF NOT EXISTS daily_totals (
@@ -267,6 +268,10 @@ class StoredStall:
     # For a period's list, where it was as the file keeps it, read into
     # lines only for the stalls listed (rule DASH-06).
     where_kept: str | None = None
+    # The timed steps inside it, each [depth, kind, name, seconds]; None
+    # when none was timed, or for a stall kept before layout 18
+    # (rule CAUSE-11).
+    outline: list[list[Any]] | None = None
 
     def where_lines(self) -> list[str]:
         """Where it was: the lines in hand, or those the file keeps."""
@@ -341,8 +346,8 @@ class PeriodRecord:
 
 
 def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
-    """An older layout's stalls given the look, clearing and waiting
-    columns, empty, since none was kept with them (rule STOR-10)."""
+    """An older layout's stalls given the look, clearing, waiting and
+    outline columns, empty, since none was kept with them (rule STOR-10)."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(stalls)")}
     if "look_seconds" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN look_seconds REAL")
@@ -352,6 +357,8 @@ def _bring_stalls_up_to_date(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE stalls ADD COLUMN waiting_peak INTEGER")
     if "working_on" not in columns:
         connection.execute("ALTER TABLE stalls ADD COLUMN working_on TEXT")
+    if "outline" not in columns:
+        connection.execute("ALTER TABLE stalls ADD COLUMN outline TEXT")
 
 
 def _bring_answers_up_to_date(connection: sqlite3.Connection) -> None:
@@ -420,8 +427,9 @@ class StallDatabase:
         self.last_saved: datetime | None = None
         self.damaged_set_aside = 0
         self.write_processor_seconds = 0.0
-        # Seconds waiting for a worker thread, and seconds working there.
-        self.timing = [0.0, 0.0]
+        # Seconds waiting for a worker thread, seconds working there, and
+        # the processor time that work used.
+        self.timing = [0.0, 0.0, 0.0]
         self.writes = 0
         self._connection: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
@@ -521,12 +529,15 @@ class StallDatabase:
 
     _STALL_COLUMNS = (
         "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-        " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on FROM stalls"
+        " where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on, outline FROM stalls"
     )
 
     @staticmethod
     def _stall_from_row(r: Any) -> StoredStall:
-        return StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12])
+        return StoredStall(
+            r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12],
+            outline=_outline_from(r[13]),
+        )
 
     def _load_stalls_sync(self, local_date: str, newest: int | None = None) -> list[StoredStall]:
         """Read one day's stalls back, oldest first, or only its `newest`
@@ -570,12 +581,13 @@ class StallDatabase:
             for stall in batch.stalls:
                 connection.execute(
                     "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration,"
-                    " library, where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " library, where_lines, snapshots, look_seconds, cleared_seconds, waiting_peak, working_on,"
+                    " outline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
                         stall.look_seconds, stall.cleared_seconds, stall.waiting_peak, stall.working_on,
+                        json.dumps(stall.outline) if stall.outline else None,
                     ),
                 )
                 connection.execute(
@@ -791,11 +803,15 @@ class StallDatabase:
 
         def timed() -> T:
             began = time.perf_counter()
+            used = time.thread_time()
             try:
                 return work(*args)
             finally:
                 self.timing[0] += began - handed
                 self.timing[1] += time.perf_counter() - began
+                # The processor time the work used, apart from the time
+                # it waited for Python or the disk (rule LOOP-08).
+                self.timing[2] += time.thread_time() - used
 
         return self.hass.async_add_executor_job(timed)
 
@@ -1239,6 +1255,20 @@ class StallDatabase:
         """Close the file in a worker thread."""
         async with self._lock:
             await self._job(self._close_sync)
+
+
+def _outline_from(kept: str | None) -> list[list[Any]] | None:
+    """A stall's outline as the file keeps it; None for one not timed or
+    not readable (rule CAUSE-11)."""
+    if not kept:
+        return None
+    try:
+        steps = json.loads(kept)
+    except ValueError:
+        return None
+    if not isinstance(steps, list):
+        return None
+    return [step for step in steps if isinstance(step, list) and len(step) == 4] or None
 
 
 def remove_files(folder: Path) -> None:
