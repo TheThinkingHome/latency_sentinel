@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.9 (2026-12-21)
 
 """The budget: the processor time Latency Sentinel may use.
 
@@ -35,6 +35,10 @@ from .const import (
     DETECTION_KINDS,
     DETECTION_STALLS,
     LOGGER,
+    OUTLINE_KIND,
+    OUTLINE_OFF,
+    OUTLINE_SAMPLED,
+    OUTLINE_TIMED,
     SIGNAL_UPDATED,
 )
 from .watchdog import LOOK_SECONDS
@@ -84,14 +88,17 @@ class Rung:
     setting: float | str
 
 
-def ladder(full_detail: list[str]) -> list[Rung]:
+def ladder(full_detail: list[str], outline: bool = True) -> list[Rung]:
     """The steps in the order they are taken: the lighter watch on the
-    recorder and the workers first (rule BUD-09); then the kinds not kept
-    at full detail, then those kept; within each, the built-in order
-    (rule BUD-03)."""
+    recorder and the workers first (rule BUD-09); then the stall outline,
+    sampled and then none, when it is kept (rule BUD-11); then the kinds
+    not kept at full detail, then those kept; within each, the built-in
+    order (rule BUD-03)."""
     order = [kind for kind in DETECTION_KINDS if kind not in full_detail]
     order += [kind for kind in DETECTION_KINDS if kind in full_detail]
     rungs: list[Rung] = [Rung(WATCHING_KIND, WATCHING_QUIETER)]
+    if outline:
+        rungs += [Rung(OUTLINE_KIND, OUTLINE_SAMPLED), Rung(OUTLINE_KIND, OUTLINE_OFF)]
     for kind in order:
         if kind == DETECTION_AUTOMATIONS:
             rungs += [Rung(kind, AUTOMATIONS_STALLED_ONLY), Rung(kind, AUTOMATIONS_PAUSED)]
@@ -113,6 +120,8 @@ class BudgetStep:
     seconds_per_hour: float
     used_percent: float
     watching: str = WATCHING_EVERY_LOOK
+    # How the stall outline was kept at the step (rule BUD-11).
+    outline: str = OUTLINE_TIMED
 
     @property
     def local_date(self) -> str:
@@ -128,6 +137,7 @@ class BudgetStep:
             "look_seconds": self.look_seconds,
             "automation_timing": self.automations,
             "watching": self.watching,
+            "outline": self.outline,
             "seconds_per_hour": round(self.seconds_per_hour, 3),
             "budget_used_percent": round(self.used_percent, 1),
         }
@@ -143,12 +153,14 @@ class Budget:
         seconds_per_hour: float,
         full_detail: list[str],
         clock: Callable[[], float] = time.monotonic,
+        outline: bool = True,
     ) -> None:
         """Hold the setting and the ladder; nothing runs until start."""
         self.watch = watch
         self.seconds_per_hour_allowed = float(seconds_per_hour)
         self.full_detail = list(full_detail)
-        self.rungs = ladder(self.full_detail)
+        self.outline_kept = outline
+        self.rungs = ladder(self.full_detail, outline)
         self.level = 0
         self._clock = clock
         self._notes: deque[tuple[float, float]] = deque()
@@ -190,6 +202,15 @@ class Budget:
         return WATCHING_QUIETER if quieter else WATCHING_EVERY_LOOK
 
     @property
+    def outline(self) -> str:
+        """How the stall outline is kept at the current step: off when the
+        setting is, else timed, sampled or none (rules BUD-11, CFG-07)."""
+        if not self.outline_kept:
+            return OUTLINE_OFF
+        modes = [rung.setting for rung in self.rungs[: self.level] if rung.kind == OUTLINE_KIND]
+        return str(modes[-1]) if modes else OUTLINE_TIMED
+
+    @property
     def automations(self) -> str:
         """How much automation timing the current step leaves."""
         modes = [rung.setting for rung in self.rungs[: self.level] if rung.kind == DETECTION_AUTOMATIONS]
@@ -209,6 +230,7 @@ class Budget:
             "look_seconds": self.look_seconds,
             "automation_timing": self.automations,
             "watching": self.watching,
+            "outline": self.outline,
             "steps_today": [step.as_dict() for step in self.steps_today[-STEPS_LISTED:]],
         }
 
@@ -251,20 +273,23 @@ class Budget:
             return
         self._keep(BudgetStep(
             dt_util.utcnow(), HAPPENED_STARTED, 0, self.look_seconds, self.automations, 0.0, 0.0,
+            self.watching, self.outline,
         ))
 
     @callback
-    def change(self, seconds_per_hour: float, full_detail: list[str]) -> None:
+    def change(self, seconds_per_hour: float, full_detail: list[str], outline: bool | None = None) -> None:
         """Take new settings while running (rule BUD-10). A new budget
         is used from the next decision, at the step it stands on. A new
-        choice of what keeps full detail makes a new ladder, so the
-        detection goes back to full detail and measures again from
-        there, as at start."""
+        choice of what keeps full detail, or the outline switched on or off,
+        makes a new ladder, so the detection goes back to full detail and
+        measures again from there, as at start."""
         self.seconds_per_hour_allowed = float(seconds_per_hour)
-        if list(full_detail) == self.full_detail:
+        outline = self.outline_kept if outline is None else outline
+        if list(full_detail) == self.full_detail and outline == self.outline_kept:
             return
         self.full_detail = list(full_detail)
-        self.rungs = ladder(self.full_detail)
+        self.outline_kept = outline
+        self.rungs = ladder(self.full_detail, outline)
         was = self.level
         self.level = 0
         self._last_change = self._clock()
@@ -273,6 +298,7 @@ class Budget:
         if was:
             self._keep(BudgetStep(
                 dt_util.utcnow(), HAPPENED_SETTINGS, 0, self.look_seconds, self.automations, 0.0, 0.0,
+                self.watching, self.outline,
             ))
 
     @callback
@@ -352,17 +378,18 @@ class Budget:
 
     @callback
     def apply(self) -> None:
-        """Set the watchdog's look and the automation timing for the
-        current step."""
+        """Set the watchdog's look, the automation timing and the stall
+        outline for the current step."""
         look = self.look_seconds
         self.watch.watchdog.look_seconds = None if look == LOOK_SECONDS else look
         self.watch.watchdog.quieter = self.watching == WATCHING_QUIETER
         self.watch.automations.set_mode(self.automations)
+        self.watch.set_outline(self.outline)
 
     def _record(self, happened: str) -> BudgetStep:
         return BudgetStep(
             dt_util.utcnow(), happened, self.level, self.look_seconds, self.automations,
-            self.measured_per_hour or 0.0, self.used_percent or 0.0, self.watching,
+            self.measured_per_hour or 0.0, self.used_percent or 0.0, self.watching, self.outline,
         )
 
     @callback

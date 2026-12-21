@@ -62,7 +62,7 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # automation run and each stall that held it; layout 16 keeps every
 # command sent to an entity; layout 17 keeps the step that sent each
 # command and what Device Sentinel said of its device then.
-LAYOUT_VERSION = 18
+LAYOUT_VERSION = 19
 
 T = TypeVar("T")
 
@@ -150,7 +150,8 @@ CREATE TABLE IF NOT EXISTS budget_steps (
     automation_timing TEXT NOT NULL,
     seconds_per_hour REAL NOT NULL,
     budget_used_percent REAL NOT NULL,
-    watching TEXT NOT NULL DEFAULT 'every look'
+    watching TEXT NOT NULL DEFAULT 'every look',
+    outline TEXT NOT NULL DEFAULT 'timed'
 );
 CREATE INDEX IF NOT EXISTS budget_steps_by_date ON budget_steps (local_date);
 CREATE TABLE IF NOT EXISTS events (
@@ -272,6 +273,8 @@ class StoredStall:
     # when none was timed, or for a stall kept before layout 18
     # (rule CAUSE-11).
     outline: list[list[Any]] | None = None
+    # How the outline was taken: timed or sampled (rule CAUSE-11).
+    outline_mode: str | None = None
 
     def where_lines(self) -> list[str]:
         """Where it was: the lines in hand, or those the file keeps."""
@@ -383,10 +386,13 @@ def _bring_commands_up_to_date(connection: sqlite3.Connection) -> None:
 def _bring_steps_up_to_date(connection: sqlite3.Connection) -> None:
     """An older layout's budget steps given how the recorder and the
     worker threads were watched: every look, the only way before
-    layout 13 (rule STOR-10)."""
+    layout 13; and how the stall outline was kept: timed, the only way
+    before layout 19 (rule STOR-10)."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_steps)")}
     if "watching" not in columns:
         connection.execute("ALTER TABLE budget_steps ADD COLUMN watching TEXT NOT NULL DEFAULT 'every look'")
+    if "outline" not in columns:
+        connection.execute("ALTER TABLE budget_steps ADD COLUMN outline TEXT NOT NULL DEFAULT 'timed'")
 
 
 def _bring_runs_up_to_date(connection: sqlite3.Connection) -> None:
@@ -534,9 +540,10 @@ class StallDatabase:
 
     @staticmethod
     def _stall_from_row(r: Any) -> StoredStall:
+        outline, mode = _outline_from(r[13])
         return StoredStall(
             r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12],
-            outline=_outline_from(r[13]),
+            outline=outline, outline_mode=mode,
         )
 
     def _load_stalls_sync(self, local_date: str, newest: int | None = None) -> list[StoredStall]:
@@ -563,10 +570,10 @@ class StallDatabase:
         """Read one day's budget steps back, oldest first (rule BUD-07)."""
         connection = self._open_connection()
         return [
-            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7])
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8])
             for r in connection.execute(
                 "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-                " budget_used_percent, watching FROM budget_steps WHERE local_date = ? ORDER BY id",
+                " budget_used_percent, watching, outline FROM budget_steps WHERE local_date = ? ORDER BY id",
                 (local_date,),
             )
         ]
@@ -587,7 +594,8 @@ class StallDatabase:
                         stall.local_date, stall.ended_utc, stall.seconds, int(stall.during_start_up),
                         stall.seen_by, stall.integration, stall.library, json.dumps(stall.where), stall.snapshots,
                         stall.look_seconds, stall.cleared_seconds, stall.waiting_peak, stall.working_on,
-                        json.dumps(stall.outline) if stall.outline else None,
+                        json.dumps({"mode": stall.outline_mode or "timed", "steps": stall.outline})
+                        if stall.outline else None,
                     ),
                 )
                 connection.execute(
@@ -630,11 +638,11 @@ class StallDatabase:
             for step in batch.steps:
                 connection.execute(
                     "INSERT INTO budget_steps (local_date, at_utc, happened, level, look_seconds,"
-                    " automation_timing, seconds_per_hour, budget_used_percent, watching)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " automation_timing, seconds_per_hour, budget_used_percent, watching, outline)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         step.local_date, step.at.isoformat(), step.happened, step.level, step.look_seconds,
-                        step.automations, step.seconds_per_hour, step.used_percent, step.watching,
+                        step.automations, step.seconds_per_hour, step.used_percent, step.watching, step.outline,
                     ),
                 )
             for happening in batch.happenings:
@@ -1131,10 +1139,10 @@ class StallDatabase:
         first = dt_util.as_local(since).date().isoformat()
         last = dt_util.as_local(until).date().isoformat()
         steps = [
-            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7])
+            BudgetStep(datetime.fromisoformat(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8])
             for r in connection.execute(
                 "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-                " budget_used_percent, watching FROM budget_steps WHERE local_date BETWEEN ? AND ? ORDER BY id",
+                " budget_used_percent, watching, outline FROM budget_steps WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
         ]
@@ -1187,9 +1195,9 @@ class StallDatabase:
         connection = self._open_connection()
         row = connection.execute(
             "SELECT at_utc, happened, level, look_seconds, automation_timing, seconds_per_hour,"
-            " budget_used_percent, watching FROM budget_steps ORDER BY id DESC LIMIT 1"
+            " budget_used_percent, watching, outline FROM budget_steps ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        return BudgetStep(datetime.fromisoformat(row[0]), row[1], row[2], row[3], row[4], row[5], row[6], row[7]) if row else None
+        return BudgetStep(datetime.fromisoformat(row[0]), row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]) if row else None
 
     async def async_last_budget_step(self) -> BudgetStep | None:
         """Read the last budget step recorded in a worker thread
@@ -1257,18 +1265,24 @@ class StallDatabase:
             await self._job(self._close_sync)
 
 
-def _outline_from(kept: str | None) -> list[list[Any]] | None:
-    """A stall's outline as the file keeps it; None for one not timed or
-    not readable (rule CAUSE-11)."""
+def _outline_from(kept: str | None) -> tuple[list[list[Any]] | None, str | None]:
+    """A stall's outline as the file keeps it, and how it was taken; none
+    for one not kept or not readable. A layout-18 outline is a list of
+    steps, timed (rule CAUSE-11)."""
     if not kept:
-        return None
+        return None, None
     try:
-        steps = json.loads(kept)
+        found = json.loads(kept)
     except ValueError:
-        return None
-    if not isinstance(steps, list):
-        return None
-    return [step for step in steps if isinstance(step, list) and len(step) == 4] or None
+        return None, None
+    mode = "timed"
+    if isinstance(found, dict):
+        mode = str(found.get("mode") or "timed")
+        found = found.get("steps")
+    if not isinstance(found, list):
+        return None, None
+    steps = [step for step in found if isinstance(step, list) and len(step) == 4]
+    return (steps, mode) if steps else (None, None)
 
 
 def remove_files(folder: Path) -> None:

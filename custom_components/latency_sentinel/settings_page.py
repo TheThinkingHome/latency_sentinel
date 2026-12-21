@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/settings_page.py, Version: 0.0.8 (2026-12-18)
+# File: custom_components/latency_sentinel/settings_page.py, Version: 0.0.9 (2026-12-21)
 
 """The dashboard's Settings page (rule DASH-22).
 
@@ -26,9 +26,11 @@ from .const import (
     BUDGET_SECONDS_RANGE,
     CONF_BUDGET_SECONDS,
     CONF_FULL_DETAIL,
+    CONF_STALL_OUTLINE,
     CONF_STORAGE_WRITE_MINUTES,
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
+    DEFAULT_STALL_OUTLINE,
     DEFAULT_STORAGE_WRITE_MINUTES,
     DETECTION_KINDS,
     DOMAIN,
@@ -41,6 +43,7 @@ REFUSED = "A setting has a value that is not allowed, so nothing was saved."
 HEADINGS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("storage", "Storage", (CONF_STORAGE_WRITE_MINUTES,)),
     ("budget", "Processor Budget", (CONF_BUDGET_SECONDS, CONF_FULL_DETAIL)),
+    ("outline", "Stall Outline", (CONF_STALL_OUTLINE,)),
 )
 
 
@@ -51,6 +54,7 @@ def _values(entry: ConfigEntry) -> dict[str, Any]:
         CONF_STORAGE_WRITE_MINUTES: options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES),
         CONF_BUDGET_SECONDS: options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
         CONF_FULL_DETAIL: list(options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL)),
+        CONF_STALL_OUTLINE: bool(options.get(CONF_STALL_OUTLINE, DEFAULT_STALL_OUTLINE)),
     }
 
 
@@ -73,6 +77,8 @@ async def async_page(hass: HomeAssistant, entry: ConfigEntry, language: str) -> 
                       "unit": "min"}
         elif key == CONF_BUDGET_SECONDS:
             found |= {"kind": "number", "min": BUDGET_SECONDS_RANGE[0], "max": BUDGET_SECONDS_RANGE[1], "unit": "s/h"}
+        elif key == CONF_STALL_OUTLINE:
+            found |= {"kind": "switch"}
         else:
             found |= {"kind": "choices", "choices": [
                 {"value": kind, "name": choices.get(f"component.{DOMAIN}.selector.{key}.options.{kind}", kind)}

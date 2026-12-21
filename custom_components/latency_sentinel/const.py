@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.6 (2026-12-12)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.9 (2026-12-21)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -76,6 +76,16 @@ DETECTION_AUTOMATIONS: Final = "automations"
 # The built-in order within one priority: the first gives way first.
 DETECTION_KINDS: Final = (DETECTION_AUTOMATIONS, DETECTION_STALLS)
 DEFAULT_FULL_DETAIL: Final = list(DETECTION_KINDS)
+
+# The stall outline (rule CAUSE-11): whether it is kept, the setting
+# (rule CFG-07), and how the budget leaves it: each step timed, the
+# stall's stack sampled, or none (rule BUD-11).
+CONF_STALL_OUTLINE: Final = "stall_outline"
+DEFAULT_STALL_OUTLINE: Final = True
+OUTLINE_KIND: Final = "outline"
+OUTLINE_TIMED: Final = "timed"
+OUTLINE_SAMPLED: Final = "sampled"
+OUTLINE_OFF: Final = "off"
 
 # How much automation and script timing the budget leaves (rule BUD-05).
 AUTOMATIONS_FULL: Final = "full"

@@ -65,7 +65,7 @@ async def async_get_config_entry_diagnostics(
                     # Pieces of work seen waiting, for a pile-up (rule LOOP-12).
                     **({"waiting_peak": stall.waiting_peak} if stall.waiting_peak else {}),
                     # The timed steps inside it, names only (rule CAUSE-11).
-                    **({"outline": [
+                    **({"outline_mode": stall.outline_mode, "outline": [
                         {"depth": depth, "kind": kind, "name": name, "seconds": seconds}
                         for depth, kind, name, seconds in stall.outline
                     ]} if stall.outline else {}),

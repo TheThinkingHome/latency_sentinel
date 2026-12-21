@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.9 (2026-12-21)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -55,7 +55,16 @@ from .cause import Frame, owners_of, snapshot_of, take_snapshot
 from .const import ISSUES_URL, LOGGER
 from .recorder_watch import RecorderWatch
 from .recorder_watch import stopped as recorder_stopped
+from .outline import hand_offs
 from .workers import POOL_ATTRIBUTE, WorkersBusy, WorkerWatch, readable
+
+# While a callback seen at the last look may still be running, and the
+# stall outline is sampled, the look's wait is cut into pieces this long,
+# and the loop's stack is read at each (rules BUD-11, CAUSE-11).
+SAMPLE_EVERY_SECONDS = 0.01
+# At most this many samples a stall, a minute's worth; past it the rest
+# is not sampled and is said as not attributed.
+SAMPLES_MOST = 6000
 
 # One look each 0.1 seconds, the finest look (rule LOOP-09). A stall
 # seen at one look only is timed by the check and named by that look.
@@ -227,7 +236,7 @@ class Watchdog:
     def __init__(
         self,
         loop: asyncio.AbstractEventLoop,
-        on_stall: Callable[[float, list[list[Frame]], float | None], None],
+        on_stall: Callable[..., None],
         on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None], None] | None = None,
         on_piled: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
         on_workers: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
@@ -280,6 +289,9 @@ class Watchdog:
         # Set by the budget: the recorder and the workers looked at once a
         # second while nothing waits (rule BUD-09).
         self.quieter = False
+        # Set by the budget: a stall's stack sampled for its outline
+        # (rules BUD-11, CAUSE-11).
+        self.sampling = False
 
     @property
     def look(self) -> float:
@@ -377,10 +389,14 @@ class Watchdog:
         skipped_before = False
         quiet_turn = 0
         workers_looked = previous_look
+        samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] = []
         while not stopping[0]:
             look = self.look
             held_after = HELD_LOOK_SECONDS * look / LOOK_SECONDS
-            time.sleep(look)
+            if self.sampling and held is not None and len(samples) < SAMPLES_MOST:
+                self._sample(look, thread_id, held, samples)
+            else:
+                time.sleep(look)
             woke = clock()
             now = time.monotonic()
             gap = now - previous_look
@@ -450,7 +466,9 @@ class Watchdog:
                     # Garbage collection inside the stall is said
                     # beside it (rule CAUSE-08).
                     cleared = self.cleanups.during(before_first, now)
-                    if not self._report((shortest + longest) / 2, snapshots, cleared[0] if cleared else None):
+                    if not self._report(
+                        (shortest + longest) / 2, snapshots, cleared[0] if cleared else None, samples or None
+                    ):
                         return
                 held = callback
                 # A callback first seen after looks that skipped the read,
@@ -471,6 +489,7 @@ class Watchdog:
                 # Read only when the loop is busy at a look, which is rare.
                 first_snapshot = without_the_clock(snapshot_of(loop_frame)) if callback is not None else []
                 snapshots = []
+                samples = []
                 next_snapshot = 0.0
             queue_from = clock()
             queue = self.queue
@@ -577,13 +596,48 @@ class Watchdog:
             return False
         return True
 
-    def _report(self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None) -> bool:
-        """Hand a stall to the loop; False once the loop has closed."""
+    def _report(
+        self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
+        samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
+    ) -> bool:
+        """Hand a stall to the loop, with its samples when it was sampled;
+        False once the loop has closed."""
         try:
-            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared)
+            if samples:
+                self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared, samples)
+            else:
+                self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared)
         except RuntimeError:
             return False
         return True
+
+    def _sample(
+        self, look: float, thread_id: int, held: FrameType,
+        samples: list[tuple[float, tuple[tuple[str, str | None], ...]]],
+    ) -> None:
+        """Wait out one look in pieces, reading the loop's stack at each
+        while the callback seen at the last look still runs: each sample
+        is the time since the last and the hand-off points on the stack,
+        outermost first. Once the callback has ended, the rest of the look
+        is slept (rule CAUSE-11)."""
+        began = last = time.monotonic()
+        end = began + look
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(SAMPLE_EVERY_SECONDS, remaining))
+            frame = sys._current_frames().get(thread_id)  # noqa: SLF001 - names only, read from another thread
+            if running_callback(frame) is not held:
+                del frame
+                rest = end - time.monotonic()
+                if rest > 0:
+                    time.sleep(rest)
+                return
+            now = time.monotonic()
+            samples.append((now - last, hand_offs(frame)))
+            last = now
+            del frame
 
 
 class QueueWatch:

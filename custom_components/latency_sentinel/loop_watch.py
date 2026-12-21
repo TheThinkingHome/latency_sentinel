@@ -64,6 +64,8 @@ from .const import (
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
     LOGGER,
+    OUTLINE_SAMPLED,
+    OUTLINE_TIMED,
     RECORDER_DOCS_URL,
     RECORDER_STOPPED_ISSUE,
     SIGNAL_UPDATED,
@@ -75,7 +77,7 @@ from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
-from .outline import Steps
+from .outline import Steps, sampled_outline
 from .responses import Answer, ResponseDay, ResponseWatch
 from .device_states import DeviceStates
 from .updates import OWN_TIMER_INTEGRATION, SLOW, USUAL_PACE, UpdateWatch
@@ -114,6 +116,9 @@ class Stall:
     # The timed steps inside it, in the order they began: depth, kind,
     # name and seconds (rule CAUSE-11).
     outline: tuple[tuple[int, str, str | None, float], ...] | None = None
+    # How the outline was taken: each step timed, or the stack sampled
+    # (rule CAUSE-11).
+    outline_mode: str | None = None
 
     @property
     def local_date(self) -> str:
@@ -128,6 +133,7 @@ class Stall:
             cause.integration, cause.library, list(cause.where), cause.snapshots, self.look_seconds,
             self.cleared_seconds, self.waiting_peak, cause.working_on,
             outline=[list(step) for step in self.outline] if self.outline else None,
+            outline_mode=self.outline_mode if self.outline else None,
         )
 
     @classmethod
@@ -139,6 +145,7 @@ class Stall:
             stored.look_seconds if stored.look_seconds is not None else LOOK_SECONDS,
             stored.cleared_seconds, stored.waiting_peak,
             tuple((int(d), str(k), n, float(t)) for d, k, n, t in stored.outline) if stored.outline else None,
+            stored.outline_mode if stored.outline else None,
         )
 
 
@@ -252,6 +259,9 @@ class LoopWatch:
         # stall's outline (rule CAUSE-11).
         self.steps = Steps()
         self._steps_unreadable_said = False
+        # How the stall outline is kept now: timed, sampled or off, set by
+        # the budget and the setting (rules BUD-11, CFG-07).
+        self.outline_mode = OUTLINE_TIMED
         # Device Sentinel's measure of each device's answer, heard while
         # monitoring is on (rule LOOP-17).
         self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
@@ -298,7 +308,8 @@ class LoopWatch:
         self._find_recorder()
         self._time_updates()
         self._time_commands()
-        self._time_steps()
+        if self.outline_mode == OUTLINE_TIMED:
+            self._time_steps()
         self.responses.start()
         self.device_states.start()
         self.watchdog.start()
@@ -317,7 +328,23 @@ class LoopWatch:
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     @callback
-    def change_settings(self, save_minutes: int, seconds_per_hour: float, full_detail: list[str]) -> None:
+    def set_outline(self, mode: str) -> None:
+        """Keep the stall outline as the budget and the setting say:
+        each step timed, the stall's stack sampled by the watchdog, or
+        none (rules BUD-11, CFG-07)."""
+        self.outline_mode = mode
+        self.watchdog.sampling = mode == OUTLINE_SAMPLED
+        if not self.monitoring:
+            return
+        if mode == OUTLINE_TIMED:
+            self._time_steps()
+        else:
+            self.steps.uninstall()
+
+    @callback
+    def change_settings(
+        self, save_minutes: int, seconds_per_hour: float, full_detail: list[str], outline: bool | None = None
+    ) -> None:
         """Take changed settings while running, so nothing is set up again
         and the dashboard stays open (rule CFG-05): the write interval
         from now, the budget at its next decision."""
@@ -328,7 +355,7 @@ class LoopWatch:
                 self._unsub_save = async_track_time_interval(
                     self.hass, self._save_due, timedelta(minutes=self.save_minutes)
                 )
-        self.budget.change(seconds_per_hour, full_detail)
+        self.budget.change(seconds_per_hour, full_detail, outline)
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     def _find_recorder(self) -> None:
@@ -582,7 +609,10 @@ class LoopWatch:
         return UNKNOWN
 
     @callback
-    def _stall_ended(self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None) -> None:
+    def _stall_ended(
+        self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
+        sampled: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
+    ) -> None:
         """Take a stall from the watchdog, at or past the floor
         (rule LOOP-03), with how long Python cleared memory inside it,
         if it did (rule CAUSE-08). One that arrives after monitoring was
@@ -591,10 +621,18 @@ class LoopWatch:
             return
         now = self.hass.loop.time()
         self._watchdog_stalls_at.append(now)
-        # The steps that ran inside it: from two looks before it was
-        # first seen to now (rule CAUSE-11).
-        outline = self.steps.outline(now - seconds - 2 * self.watchdog.look, now, seconds, self.watchdog.look)
-        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline)
+        # The steps that ran inside it: timed, from two looks before it
+        # was first seen to now; or sampled by the watchdog while it
+        # lasted (rule CAUSE-11).
+        mode: str | None = None
+        outline = None
+        if self.outline_mode == OUTLINE_TIMED and self.steps.installed:
+            outline = self.steps.outline(now - seconds - 2 * self.watchdog.look, now, seconds, self.watchdog.look)
+            mode = OUTLINE_TIMED
+        elif self.outline_mode == OUTLINE_SAMPLED and sampled is not None:
+            outline = sampled_outline(sampled, seconds)
+            mode = OUTLINE_SAMPLED
+        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline, outline_mode=mode)
 
     @callback
     def _python_held(
@@ -655,6 +693,7 @@ class LoopWatch:
     def record_stall(
         self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
         waiting_peak: int | None = None, outline: list[tuple[int, str, str | None, float]] | None = None,
+        outline_mode: str | None = None,
     ) -> None:
         """Record one stall, kept apart while starting, and listed up to
         the day's limit (rules LOOP-04, LOOP-07)."""
@@ -662,7 +701,7 @@ class LoopWatch:
         stall = Stall(
             dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
             round(cleared_seconds, 4) if cleared_seconds else None, waiting_peak,
-            tuple(outline) if outline else None,
+            tuple(outline) if outline else None, outline_mode if outline else None,
         )
         # A wait for the workers is listed but is not a stall: Home
         # Assistant still responded (rule LOOP-13).
@@ -798,7 +837,9 @@ class LoopWatch:
             # from one call's cost measured when it was put in place
             # (rule CAUSE-11).
             "outline_steps": {
+                "mode": self.outline_mode,
                 "timing": self.steps.installed,
+                "sampling": self.watchdog.sampling,
                 "calls_timed": self.steps.calls,
                 "steps_held": len(self.steps.kept),
                 "microseconds_a_call": round(self.steps.call_seconds * 1e6, 3),

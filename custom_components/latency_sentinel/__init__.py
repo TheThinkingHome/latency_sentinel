@@ -35,10 +35,12 @@ from .budget import Budget
 from .const import (
     CONF_BUDGET_SECONDS,
     CONF_FULL_DETAIL,
+    CONF_STALL_OUTLINE,
     CONF_STORAGE_WRITE_MINUTES,
     DATA_PANEL_FILE,
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
+    DEFAULT_STALL_OUTLINE,
     DEFAULT_STORAGE_WRITE_MINUTES,
     DOMAIN,
     LOGGER,
@@ -114,6 +116,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
         watch,
         entry.options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
         entry.options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
+        outline=bool(entry.options.get(CONF_STALL_OUTLINE, DEFAULT_STALL_OUTLINE)),
     )
     today = dt_util.now().date()
     watch.restore(*await clock.wait(database.async_load_day(today)))
@@ -231,6 +234,7 @@ async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEnt
             options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES),
             options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
             options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
+            bool(options.get(CONF_STALL_OUTLINE, DEFAULT_STALL_OUTLINE)),
         )
     watch.options_set_up = options
 

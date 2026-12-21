@@ -4,7 +4,7 @@
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
 # File: custom_components/latency_sentinel/outline.py, Version: 0.0.9 (2026-12-21)
 
-"""The stall outline, timed (rule CAUSE-11).
+"""The stall outline, timed or sampled (rule CAUSE-11).
 
 A stall names where the event loop was held: the innermost integration
 on its stack. Much of what holds the loop runs inside that integration's
@@ -19,6 +19,13 @@ template belongs to. Each step's start, end and depth are kept for a
 few seconds, and when a stall ends the steps inside it become its
 outline. Steps shorter than a millisecond are not kept: they cannot
 explain a stall, and keeping them would cost more than they tell.
+
+When the stopwatch costs more than the budget allows, the outline is
+sampled instead: once the watchdog has seen a callback running, it reads
+the loop's stack every hundredth of a second while that callback lasts,
+and notes the same hand-off points on it. Each step's time is the time
+it was seen, and the time before the callback was first seen is said as
+not attributed (rule BUD-11).
 
 Only names are read: an entity id, never a value or a template's text.
 A place that is not as expected is left alone and said once in the log.
@@ -38,9 +45,14 @@ from typing import Any
 STATE_SAVED = ("homeassistant.core", "StateMachine", "async_set_internal")
 TEMPLATE_RENDERED = ("homeassistant.helpers.template", "Template", "async_render_to_info")
 PLACES = (STATE_SAVED, TEMPLATE_RENDERED)
-# The kinds of step an outline holds.
+# The kinds of step an outline holds; a sampled outline also says the
+# time before the stall was first seen.
 STATE = "state"
 TEMPLATE = "template"
+UNSEEN = "not attributed"
+# Where each place's function lives, as a stack shows it.
+STATE_FUNCTION = ("async_set_internal", "homeassistant/core.py")
+TEMPLATE_FUNCTION = ("async_render_to_info", "homeassistant/helpers/template")
 # A step shorter than this is not kept (rule CAUSE-11).
 SHORTEST_KEPT_SECONDS = 0.001
 # The steps kept, newest last: enough for the longest stall's steps
@@ -67,6 +79,61 @@ def template_owner(frame: Any) -> str | None:
     if isinstance(entity_id, str):
         return entity_id
     return OWNER_WORDS.get(getattr(target, "__module__", ""), None)
+
+
+def hand_offs(frame: Any) -> tuple[tuple[str, str | None], ...]:
+    """The hand-off points on a stack, outermost first: each state being
+    saved, by its entity, and each tracked template rendering, by its
+    owner. Read from the watchdog's thread; names only (rule CAUSE-11)."""
+    found: list[tuple[str, str | None]] = []
+    while frame is not None:
+        code = frame.f_code
+        name = code.co_name
+        if name == STATE_FUNCTION[0] and code.co_filename.replace("\\", "/").endswith(STATE_FUNCTION[1]):
+            entity_id = frame.f_locals.get("entity_id")
+            found.append((STATE, entity_id if isinstance(entity_id, str) else None))
+        elif name == TEMPLATE_FUNCTION[0] and TEMPLATE_FUNCTION[1] in code.co_filename.replace("\\", "/"):
+            try:
+                owner = template_owner(frame.f_back)
+            except (AttributeError, ValueError):
+                owner = None
+            found.append((TEMPLATE, owner))
+        frame = frame.f_back
+    found.reverse()
+    return tuple(found)
+
+
+def sampled_outline(
+    samples: list[tuple[float, tuple[tuple[str, str | None], ...]]], seconds: float
+) -> list[tuple[int, str, str | None, float]] | None:
+    """A sampled stall's outline: first the time before it was first seen,
+    then each hand-off point seen, in the order first seen, with the time
+    it was seen, inner points under outer ones (rule CAUSE-11)."""
+    if not samples:
+        return None
+    totals: dict[tuple[tuple[str, str | None], ...], float] = {}
+    for weight, path in samples:
+        for depth in range(1, len(path) + 1):
+            prefix = path[:depth]
+            totals[prefix] = totals.get(prefix, 0.0) + weight
+    seen = sum(weight for weight, _ in samples)
+    outline: list[tuple[int, str, str | None, float]] = [(0, UNSEEN, None, round(max(seconds - seen, 0.0), 4))]
+    # Each point once, in the order first seen, its own inner points
+    # straight after it.
+    emitted: set[tuple[tuple[str, str | None], ...]] = set()
+
+    def emit(prefix: tuple[tuple[str, str | None], ...]) -> None:
+        emitted.add(prefix)
+        kind, name = prefix[-1]
+        outline.append((len(prefix) - 1, kind, name, round(totals[prefix], 4)))
+        for inner in totals:
+            if len(inner) == len(prefix) + 1 and inner[:-1] == prefix and inner not in emitted:
+                emit(inner)
+
+    for prefix in totals:
+        if len(prefix) == 1 and prefix not in emitted:
+            emit(prefix)
+    return outline[:OUTLINE_STEPS_MOST + 1]
 
 
 class Steps:
