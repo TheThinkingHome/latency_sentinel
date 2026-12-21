@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_settings_page.js, Version: 0.0.8 (2026-12-18)
+// File: tools/panel_checks/check_settings_page.js, Version: 0.0.9 (2026-12-21)
 // Panel checks: the Settings page (rule DASH-22). Opened from the ⋮
 // menu at its own address and not on the row of views; each heading
 // closed until pressed, with Configure's names and help; a change shown
@@ -30,7 +30,7 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
   check("No view on the row is open", !root.querySelector('.tab[aria-selected="true"]'));
   check("Asked for in the person's language", opened.asked.includes("latency_sentinel/settings"));
   const headings = [...page.querySelectorAll("button.heading")];
-  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget", headings.map((h) => text(h)));
+  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget|Stall Outline", headings.map((h) => text(h)));
   check("Every heading closed to begin with", headings.every((h) => h.getAttribute("aria-expanded") === "false") && !page.querySelector(".field"));
   check("A link to Configure", Boolean(page.querySelector('a[href="/config/integrations/integration/latency_sentinel"]')));
 
@@ -83,5 +83,20 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
   await settle();
   check("A refusal is said in words, never a code", text(other.querySelector(".refused")) === "A setting has a value that is not allowed, so nothing was saved.", text(other.querySelector(".refused")));
   check("The change still waits after a refusal", text(other.querySelector(".waiting")) === "Not saved yet");
+
+  // Stall Outline: one box under its own heading (rule CFG-07).
+  const third = await open("full", { route: at("/settings") });
+  await settle();
+  const outlinePage = third.root.querySelector(".pane .settingspage");
+  outlinePage.querySelectorAll("button.heading")[2].click();
+  const outlineField = outlinePage.querySelector(".field");
+  check("Stall Outline by Configure's name", text(outlineField.querySelector(".name")) === "Stall Outline", text(outlineField));
+  const outlineBox = outlineField.querySelectorAll('input[type="checkbox"]');
+  check("One box, ticked as kept", outlineBox.length === 1 && outlineBox[0].checked, outlineBox.length);
+  outlineBox[0].checked = false;
+  outlineBox[0].dispatchEvent(new third.window.Event("change"));
+  outlinePage.querySelector(".pill").click();
+  await settle();
+  check("Switching it off sends only it", third.saves.length === 1 && JSON.stringify(third.saves[0].settings) === JSON.stringify({ stall_outline: false }), third.saves[0]);
   finish();
 })();

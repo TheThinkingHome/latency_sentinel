@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.8 (2026-12-19)
+// File: tools/panel_checks/check_views.js, Version: 0.0.9 (2026-12-21)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -142,7 +142,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Over at the last step: in words", rowsOf[0] && text(rowsOf[0].children[1]) === "Over the budget, nowhere left to step", rowsOf[0] && text(rowsOf[0]));
   check("A restart back to full detail: in words, its cost left blank", rowsOf[1]
     && text(rowsOf[1].children[1]) === "Back to full detail when Latency Sentinel started"
-    && text(rowsOf[1].children[6]) === "" && text(rowsOf[1].children[7]) === "", rowsOf[1] && text(rowsOf[1]));
+    && text(rowsOf[1].children[7]) === "" && text(rowsOf[1].children[8]) === "", rowsOf[1] && text(rowsOf[1]));
   // How the recorder and the worker threads were watched at each step
   // (rule BUD-09); a step kept before says every look.
   ({ root } = await open("full", { route: at("/details"), change: { today: (r) => { r.budget_steps = [
@@ -153,6 +153,17 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("The first step: the recorder and workers once a second while quiet", watched[0]
     && text(watched[0].children[4]) === "Once a second while quiet", watched[0] && text(watched[0]));
   check("A step without it: every look", watched[1] && text(watched[1].children[4]) === "Every look", watched[1] && text(watched[1]));
+  // How the stall outline was kept at each step (rule BUD-11); a step
+  // kept before says each step timed.
+  ({ root } = await open("full", { route: at("/details"), change: { today: (r) => { r.budget_steps = [
+    { at_utc: "2026-12-08T12:00:05+00:00", happened: "down", level: 2, look_seconds: 0.1, automation_timing: "full", watching: "once a second while quiet", outline: "sampled", seconds_per_hour: 22.4, budget_used_percent: 112 },
+    { at_utc: "2026-12-08T12:15:05+00:00", happened: "down", level: 3, look_seconds: 0.1, automation_timing: "full", watching: "once a second while quiet", outline: "off", seconds_per_hour: 21.4, budget_used_percent: 107 },
+    { at_utc: "2026-12-08T13:00:05+00:00", happened: "up", level: 0, look_seconds: 0.1, automation_timing: "full", seconds_per_hour: 9.1, budget_used_percent: 45 }]; } } }));
+  await settle();
+  const outlined = [...root.querySelectorAll(".details table")[1].querySelectorAll("tbody tr")];
+  check("The stall outline at each step, in words", outlined.length === 3
+    && text(outlined[0].children[5]) === "Sampled" && text(outlined[1].children[5]) === "Off"
+    && text(outlined[2].children[5]) === "Each step timed", outlined.map((r) => text(r)));
 
   console.log("From the Stalls list");
   opened = await open("full");
