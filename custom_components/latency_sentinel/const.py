@@ -73,16 +73,22 @@ BUDGET_SECONDS_RANGE: Final = (5, 120)
 CONF_FULL_DETAIL: Final = "full_detail"
 DETECTION_STALLS: Final = "stalls"
 DETECTION_AUTOMATIONS: Final = "automations"
-# The built-in order within one priority: the first gives way first.
-DETECTION_KINDS: Final = (DETECTION_AUTOMATIONS, DETECTION_STALLS)
-DEFAULT_FULL_DETAIL: Final = list(DETECTION_KINDS)
+DETECTION_OUTLINE: Final = "outline"
+# The built-in order within one priority: the first gives way first. The
+# stall outline describes stalls, so it gives way before them and after
+# automation timing (rule BUD-11).
+DETECTION_KINDS: Final = (DETECTION_AUTOMATIONS, DETECTION_OUTLINE, DETECTION_STALLS)
+# The order the checklist shows them in.
+DETECTION_KINDS_SHOWN: Final = (DETECTION_STALLS, DETECTION_AUTOMATIONS, DETECTION_OUTLINE)
+# The stall outline starts unticked (rule BUD-03).
+DEFAULT_FULL_DETAIL: Final = [DETECTION_AUTOMATIONS, DETECTION_STALLS]
 
 # The stall outline (rule CAUSE-11): whether it is kept, the setting
 # (rule CFG-07), and how the budget leaves it: each step timed, the
 # stall's stack sampled, or none (rule BUD-11).
 CONF_STALL_OUTLINE: Final = "stall_outline"
 DEFAULT_STALL_OUTLINE: Final = True
-OUTLINE_KIND: Final = "outline"
+OUTLINE_KIND: Final = DETECTION_OUTLINE
 OUTLINE_TIMED: Final = "timed"
 OUTLINE_SAMPLED: Final = "sampled"
 OUTLINE_OFF: Final = "off"

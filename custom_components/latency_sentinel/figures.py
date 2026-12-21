@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.9 (2026-12-21)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -35,9 +35,12 @@ from .commands import KeptCommand
 from .responses import Answer, ResponseDay
 from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS, why_of
 from .budget import HAPPENED_STARTED, BudgetStep
-from .const import AUTOMATIONS_FULL, DOMAIN
+from .const import AUTOMATIONS_FULL, DOMAIN, OUTLINE_TIMED
 from .database import StoredRunSpan, StoredStall
 from .events import STARTED, Happening
+from .outline import STATE as OUTLINE_STATE
+from .outline import TEMPLATE as OUTLINE_TEMPLATE
+from .outline import UNSEEN as OUTLINE_UNSEEN
 from .watchdog import LOOK_SECONDS
 
 if TYPE_CHECKING:
@@ -1203,7 +1206,52 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
         "waiting_owners": [{"name": names[owner], "count": count} for owner, count in owners],
         "working_on": working_on_name(hass, stall.working_on) if stall.working_on else None,
         "why": None if stall.waiting_peak else why_of(stall.where, stall.integration),
+        "outline": outline_shown(hass, stall.outline, stall.outline_mode, stall.seconds),
     }
+
+
+def outline_shown(
+    hass: HomeAssistant, outline: Any, mode: str | None, seconds: float
+) -> dict[str, Any] | None:
+    """A stall's outline as Details draws it (rule CAUSE-11): each step
+    by the name Home Assistant shows, its entity ID beside it, its depth
+    and its time; then the stall's own code, the time inside the stall
+    that no step holds."""
+    if not outline:
+        return None
+    steps = []
+    for depth, kind, name, step_seconds in outline:
+        state = hass.states.get(name) if isinstance(name, str) and "." in name and " " not in name else None
+        steps.append({
+            "depth": depth,
+            "kind": kind,
+            "name": state.name if state is not None else name,
+            "id": name if state is not None else None,
+            "seconds": step_seconds,
+        })
+    held = sum(step_seconds for depth, _kind, _name, step_seconds in outline if depth == 0)
+    return {"mode": mode or OUTLINE_TIMED, "steps": steps, "own_seconds": round(max(seconds - held, 0.0), 4)}
+
+
+def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
+    """Where a stall's time went, from its outline (rule DASH-13): each
+    step's time less the steps inside it, by kind; the rest is the
+    cause's own code. None for a stall with no outline."""
+    if not outline:
+        return None
+    steps = list(outline)
+    split = {OUTLINE_TEMPLATE: 0.0, OUTLINE_STATE: 0.0, OUTLINE_UNSEEN: 0.0, "own": 0.0}
+    for index, (depth, kind, _name, step_seconds) in enumerate(steps):
+        inner = 0.0
+        for later_depth, _kind, _later_name, later_seconds in steps[index + 1:]:
+            if later_depth <= depth:
+                break
+            if later_depth == depth + 1:
+                inner += later_seconds
+        split[kind] = split.get(kind, 0.0) + max(step_seconds - inner, 0.0)
+    held = sum(step_seconds for depth, _kind, _name, step_seconds in steps if depth == 0)
+    split["own"] = max(seconds - held, 0.0)
+    return split
 
 
 def working_on_name(hass: HomeAssistant, subject: str) -> dict[str, str]:
@@ -1392,12 +1440,20 @@ def _build_rows(
     starting: dict[str, int] = {}
     # Each cause's stalls that overlapped a backup (rule DASH-21).
     in_backups: dict[str, int] = {}
+    # Where each cause's time went, from the stalls with an outline
+    # (rule DASH-13).
+    splits: dict[str, dict[str, float]] = {}
     for stall in stalls:
         domain = stall.integration or "unknown"
         if stall.during_start_up:
             starting[domain] = starting.get(domain, 0) + 1
         else:
             by_domain.setdefault(domain, []).append(stall.seconds)
+            if (split := outline_split(getattr(stall, "outline", None), stall.seconds)) is not None:
+                kept = splits.setdefault(domain, {"stalls": 0.0})
+                kept["stalls"] += 1
+                for part, part_seconds in split.items():
+                    kept[part] = kept.get(part, 0.0) + part_seconds
             if backups and _during_backup(
                 backups, datetime.fromisoformat(stall.ended_utc).timestamp(), stall.seconds
             ):
@@ -1439,7 +1495,7 @@ def _build_rows(
             # (rule DASH-21).
             1 if backups and _during_backup(backups, ended, stall.seconds) else 0,
         ])
-    by_cause = []
+    by_cause: list[dict[str, Any]] = []
     for domain in by_domain.keys() | starting.keys():
         lengths = sorted(by_domain.get(domain, []))
         by_cause.append({
@@ -1450,6 +1506,8 @@ def _build_rows(
             "held_seconds": round(sum(lengths), 3),
             "longest_seconds": round(lengths[-1], 3) if lengths else 0.0,
             "typical_seconds": round(statistics.median(lengths), 3) if lengths else 0.0,
+            "split": {part: (int(value) if part == "stalls" else round(value, 3)) for part, value in splits[domain].items()}
+            if domain in splits else None,
         })
     by_cause.sort(key=lambda row: (-row["held_seconds"], -row["start_up_stalls"], row["cause"]))
     return {

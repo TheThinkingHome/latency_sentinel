@@ -32,7 +32,7 @@ from .const import (
     DEFAULT_FULL_DETAIL,
     DEFAULT_STALL_OUTLINE,
     DEFAULT_STORAGE_WRITE_MINUTES,
-    DETECTION_KINDS,
+    DETECTION_KINDS_SHOWN,
     DOMAIN,
     STORAGE_WRITE_MINUTES_RANGE,
 )
@@ -42,8 +42,7 @@ REFUSED = "A setting has a value that is not allowed, so nothing was saved."
 # The headings, in order, and the settings under each.
 HEADINGS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("storage", "Storage", (CONF_STORAGE_WRITE_MINUTES,)),
-    ("budget", "Processor Budget", (CONF_BUDGET_SECONDS, CONF_FULL_DETAIL)),
-    ("outline", "Stall Outline", (CONF_STALL_OUTLINE,)),
+    ("budget", "Processor Budget", (CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, CONF_STALL_OUTLINE)),
 )
 
 
@@ -82,7 +81,7 @@ async def async_page(hass: HomeAssistant, entry: ConfigEntry, language: str) -> 
         else:
             found |= {"kind": "choices", "choices": [
                 {"value": kind, "name": choices.get(f"component.{DOMAIN}.selector.{key}.options.{kind}", kind)}
-                for kind in reversed(DETECTION_KINDS)
+                for kind in DETECTION_KINDS_SHOWN
             ]}
         return found
 

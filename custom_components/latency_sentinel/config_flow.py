@@ -33,6 +33,7 @@ from .const import (
     DEFAULT_STALL_OUTLINE,
     DEFAULT_STORAGE_WRITE_MINUTES,
     DETECTION_KINDS,
+    DETECTION_KINDS_SHOWN,
     DOMAIN,
     NAME,
     STORAGE_WRITE_MINUTES_RANGE,
@@ -106,7 +107,7 @@ class LatencySentinelOptionsFlow(OptionsFlow):
                     CONF_FULL_DETAIL, default=options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL)
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
-                        options=list(reversed(DETECTION_KINDS)), multiple=True,
+                        options=list(DETECTION_KINDS_SHOWN), multiple=True,
                         mode=selector.SelectSelectorMode.LIST, translation_key=CONF_FULL_DETAIL,
                     )
                 ),

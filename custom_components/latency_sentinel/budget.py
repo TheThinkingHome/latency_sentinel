@@ -90,17 +90,18 @@ class Rung:
 
 def ladder(full_detail: list[str], outline: bool = True) -> list[Rung]:
     """The steps in the order they are taken: the lighter watch on the
-    recorder and the workers first (rule BUD-09); then the stall outline,
-    sampled and then none, when it is kept (rule BUD-11); then the kinds
-    not kept at full detail, then those kept; within each, the built-in
-    order (rule BUD-03)."""
-    order = [kind for kind in DETECTION_KINDS if kind not in full_detail]
-    order += [kind for kind in DETECTION_KINDS if kind in full_detail]
+    recorder and the workers first (rule BUD-09); then the kinds not kept
+    at full detail, then those kept; within each, the built-in order:
+    automation timing, the stall outline (sampled, then none, and only
+    when it is kept), then stalls (rules BUD-03, BUD-11)."""
+    kinds = [kind for kind in DETECTION_KINDS if outline or kind != OUTLINE_KIND]
+    order = [kind for kind in kinds if kind not in full_detail]
+    order += [kind for kind in kinds if kind in full_detail]
     rungs: list[Rung] = [Rung(WATCHING_KIND, WATCHING_QUIETER)]
-    if outline:
-        rungs += [Rung(OUTLINE_KIND, OUTLINE_SAMPLED), Rung(OUTLINE_KIND, OUTLINE_OFF)]
     for kind in order:
-        if kind == DETECTION_AUTOMATIONS:
+        if kind == OUTLINE_KIND:
+            rungs += [Rung(OUTLINE_KIND, OUTLINE_SAMPLED), Rung(OUTLINE_KIND, OUTLINE_OFF)]
+        elif kind == DETECTION_AUTOMATIONS:
             rungs += [Rung(kind, AUTOMATIONS_STALLED_ONLY), Rung(kind, AUTOMATIONS_PAUSED)]
         elif kind == DETECTION_STALLS:
             rungs += [Rung(kind, look) for look in COARSER_LOOKS]
