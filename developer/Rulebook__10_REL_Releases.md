@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Releases (REL)
 
-*Version: rulebook, 6 December 2026, on Latency Sentinel 0.0.3. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how a release is proven and shipped: the Home Assistant releases the suite runs on, the gate, and how files reach the repository.
 
@@ -12,6 +12,7 @@ This section covers how a release is proven and shipped: the Home Assistant rele
 - **The next:** the newest Home Assistant there is, a beta before it ships, pinned in `requirements_test_next.txt`. Today 2026.12.0, the release James runs; no 2027.1 beta exists yet.
 - **From 2026.11** Home Assistant ships its own harness in its source, installed from the release tag until it is on PyPI. The root `conftest.py` lets the tests import it under the older harness's name.
 - **When a beta appears,** it becomes the next, and the release before it becomes the current. The floor moves only when `hacs.json` does.
+- **A library the harness needs but Home Assistant does not pin** is pinned in all three files when a new release of it breaks the suite. Today `habluetooth` is held at 7.2.2: Home Assistant's Bluetooth package asks only for 4.0 or newer, and 10.0 removed the function the harness patches, so every test errored at setup on a fresh install (21 December 2026).
 
 *Proof:* [`test_setup.py`](../tests/test_setup.py) and the whole suite, run on each harness by the gate and by `test.yml`.
 
