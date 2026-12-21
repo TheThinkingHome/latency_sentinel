@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_database.py, Version: 0.0.9 (2026-12-21)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -733,3 +733,105 @@ async def test_each_automations_normal_is_read_from_its_newest_runs(hass: HomeAs
         "automation.often": [float(n) for n in range(7, RUNS_FOR_NORMAL + 7)],
         "automation.rarely": [0.5, 1.5, 2.5],
     }
+
+
+def _plant_stalls(hass: HomeAssistant, start_ups: list[bool]) -> list[str]:
+    """Today's stalls written straight into the file, one a second, each
+    `seconds` its number, the newest last; their end times returned."""
+    day = dt_util.now().date().isoformat()
+    first = dt_util.utcnow() - timedelta(seconds=len(start_ups) + 5)
+    ends = [(first + timedelta(seconds=n)).isoformat() for n in range(len(start_ups))]
+    connection = sqlite3.connect(_file(hass))
+    with connection:
+        connection.executemany(
+            "INSERT INTO stalls (local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
+            " where_lines, snapshots) VALUES (?, ?, ?, ?, 'watchdog', 'slow_one', NULL, '[\"slow_one/x.py:1 f\"]', 1)",
+            [(day, end, float(n), int(start_up)) for n, (end, start_up) in enumerate(zip(ends, start_ups))],
+        )
+    connection.close()
+    return ends
+
+
+async def _read_today(hass: HomeAssistant):
+    database = StallDatabase(hass)
+    await database.async_open()
+    try:
+        return await database.async_load_day(dt_util.now().date())
+    finally:
+        await database.async_close()
+
+
+async def test_only_the_stalls_held_are_read_back(hass: HomeAssistant, monkeypatch) -> None:
+    """A busy day keeps far more stalls than are held: only the newest
+    held are read back, oldest first, and the last stall is the newest
+    (rule STOR-08)."""
+    from custom_components.latency_sentinel import database as database_module, loop_watch  # noqa: PLC0415
+
+    monkeypatch.setattr(database_module, "STALLS_HELD_PER_DAY", 20, raising=False)
+    monkeypatch.setattr(loop_watch, "STALLS_HELD_PER_DAY", 20)
+    entry = await _set_up(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    _plant_stalls(hass, [False] * 50)
+    _, stalls = await _read_today(hass)
+    assert [stall.seconds for stall in stalls] == [float(n) for n in range(30, 50)]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    watch = entry.runtime_data
+    assert [stall.seconds for stall in watch.today_stalls] == [float(n) for n in range(30, 50)]
+    assert watch.last_stall.seconds == 49.0
+
+
+async def test_the_last_stall_is_found_when_every_stall_held_came_at_start_up(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """The last stall is never one from start-up, even when every stall
+    held back is one (rule STOR-08)."""
+    from custom_components.latency_sentinel import database as database_module, loop_watch  # noqa: PLC0415
+
+    monkeypatch.setattr(database_module, "STALLS_HELD_PER_DAY", 20, raising=False)
+    monkeypatch.setattr(loop_watch, "STALLS_HELD_PER_DAY", 20)
+    entry = await _set_up(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    _plant_stalls(hass, [False] * 30 + [True] * 20)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    watch = entry.runtime_data
+    assert len(watch.today_stalls) == 20
+    assert all(stall.during_start_up for stall in watch.today_stalls)
+    assert watch.last_stall.seconds == 29.0
+
+
+async def test_finding_one_stall_reads_only_that_stall(hass: HomeAssistant, monkeypatch) -> None:
+    """Details finds a stall by when it ended without reading the whole
+    day back (rule DASH-18)."""
+    from datetime import datetime  # noqa: PLC0415
+
+    from custom_components.latency_sentinel import database as database_module  # noqa: PLC0415
+
+    entry = await _set_up(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    ends = _plant_stalls(hass, [False] * 200)
+    decoded = []
+    real = database_module.json
+
+    class Counting:
+        @staticmethod
+        def loads(text):
+            decoded.append(text)
+            return real.loads(text)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(database_module, "json", Counting())
+    database = StallDatabase(hass)
+    await database.async_open()
+    try:
+        found = await database.async_find_stall(datetime.fromisoformat(ends[123]))
+        missing = await database.async_find_stall(datetime.fromisoformat(ends[123]) + timedelta(seconds=0.5))
+    finally:
+        await database.async_close()
+    assert found is not None
+    assert found.seconds == 123.0
+    assert missing is None
+    assert len(decoded) <= 2
