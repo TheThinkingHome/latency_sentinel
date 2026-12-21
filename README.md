@@ -73,6 +73,8 @@ To time work Home Assistant doesn't time itself, Latency Sentinel wraps a few of
 | `Entity.async_device_update` | `updates.py` | Slow and failing entity updates |
 | `DataUpdateCoordinator._async_refresh` | `updates.py` | Slow and failing coordinator updates |
 | `_async_update` of Command Line's sensor, binary sensor, cover and switch entities | `updates.py` | Command Line runs its own timer rather than Home Assistant's polling |
+| `StateMachine.async_set_internal` | `outline.py` | How long each state saved took, with every listener it called, inside a stall |
+| `Template.async_render_to_info` | `outline.py` | How long each tracked template took to render inside a stall, and what it belongs to |
 
 It also hooks in at three more places:
 
