@@ -15,21 +15,6 @@ You walk into a room, the motion sensor spots you, and the light turns on in und
 
 Was Home Assistant busy doing something else? Did the automation get stuck on a condition or template? Or was the device itself slow to respond? Tracking it down usually means digging through automation traces and log files, and the slow run has often rolled off the list before you even look.
 
-## Reading the Needle: Most of What You See Is Normal
-
-Latency Sentinel is a tachometer, not a check-engine light.
-
-When a car sits at a stoplight, the tachometer reads zero. Press the gas and the needle climbs through every RPM in between, doing ordinary work the engine was built to handle. It rarely touches the redline. Latency Sentinel watches Home Assistant's event loop the exact same way. It logs every stall it sees, beginning with stalls as short as 0.1 seconds. Most of those entries are just Home Assistant running: Python taking out the trash with garbage collection, an integration refreshing its data, or a template re-rendering.
-
-Every machine has its own redline. A Raspberry Pi 4, for example, is a commuter car that redlines at 3,500 RPM; a more powerful mini-PC is built to rev up to 8,000. The same workload that barely nudges the needle on a mini-PC can rattle the dashboard on a Pi. Compare your house to itself, not to someone else's screenshot.
-
-**Look for two things:**
-
-1. **The redline.** Stalls long enough to feel, where a light answers late, a voice announcement drags, or an automation fires behind schedule.
-2. **The odometer.** A single 0.2-second stall means nothing. Two thousand of them from the same integration or template add up to minutes of your day lost to *death by a thousand cuts*.
-
-The wiki explains [how to read the tachometer and trace a stall to its real source](https://github.com/TheThinkingHome/latency_sentinel/wiki/How-Latency-Sentinel-Works).
-
 ## What It Does Today
 
 Latency Sentinel watches quietly in the background and keeps a record of every slow moment, so you can look it up later.
@@ -44,6 +29,21 @@ Latency Sentinel watches quietly in the background and keeps a record of every s
 | **Alerts** | Off until you choose. Events for your automations, a voice assistant saying it out loud, or both. Quiet hours, a "back to usual" announcement, and **Send Test Alert**. |
 | **Sensors and diagnostics** | "Worst stall today", "Last stall" and "Automations delayed or delaying today", plus a diagnostics download with the day in full. |
 | **History** | 14 days of stalls, runs, commands, restarts, updates and backups, and a year of daily totals, kept across restarts. |
+
+## Reading the Needle: Most of What You See Is Normal
+
+Latency Sentinel is a tachometer, not a check-engine light.
+
+When a car sits at a stoplight, the tachometer reads zero. Press the gas and the needle climbs through every RPM in between, doing ordinary work the engine was built to handle. It rarely touches the redline. Latency Sentinel watches Home Assistant's event loop the exact same way. It logs every stall it sees, beginning with stalls as short as 0.1 seconds. Most of those entries are just Home Assistant running: Python taking out the trash with garbage collection, an integration refreshing its data, or a template re-rendering.
+
+Every machine has its own redline. A Raspberry Pi 4, for example, is a commuter car that redlines at 3,500 RPM; a more powerful mini-PC is built to rev up to 8,000. The same workload that barely nudges the needle on a mini-PC can rattle the dashboard on a Pi. Compare your house to itself, not to someone else's screenshot.
+
+**Look for two things:**
+
+1. **The redline.** Stalls long enough to feel, where a light answers late, a voice announcement drags, or an automation fires behind schedule.
+2. **The odometer.** A single 0.2-second stall means nothing. Two thousand of them from the same integration or template add up to minutes of your day lost to *death by a thousand cuts*.
+
+The wiki explains [how to read the tachometer and trace a stall to its real source](https://github.com/TheThinkingHome/latency_sentinel/wiki/How-Latency-Sentinel-Works).
 
 ## What's Next
 
