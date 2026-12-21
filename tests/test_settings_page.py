@@ -33,7 +33,8 @@ async def test_the_page_has_configures_settings_and_words(hass: HomeAssistant, l
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/settings", "language": "en"})
     assert reply["success"], reply
     headings = reply["result"]["headings"]
-    assert [h["title"] for h in headings] == ["Storage", "Processor Budget", "Stall Outline"]
+    assert [h["title"] for h in headings] == ["Storage", "Processor Budget"]
+    assert [f["id"] for f in headings[1]["fields"]] == [CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline"]
     fields = {f["id"]: f for h in headings for f in h["fields"]}
     assert list(fields) == [CONF_STORAGE_WRITE_MINUTES, CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline"]
     assert fields["stall_outline"]["kind"] == "switch"
@@ -47,7 +48,9 @@ async def test_the_page_has_configures_settings_and_words(hass: HomeAssistant, l
     choices = fields[CONF_FULL_DETAIL]["choices"]
     # Each choice by the name Configure gives it, never its key.
     assert all(choice["name"] != choice["value"] for choice in choices), choices
-    assert sorted(fields[CONF_FULL_DETAIL]["value"]) == sorted(c["value"] for c in choices)
+    assert [c["value"] for c in choices] == ["stalls", "automations", "outline"]
+    # The stall outline starts unticked (rule BUD-03).
+    assert sorted(fields[CONF_FULL_DETAIL]["value"]) == ["automations", "stalls"]
 
 
 async def test_a_change_is_saved_through_configure_and_the_rest_kept(

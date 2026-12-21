@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_dashboard.py, Version: 0.0.9 (2026-12-21)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -539,9 +539,9 @@ async def test_each_causes_share(hass: HomeAssistant, loaded_entry, hass_ws_clie
     shares = [{**row, "cause": result["causes"][row["cause"]]["name"]} for row in result["by_cause"]]
     assert shares == [
         {"cause": "Philips Hue", "stalls": 3, "during_backups": 0, "start_up_stalls": 1, "held_seconds": 1.2,
-         "longest_seconds": 0.5, "typical_seconds": 0.4},
+         "longest_seconds": 0.5, "typical_seconds": 0.4, "split": None},
         {"cause": "Python, garbage collection", "stalls": 1, "during_backups": 0, "start_up_stalls": 0, "held_seconds": 1.2,
-         "longest_seconds": 1.2, "typical_seconds": 1.2},
+         "longest_seconds": 1.2, "typical_seconds": 1.2, "split": None},
     ]
 
 
@@ -1294,3 +1294,53 @@ async def test_garbage_collection_is_said_once(hass: HomeAssistant, loaded_entry
         assert (found["cause"], found["library"], found["why"]) == ("Python, garbage collection", None, None)
         if not written:
             await watch.async_write()
+
+
+async def test_a_stalls_outline_is_sent_by_name_with_its_own_code(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Details gets each step by the name Home Assistant shows, its entity
+    ID beside it, and the time no step holds as the cause's own code,
+    written or not yet (rule CAUSE-11)."""
+    watch = loaded_entry.runtime_data
+    hass.states.async_set("sensor.quakes_nearby", "2", {"friendly_name": "Quakes nearby"})
+    steps = [(0, "state", "sensor.quakes_nearby", 0.5), (1, "template", "a template trigger", 0.3)]
+    watch.record_stall(0.9, HUE, outline=steps, outline_mode="timed")
+    first = watch.today_stalls[-1]
+    await watch.async_write()
+    # Stalls end at least a stall's length apart on a house; apart enough
+    # here to be found again by when each ended.
+    await asyncio.sleep(0.02)
+    watch.record_stall(0.6, HUE, outline=[(0, "not attributed", None, 0.1), *steps], outline_mode="sampled")
+    second = watch.today_stalls[-1]
+    await asyncio.sleep(0.02)
+    watch.record_stall(0.4, HUE)
+    third = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    found = []
+    for stall in (first, second, third):
+        await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)})
+        found.append((await client.receive_json())["result"]["outline"])
+    assert found[0] == {"mode": "timed", "own_seconds": 0.4, "steps": [
+        {"depth": 0, "kind": "state", "name": "Quakes nearby", "id": "sensor.quakes_nearby", "seconds": 0.5},
+        {"depth": 1, "kind": "template", "name": "a template trigger", "id": None, "seconds": 0.3},
+    ]}
+    assert found[1]["mode"] == "sampled" and found[1]["steps"][0]["kind"] == "not attributed"
+    assert found[1]["own_seconds"] == 0.0
+    assert found[2] is None
+
+
+async def test_causes_say_where_each_causes_time_went(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Each step's time less the steps inside it, by kind; the rest of the
+    stall is the cause's own code; counted only from stalls with an
+    outline (rule DASH-13)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(1.0, HUE, outline=[(0, "state", "light.porch", 0.6), (1, "template", "sensor.x", 0.4)],
+                       outline_mode="timed")
+    watch.record_stall(0.5, HUE, outline=[(0, "not attributed", None, 0.1), (0, "template", "sensor.x", 0.2)],
+                       outline_mode="sampled")
+    watch.record_stall(0.3, HUE)
+    watch.record_stall(0.2, UNKNOWN)
+    client = await hass_ws_client(hass)
+    today = (await _period(client))["result"]
+    split = {today["causes"][row["cause"]]["name"]: row["split"] for row in today["by_cause"]}
+    assert split["Philips Hue"] == {"stalls": 2, "template": 0.6, "state": 0.2, "not attributed": 0.1, "own": 0.6}
+    assert split["Not known"] is None

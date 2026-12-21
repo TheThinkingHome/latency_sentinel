@@ -97,13 +97,14 @@ def test_a_kind_not_ticked_gives_way_first() -> None:
     assert [rung.kind for rung in ladder(["automations"])] == [
         "watching", "outline", "outline", "stalls", "stalls", "automations", "automations"]
     assert [rung.kind for rung in ladder(["stalls"])] == [
-        "watching", "outline", "outline", "automations", "automations", "stalls", "stalls"]
+        "watching", "automations", "automations", "outline", "outline", "stalls", "stalls"]
 
 
-def test_the_outline_gives_way_after_the_quieter_watching_and_before_any_detection() -> None:
-    """Sampled, then none, right after the first step; with the outline
-    switched off, it has no steps at all (rules BUD-11, CFG-07)."""
-    assert ladder([])[1:3] == [Rung("outline", "sampled"), Rung("outline", "off")]
+def test_the_outline_unticked_gives_way_after_the_quieter_watching_and_before_any_detection() -> None:
+    """Left unticked, as it starts, the outline steps to sampled, then to
+    none, right after the first step; with the outline switched off, it
+    has no steps at all (rules BUD-03, BUD-11, CFG-07)."""
+    assert ladder(["automations", "stalls"])[1:3] == [Rung("outline", "sampled"), Rung("outline", "off")]
     assert [rung.kind for rung in ladder([], outline=False)] == [
         "watching", "automations", "automations", "stalls", "stalls"]
 
@@ -118,7 +119,17 @@ def test_the_quieter_watching_is_always_the_first_step() -> None:
 
 
 def test_with_nothing_ticked_the_built_in_order_holds() -> None:
-    assert ladder([]) == ladder(["stalls", "automations"])
+    assert ladder([]) == ladder(["stalls", "automations", "outline"])
+
+
+def test_the_outline_ticked_keeps_its_timing_until_the_unticked_have_given_way() -> None:
+    """Ticked with the rest, the outline gives way after automation
+    timing and before stalls; ticked alone, after both (rules BUD-03,
+    BUD-11)."""
+    assert [rung.kind for rung in ladder(["stalls", "automations", "outline"])] == [
+        "watching", "automations", "automations", "outline", "outline", "stalls", "stalls"]
+    assert [rung.kind for rung in ladder(["outline"])] == [
+        "watching", "automations", "automations", "stalls", "stalls", "outline", "outline"]
 
 
 def test_stall_watching_is_never_stopped_nor_looked_at_finer_than_a_tenth() -> None:
