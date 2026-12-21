@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -88,3 +88,15 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 - **Shown** beside the stall in the list, as "Why" on Details, and in the diagnostics as `why`.
 
 *Proof:* [`test_cause.py`](../tests/test_cause.py) (a real Command Line sensor: starting a process), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### CAUSE-11 The Steps Inside a Stall, Timed
+
+**While monitoring is on, a stopwatch at two of Home Assistant's hand-off points times each step inside a stall: each state saved, with every listener it calls, and each template a tracker renders. When a stall ends, the steps that ran inside it become its outline: each step's depth, kind, name and time, in the order they began.** James, 21 December 2026: "use an outline type format and show the latency of every step". A cause names where the loop was held (rule [CAUSE-02](#cause-02-named-by-integration)); a template rendered inside an integration's state save is counted under that integration, and its tracker calls the template's owner only after rendering, so the owner is never on the stack. On a tester's Raspberry Pi 4, 137 of 200 stalls named ESPHome where a template over every ESPHome entity did the work.
+- **Named, never read:** a state saved is named by its entity; a template by the entity whose action its tracker calls, or as a template trigger or condition. Never a value, an attribute or a template's text (rule [CAUSE-04](#cause-04-names-never-values)).
+- **Kept for a few seconds:** the newest 4,096 steps of a millisecond or longer. A shorter step cannot explain a stall.
+- **Which steps:** those that began no more than two looks before the stall was reported and ended before it was. Since the stall's start and end are each known to within a look, the newest outermost steps are taken, with every step inside them, while together they fit in the stall's length and one look; a step from the work just before the stall is left out. At most 40 steps, the longest.
+- **Kept with the stall** in the file and shown in the diagnostics as `outline`. A stall with no step a millisecond or longer has none.
+- **Its cost:** each call through a stopwatch is counted, and the processor time one adds is measured when the stopwatch is put in place, so the calls count in Latency Sentinel's own cost (rule [LOOP-08](Rulebook__02_LOOP_Main_Loop.md#loop-08-its-own-cost-is-counted)). 0.30 µs a call on the build machine.
+- **A place not as expected** is left alone and said once in the log; monitoring switched off gives each place back.
+
+*Proof:* [`test_outline.py`](../tests/test_outline.py).
