@@ -10,20 +10,22 @@ and given back when monitoring stops (rule CAUSE-11)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
 from pathlib import Path
 
-from homeassistant.core import HomeAssistant, StateMachine
+from homeassistant.core import HomeAssistant, ServiceCall, StateMachine, callback
 from homeassistant.helpers.event import TrackTemplate, async_track_template_result
 from homeassistant.helpers.template import Template
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel.const import DOMAIN, NAME
 from custom_components.latency_sentinel.database import FILE, FOLDER, LAYOUT_VERSION
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
-from custom_components.latency_sentinel.outline import STATE, TEMPLATE
+from custom_components.latency_sentinel.outline import AUTOMATION, SCRIPT_STEP, STATE, TEMPLATE
 
 HOLD_SECONDS = 0.15
 
@@ -261,3 +263,120 @@ async def test_a_sampled_stall_names_the_template_inside_it(hass: HomeAssistant,
     assert seen["sensor.boiler_average"] >= 0.3
     assert seen[None] <= 2 * watch.watchdog.look + 0.05
     assert watch.steps.calls == 0 or not watch.steps.kept
+
+
+STEP_HOLD_SECONDS = 0.12
+
+
+async def _boiler_check(hass: HomeAssistant) -> None:
+    """An automation with two steps that hold the loop and a wait between
+    them."""
+
+    @callback
+    def hold(call: ServiceCall) -> None:
+        time.sleep(STEP_HOLD_SECONDS)
+
+    hass.services.async_register("ls_test", "hold", hold)
+    assert await async_setup_component(hass, "automation", {"automation": [{
+        "alias": "Boiler check", "id": "boiler_check",
+        "triggers": [{"trigger": "event", "event_type": "boiler"}],
+        "actions": [{"action": "ls_test.hold"}, {"delay": {"milliseconds": 250}},
+                    {"alias": "Second hold", "action": "ls_test.hold"}],
+    }]})
+    await hass.async_block_till_done()
+
+
+async def test_an_automation_and_its_steps_are_timed_without_their_waits(hass: HomeAssistant, loaded_entry) -> None:
+    """Each stretch of an automation and of each of its steps between two
+    waits is a step: the automation by its entity, each step by the
+    automation's name, its number and its action; the wait is never
+    counted (rule CAUSE-11). Home Assistant runs the actions in a task of
+    their own, so a step is not inside its automation's stretch."""
+    watch = loaded_entry.runtime_data
+    await _boiler_check(hass)
+    watch.steps.kept.clear()
+    hass.bus.async_fire("boiler")
+    await asyncio.sleep(0.4)
+    await hass.async_block_till_done()
+    kept = list(watch.steps.kept)
+    automations = [step for step in kept if step[3] == AUTOMATION]
+    script_steps = [step for step in kept if step[3] == SCRIPT_STEP]
+    assert {step[4] for step in automations} == {"automation.boiler_check"}
+    holds = [step for step in script_steps if not step[4].endswith("delay")]
+    assert [step[4] for step in holds] == ["Boiler check, step 1: ls_test.hold", "Boiler check, step 3: Second hold"]
+    assert all(STEP_HOLD_SECONDS <= ended - began < 0.25 for began, ended, *_ in holds)
+    assert all(ended - began < 0.25 for began, ended, *_ in script_steps + automations), "the wait is not counted"
+
+
+async def test_a_stall_inside_an_automation_names_it_and_its_step(hass: HomeAssistant, loaded_entry) -> None:
+    """The outline of a stall an automation's step held names the step,
+    with the automation it belongs to (rule CAUSE-11)."""
+    watch = loaded_entry.runtime_data
+    await _boiler_check(hass)
+    hass.bus.async_fire("boiler")
+    await asyncio.sleep(0.4)
+    await hass.async_block_till_done()
+    await _stall_now(hass, watch, STEP_HOLD_SECONDS)
+    outline = watch.today_stalls[-1].outline
+    assert outline is not None
+    kinds = [(depth, kind, name) for depth, kind, name, _seconds in outline]
+    assert (0, SCRIPT_STEP, "Boiler check, step 3: Second hold") in kinds, kinds
+
+
+async def test_monitoring_off_gives_the_automation_places_back(hass: HomeAssistant, loaded_entry) -> None:
+    from homeassistant.components.automation import AutomationEntity
+    from homeassistant.helpers.script import _ScriptRun
+
+    watch = loaded_entry.runtime_data
+    assert hasattr(AutomationEntity.__dict__["async_trigger"], "__wrapped__")
+    assert hasattr(_ScriptRun.__dict__["_async_step"], "__wrapped__")
+    watch.stop()
+    assert not hasattr(AutomationEntity.__dict__["async_trigger"], "__wrapped__")
+    assert not hasattr(_ScriptRun.__dict__["_async_step"], "__wrapped__")
+    watch.start()
+
+
+def test_a_script_step_is_named_by_its_alias_its_action_or_its_kind() -> None:
+    from custom_components.latency_sentinel.outline import script_step_name
+
+    class Script:
+        name = "Morning"
+
+    class Run:
+        _script = Script()
+        _step = 1
+        _action: dict = {}
+
+    run = Run()
+    run._action = {"alias": "Lights up", "action": "light.turn_on"}
+    assert script_step_name(run) == "Morning, step 2: Lights up"
+    run._action = {"action": "light.turn_on", "data": {"brightness": 200}}
+    assert script_step_name(run) == "Morning, step 2: light.turn_on"
+    run._action = {"delay": {"seconds": 5}}
+    assert script_step_name(run) == "Morning, step 2: delay"
+    assert script_step_name(object()) is None
+
+
+async def test_a_sampled_stack_names_the_script_step_it_is_in(hass: HomeAssistant, loaded_entry) -> None:
+    """Sampled, a step of an automation's actions is named the same way
+    as when timed (rule CAUSE-11)."""
+    import sys
+
+    from custom_components.latency_sentinel.outline import hand_offs
+
+    seen: list = []
+
+    @callback
+    def look(call: ServiceCall) -> None:
+        seen.append(hand_offs(sys._getframe()))
+
+    hass.services.async_register("ls_test", "look", look)
+    assert await async_setup_component(hass, "automation", {"automation": [{
+        "alias": "Porch look", "id": "porch_look",
+        "triggers": [{"trigger": "event", "event_type": "porch"}],
+        "actions": [{"action": "ls_test.look"}],
+    }]})
+    await hass.async_block_till_done()
+    hass.bus.async_fire("porch")
+    await hass.async_block_till_done()
+    assert seen and (SCRIPT_STEP, "Porch look, step 1: ls_test.look") in seen[0], seen

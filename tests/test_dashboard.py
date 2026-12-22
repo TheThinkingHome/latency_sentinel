@@ -1342,5 +1342,5 @@ async def test_causes_say_where_each_causes_time_went(hass: HomeAssistant, loade
     client = await hass_ws_client(hass)
     today = (await _period(client))["result"]
     split = {today["causes"][row["cause"]]["name"]: row["split"] for row in today["by_cause"]}
-    assert split["Philips Hue"] == {"stalls": 2, "template": 0.6, "state": 0.2, "not attributed": 0.1, "own": 0.6}
+    assert split["Philips Hue"] == {"stalls": 2, "template": 0.6, "state": 0.2, "automation": 0.0, "not attributed": 0.1, "own": 0.6}
     assert split["Not known"] is None

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_cause.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_cause.py, Version: 0.0.9 (2026-12-21)
 
 """Naming what was running: by integration, the library too, where in
 short paths, names never values, unknown said as unknown, and the
@@ -394,6 +394,31 @@ def test_a_stall_inside_latency_sentinels_stopwatch_is_not_its_own() -> None:
     assert cause.working_on == "entity:sensor.solar_illuminance"
     assert name_cause([[("/config/custom_components/latency_sentinel/figures.py", 12, "_build_rows")]]).integration == (
         "latency_sentinel")
+
+
+def test_a_stall_inside_the_outlines_stopwatch_names_the_integration_that_called_it() -> None:
+    """A template rendered inside an ESPHome state save, with the
+    outline's stopwatch around the save and the template, names ESPHome,
+    never Latency Sentinel; so does a script step it times (rules
+    CAUSE-02, CAUSE-11). Innermost first."""
+    snapshot = [
+        ("/usr/local/lib/python3.14/site-packages/jinja2/runtime.py", 300, "call"),
+        ("/usr/src/homeassistant/homeassistant/helpers/template/__init__.py", 600, "async_render_to_info"),
+        ("/config/custom_components/latency_sentinel/outline.py", 300, "timed"),
+        ("/usr/src/homeassistant/homeassistant/helpers/event.py", 1100, "_refresh"),
+        ("/usr/src/homeassistant/homeassistant/core.py", 2300, "async_set_internal"),
+        ("/config/custom_components/latency_sentinel/outline.py", 280, "timed"),
+        ("/usr/src/homeassistant/homeassistant/components/esphome/entity.py", 400, "_on_state_update"),
+    ]
+    assert name_cause([snapshot]).integration == "esphome"
+    stepped = [
+        ("/usr/src/homeassistant/homeassistant/helpers/script.py", 1300, "_async_step_call_service"),
+        ("/config/custom_components/latency_sentinel/outline.py", 520, "__await__"),
+        ("/config/custom_components/latency_sentinel/outline.py", 440, "timed"),
+        ("/usr/src/homeassistant/homeassistant/helpers/script.py", 900, "_async_run"),
+        ("/usr/src/homeassistant/homeassistant/components/template/switch.py", 200, "async_turn_on"),
+    ]
+    assert name_cause([stepped]).integration == "template"
 
 
 async def test_the_entity_a_stopwatch_times_is_read(hass: HomeAssistant) -> None:
