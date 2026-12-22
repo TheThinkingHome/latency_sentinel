@@ -315,6 +315,25 @@ const DEVICE_SORTS = {
   no_answer: (d) => d.no_answer,
   failed: (d) => d.failed,
 };
+// The automation columns the Automations view sorts by, the value each
+// sorts on, and which way it sorts first (rule DASH-17).
+const AUTOMATION_SORTS = {
+  name: [(a) => a.name.toLowerCase(), "asc"],
+  runs: [(a) => a.runs, "desc"],
+  delayed: [(a) => a.delayed, "desc"],
+  delaying: [(a) => a.delaying, "desc"],
+  usual: [(a) => a.usual_seconds ?? -1, "desc"],
+  slowest: [(a) => a.slowest_seconds ?? -1, "desc"],
+};
+// Whether a name holds what was typed in a Find box, case and accents
+// set aside (rule DASH-24).
+function plainWords(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function found(words, ...names) {
+  const wanted = plainWords(words).trim();
+  return !wanted || names.some((name) => plainWords(name).includes(wanted));
+}
 // How long the bar's note stays (rule DASH-12).
 const NOTE_SECONDS = 30;
 // The wiki section on giving an automation an id (rule DASH-23).
@@ -395,6 +414,7 @@ const OUTLINE_LEFT = 10;
 const SPLIT_PARTS = [
   ["template", "templates"],
   ["state", "states saved"],
+  ["automation", "automations and scripts"],
   ["own", "its own code"],
   ["not attributed", "not attributed"],
 ];
@@ -491,6 +511,12 @@ const STYLE = `
   .menu .count { color: var(--secondary-text-color); font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
   @media (min-width: 601px) { .menu button > span:first-child { white-space: nowrap; } }
   .shown { font-size: 13px; color: var(--secondary-text-color); }
+  .sort:not(.on)::after { content: " \u2195"; opacity: 0.45; }
+  .find { display: flex; align-items: center; gap: 8px; margin: 0 10px 10px; }
+  .find input { flex: 0 1 320px; min-width: 0; font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
+    border: 1px solid var(--divider-color); border-radius: 18px; padding: 6px 12px; }
+  .find input:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+  .find .count { color: var(--secondary-text-color); font-size: 13px; }
   .sort { border: 0; background: transparent; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; }
   .sort.on { color: var(--primary-text-color); }
   tr.event td { color: var(--secondary-text-color); font-size: 13px; }
@@ -569,6 +595,7 @@ const STYLE = `
   .obar > div, .splitbar > div { height: 100%; }
   .part-template { background: var(--primary-color); }
   .part-state { background: var(--accent-color, #ff9800); }
+  .part-automation { background: var(--success-color, #43a047); }
   .part-own { background: var(--secondary-text-color); }
   .part-root { background: var(--primary-text-color); opacity: 0.5; }
   .part-unseen { background: var(--disabled-text-color, #bbb); }
@@ -724,6 +751,22 @@ class LatencySentinelPanel extends HTMLElement {
     this._devs = null;
     this._devsFor = null;
     this._devsSort = { by: "typical", dir: "desc" };
+    // The Automations table's order: the server's until a heading is
+    // pressed (rule DASH-17).
+    this._autosSort = { by: null, dir: "desc" };
+    // What is typed in each view's Find box, kept while the dashboard is
+    // open (rule DASH-24).
+    this._autosFind = "";
+    this._devsFind = "";
+    this._autosFindBox = this._findBox("Find an automation or script", () => this._autosFind, (words) => {
+      this._autosFind = words;
+      this._autosShown = RUNS_AT_A_TIME;
+      this._paintAutos();
+    });
+    this._devsFindBox = this._findBox("Find a device or integration", () => this._devsFind, (words) => {
+      this._devsFind = words;
+      this._paintDevs();
+    });
     this._devOpen = null;
     this._devAnswers = null;
     this._stallShown = null;
@@ -1023,7 +1066,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"),
         el("td", { class: "split" }, this._splitCell(row)));
     });
-    const swatch = { template: "var(--primary-color)", state: "var(--accent-color, #ff9800)", own: "var(--secondary-text-color)", "not attributed": "var(--disabled-text-color, #bbb)" };
+    const swatch = { template: "var(--primary-color)", state: "var(--accent-color, #ff9800)", automation: "var(--success-color, #43a047)", own: "var(--secondary-text-color)", "not attributed": "var(--disabled-text-color, #bbb)" };
     const legend = el("p", { class: "legend" }, el("span", { class: "lead" }, "Where the time went:"),
       ...SPLIT_PARTS.map(([key, words]) => {
         const item = el("span", {}, words[0].toUpperCase() + words.slice(1));
@@ -1250,11 +1293,29 @@ class LatencySentinelPanel extends HTMLElement {
     const seen = new Set();
     const twice = new Set();
     for (const a of reply.automations) (seen.has(a.name) ? twice : seen).add(a.name);
-    const table = el("div", { class: "wide" }, el("table", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Automation"), el("th", { class: "num" }, "Runs"),
-        el("th", { class: "num" }, "Held Up"), el("th", { class: "num" }, "Holding Others Up"),
-        el("th", { class: "num" }, "Usual"), el("th", { class: "num" }, "Slowest"))),
-      el("tbody", {}, reply.automations.map((a) => el("tr", {},
+    // Found by name or entity, in the order chosen (rules DASH-17, DASH-24).
+    const words = this._autosFind;
+    let automations = reply.automations.filter((a) => found(words, a.name, a.entity_id));
+    if (this._autosSort.by && AUTOMATION_SORTS[this._autosSort.by]) {
+      const [value] = AUTOMATION_SORTS[this._autosSort.by];
+      const sign = this._autosSort.dir === "desc" ? -1 : 1;
+      automations = [...automations].sort((a, b) => {
+        const x = value(a);
+        const y = value(b);
+        return (x < y ? -1 : x > y ? 1 : 0) * sign || a.name.localeCompare(b.name);
+      });
+    }
+    const runsFound = reply.runs.filter((run) => found(words, run.name, run.called_by));
+    const refocus = this._placeFind(this._autosFindBox, words.trim()
+      ? `${thousands(automations.length)} of ${thousands(reply.automations.length)} automations and scripts, ${thousands(runsFound.length)} of ${thousands(reply.runs.length)} runs` : "");
+    const findBox = this._autosFindBox;
+    const none = words.trim() && !automations.length
+      ? el("p", { class: "muted" }, `No automation or script matches \u201c${words.trim()}\u201d.`) : null;
+    const table = none || el("div", { class: "wide" }, el("table", {},
+      el("thead", {}, el("tr", {}, this._autoSortHeading("name", "Automation", false), this._autoSortHeading("runs", "Runs", true),
+        this._autoSortHeading("delayed", "Held Up", true), this._autoSortHeading("delaying", "Holding Others Up", true),
+        this._autoSortHeading("usual", "Usual", true), this._autoSortHeading("slowest", "Slowest", true))),
+      el("tbody", {}, automations.map((a) => el("tr", {},
         el("td", {}, name(a), a.kind === "script" ? el("span", { class: "tag" }, "script") : null,
           // A script another run called has its own line, with who called it.
           a.called ? el("span", { class: "tag" }, `called by ${a.called_by.join(", ")}`) : null,
@@ -1265,12 +1326,14 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, fmtRun(a.usual_seconds)),
         el("td", { class: "num" }, fmtRun(a.slowest_seconds)))))));
     const runsTitle = el("h2", {}, "Held-Up and Holding Runs");
-    if (!reply.runs.length) {
-      this._autosBox.replaceChildren(title, summary, ...notes, table, runsTitle,
-        el("p", { class: "muted" }, "No run was held up by a stall or held others up."));
+    if (!runsFound.length) {
+      this._autosBox.replaceChildren(title, summary, ...notes, findBox, table, runsTitle,
+        el("p", { class: "muted" }, reply.runs.length ? `No held-up or holding run matches \u201c${words.trim()}\u201d.`
+          : "No run was held up by a stall or held others up."));
+      refocus();
       return;
     }
-    const shown = reply.runs.slice(0, this._autosShown);
+    const shown = runsFound.slice(0, this._autosShown);
     const withDay = !["today", "yesterday", "day"].includes(reply.period);
     const rows = [];
     for (const run of shown) {
@@ -1297,19 +1360,20 @@ class LatencySentinelPanel extends HTMLElement {
       if (open) rows.push(el("tr", { class: "runparts" }, el("td", { colspan: "5" }, this._runParts(run))));
     }
     const more = [];
-    if (reply.runs.length > shown.length) {
+    if (runsFound.length > shown.length) {
       more.push(el("div", { class: "pager" },
-        el("span", { class: "shown" }, `Showing ${thousands(shown.length)} of ${thousands(reply.runs.length)} runs`),
+        el("span", { class: "shown" }, `Showing ${thousands(shown.length)} of ${thousands(runsFound.length)} runs`),
         el("button", { class: "chip", type: "button", onclick: () => { this._autosShown += RUNS_AT_A_TIME; this._paintAutos(); } },
           `Show ${RUNS_AT_A_TIME} more`),
         el("button", { class: "chip", type: "button", onclick: () => { this._autosShown = Infinity; this._paintAutos(); } }, "Show all")));
     }
-    this._autosBox.replaceChildren(title, summary, ...notes, table, runsTitle,
+    this._autosBox.replaceChildren(title, summary, ...notes, findBox, table, runsTitle,
       el("p", { class: "summary" }, "Newest first. Press a run to see its stages and its three slowest steps."),
       el("div", { class: "wide" }, el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Started"), el("th", {}, "Automation"), el("th", { class: "num" }, "Took"),
           el("th", { class: "num" }, "Usual"), el("th", {}, "What Happened"))),
         el("tbody", {}, rows))), ...more);
+    refocus();
   }
 
   // A run's stages and its slowest steps, the step inside a script
@@ -1388,6 +1452,44 @@ class LatencySentinelPanel extends HTMLElement {
     if (!this._devAnswers || this._devAnswers.key !== key) return;
     this._devAnswers = { key, reply };
     if (this._tab === "Devices") this._paintDevs();
+  }
+
+  // A Find box (rule DASH-24): one input kept for the life of the
+  // dashboard, so typing keeps its place while the view is drawn again.
+  _findBox(label, read, changed) {
+    const input = el("input", { type: "search", placeholder: label, "aria-label": label, autocomplete: "off", spellcheck: "false" });
+    input.addEventListener("input", () => changed(input.value));
+    const count = el("span", { class: "count", "aria-live": "polite" });
+    const box = el("div", { class: "find", role: "search" }, input, count);
+    box.read = read;
+    box.input = input;
+    box.count = count;
+    return box;
+  }
+
+  // The Find box put back in a view drawn again, its words and focus kept.
+  _placeFind(box, words) {
+    const input = box.input;
+    const focused = this.shadowRoot && this.shadowRoot.activeElement === input;
+    const caret = focused ? input.selectionStart : null;
+    if (input.value !== box.read()) input.value = box.read();
+    box.count.textContent = words || "";
+    return () => {
+      if (focused) {
+        input.focus();
+        if (caret !== null) input.setSelectionRange(caret, caret);
+      }
+    };
+  }
+
+  _autoSortHeading(key, label, numeric) {
+    const on = this._autosSort.by === key;
+    const arrow = on ? (this._autosSort.dir === "desc" ? " \u2193" : " \u2191") : "";
+    return el("th", { class: numeric ? "num" : "", "aria-sort": on ? (this._autosSort.dir === "desc" ? "descending" : "ascending") : "none" },
+      el("button", { class: on ? "sort on" : "sort", type: "button", onclick: () => {
+        this._autosSort = on ? { by: key, dir: this._autosSort.dir === "desc" ? "asc" : "desc" } : { by: key, dir: AUTOMATION_SORTS[key][1] };
+        this._paintAutos();
+      } }, label + arrow));
   }
 
   _devSortHeading(key, label, numeric) {
@@ -1749,7 +1851,20 @@ class LatencySentinelPanel extends HTMLElement {
     }
     const ms = (value) => (value === null || value === undefined ? "None" : fmtRun(value / 1000));
     const count = (n) => (n ? thousands(n) : "None");
-    if (reply.totals.length) {
+    // Found by device or integration name (rule DASH-24).
+    const words = this._devsFind;
+    const totals = reply.totals.filter((t) => found(words, t.name));
+    const devicesFound = reply.devices.filter((d) => found(words, d.name, d.integration_name));
+    const refocus = this._placeFind(this._devsFindBox, words.trim()
+      ? `${thousands(devicesFound.length)} of ${thousands(reply.devices.length)} devices, ${thousands(totals.length)} of ${thousands(reply.totals.length)} integrations` : "");
+    parts.push(this._devsFindBox);
+    if (words.trim() && !totals.length && !devicesFound.length) {
+      parts.push(el("p", { class: "muted" }, `No device or integration matches \u201c${words.trim()}\u201d.`));
+      this._devsBox.replaceChildren(...parts);
+      refocus();
+      return;
+    }
+    if (totals.length) {
       parts.push(el("h3", { class: "section" }, "By Integration"));
       if (reply.period === "last_24_hours") {
         parts.push(el("p", { class: "summary" }, `Device Sentinel's answers cover whole days, ${fmtDay(new Date(`${reply.totals_from}T12:00:00Z`))} and ${fmtDay(new Date(`${reply.totals_to}T12:00:00Z`))}.`));
@@ -1761,7 +1876,7 @@ class LatencySentinelPanel extends HTMLElement {
           el("th", { class: "num" }, "Typical"), el("th", { class: "num" }, "No Answer"), el("th", { class: "num" }, "Failed"),
           el("th", { class: "num" }, "Held Under 0.5 s"), el("th", { class: "num" }, "Held 0.5 to 1 s"),
           el("th", { class: "num" }, "Held 1 s or More"))),
-        el("tbody", {}, reply.totals.map((t) => el("tr", {},
+        el("tbody", {}, totals.map((t) => el("tr", {},
           el("td", {}, t.name), el("td", { class: "num" }, thousands(t.commands)),
           el("td", { class: "num" }, ms(t.home_typical_ms)),
           el("td", { class: "num" }, count(t.answers)), el("td", { class: "num" }, answered(t, ms(t.typical_ms))),
@@ -1771,16 +1886,18 @@ class LatencySentinelPanel extends HTMLElement {
           el("td", { class: `num ${t.held_one_second_or_more ? "long" : ""}` }, answered(t, count(t.held_one_second_or_more)))))))));
     }
     parts.push(el("h3", { class: "section" }, "Each Device"));
-    if (!reply.devices.length) {
-      parts.push(el("p", { class: "muted" }, "No answer in this period was kept for a device."));
+    if (!devicesFound.length) {
+      parts.push(el("p", { class: "muted" }, reply.devices.length ? `No device matches \u201c${words.trim()}\u201d.`
+        : "No answer in this period was kept for a device."));
       this._devsBox.replaceChildren(...parts);
+      refocus();
       return;
     }
     parts.push(el("p", { class: "summary" }, "Press a device to see its commands, newest first."));
     const notTimed = () => el("span", { class: "muted", title: "Device Sentinel does not time this device's answers." }, "Not timed");
     const sortBy = DEVICE_SORTS[this._devsSort.by] || DEVICE_SORTS.typical;
     const sign = this._devsSort.dir === "desc" ? -1 : 1;
-    const devices = [...reply.devices].sort((a, b) => {
+    const devices = [...devicesFound].sort((a, b) => {
       const x = sortBy(a);
       const y = sortBy(b);
       return (x < y ? -1 : x > y ? 1 : 0) * sign || a.name.localeCompare(b.name);
@@ -1821,8 +1938,9 @@ class LatencySentinelPanel extends HTMLElement {
         this._devSortHeading("home", "Home Assistant", true), this._devSortHeading("held", "Held by a Stall", true),
         this._devSortHeading("no_answer", "No Answer", true), this._devSortHeading("failed", "Failed", true))),
       el("tbody", {}, rows))));
-    parts.push(el("p", { class: "note" }, "Every device that got a command is listed. Typical and Longest are the device's own time to answer, timed by Device Sentinel for the devices it watches; the others show Not timed. Home Assistant is its typical part before the command left it. A device's commands are kept for 14 days."))
+    parts.push(el("p", { class: "note" }, "Every device that got a command is listed, unless Find leaves it out. Typical and Longest are the device's own time to answer, timed by Device Sentinel for the devices it watches; the others show Not timed. Home Assistant is its typical part before the command left it. A device's commands are kept for 14 days."))
     this._devsBox.replaceChildren(...parts);
+    refocus();
   }
 
   // One device's answers: when, who sent it, and a bar in three parts,
@@ -2027,12 +2145,12 @@ class LatencySentinelPanel extends HTMLElement {
     const heading = el("h3", { class: "section" }, "Each Step Inside It");
     const outline = stall.outline;
     if (!outline || !outline.steps || !outline.steps.length) {
-      return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall: it came before the outline was kept, while Home Assistant was starting, or with Stall Outline off or given way to the budget.")];
+      return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall. Nothing inside it held Home Assistant for 1 ms or more by saving a state, rendering a template or running an automation or script step, or the outline was off, had given way to the budget, or was not yet kept when it happened.")];
     }
     const sampled = outline.mode === "sampled";
     const note = sampled
       ? "What Home Assistant was running was read every 10 ms while it was held, so each time is to within 10 ms. \u201cNot attributed\u201d is the time before the stall was first seen."
-      : "Every state saved and every template rendered that took 1 ms or more, in the order they ran, each under the step that called it.";
+      : "Every state saved, template rendered, automation set off and script step that held Home Assistant for 1 ms or more, in the order they ran, each under the step that called it. An automation's actions run on their own, so each script step is named with its automation, not drawn under it.";
     const rows = [{ depth: 0, kind: "root", label: [stall.cause], seconds: stall.seconds }];
     for (const step of outline.steps) {
       const id = step.id ? el("span", { class: "tag" }, step.id) : null;
@@ -2040,12 +2158,14 @@ class LatencySentinelPanel extends HTMLElement {
       const label = {
         state: [`State saved: ${name}`, id],
         template: [`Template rendered for ${name}`, id],
+        automation: [`Automation set off: ${name}`, id],
+        "script step": [`Script step: ${name}`],
         "not attributed": ["Not attributed"],
       }[step.kind] || [name, id];
       rows.push({ depth: step.depth + 1, kind: step.kind, label, seconds: step.seconds });
     }
     if (outline.own_seconds >= 0.001) rows.push({ depth: 1, kind: "own", label: ["Its own code"], seconds: outline.own_seconds });
-    const part = { root: "root", state: "state", template: "template", own: "own", "not attributed": "unseen" };
+    const part = { root: "root", state: "state", template: "template", automation: "automation", "script step": "automation", own: "own", "not attributed": "unseen" };
     const deepest = Math.max(...rows.map((row) => row.depth));
     const width = OUTLINE_LEFT + deepest * OUTLINE_INDENT + 8;
     const lines = svgEl("svg", { class: "lines", width: String(width), height: String(rows.length * OUTLINE_ROW), "aria-hidden": "true" });
