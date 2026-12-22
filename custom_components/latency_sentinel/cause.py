@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.0.9 (2026-12-21)
 
 """What Home Assistant was running when it stalled.
 
@@ -168,9 +168,10 @@ CORE = "homeassistant"
 
 
 # Latency Sentinel's own stopwatches around another integration's update
-# or command. They only time the work they wrap, so a stall inside one is
-# never Latency Sentinel's (rule CAUSE-02).
-OWN_WRAPPER_FILES = re.compile(r"[/\\]latency_sentinel[/\\](?:updates|commands)\.py$")
+# or command, and around the steps of a stall's outline. They only time
+# the work they wrap, so a stall inside one is never Latency Sentinel's
+# (rules CAUSE-02, CAUSE-11).
+OWN_WRAPPER_FILES = re.compile(r"[/\\]latency_sentinel[/\\](?:updates|commands|outline)\.py$")
 OWN_WRAPPER_FUNCTIONS = frozenset({"timed", "__await__"})
 
 

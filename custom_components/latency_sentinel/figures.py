@@ -38,6 +38,8 @@ from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN, OUTLINE_TIMED
 from .database import StoredRunSpan, StoredStall
 from .events import STARTED, Happening
+from .outline import AUTOMATION as OUTLINE_AUTOMATION
+from .outline import SCRIPT_STEP as OUTLINE_SCRIPT_STEP
 from .outline import STATE as OUTLINE_STATE
 from .outline import TEMPLATE as OUTLINE_TEMPLATE
 from .outline import UNSEEN as OUTLINE_UNSEEN
@@ -1233,6 +1235,10 @@ def outline_shown(
     return {"mode": mode or OUTLINE_TIMED, "steps": steps, "own_seconds": round(max(seconds - held, 0.0), 4)}
 
 
+# An automation set off and a script step are one part of a cause's time.
+SPLIT_AUTOMATIONS = "automation"
+
+
 def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
     """Where a stall's time went, from its outline (rule DASH-13): each
     step's time less the steps inside it, by kind; the rest is the
@@ -1240,7 +1246,7 @@ def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
     if not outline:
         return None
     steps = list(outline)
-    split = {OUTLINE_TEMPLATE: 0.0, OUTLINE_STATE: 0.0, OUTLINE_UNSEEN: 0.0, "own": 0.0}
+    split = {OUTLINE_TEMPLATE: 0.0, OUTLINE_STATE: 0.0, SPLIT_AUTOMATIONS: 0.0, OUTLINE_UNSEEN: 0.0, "own": 0.0}
     for index, (depth, kind, _name, step_seconds) in enumerate(steps):
         inner = 0.0
         for later_depth, _kind, _later_name, later_seconds in steps[index + 1:]:
@@ -1248,7 +1254,8 @@ def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
                 break
             if later_depth == depth + 1:
                 inner += later_seconds
-        split[kind] = split.get(kind, 0.0) + max(step_seconds - inner, 0.0)
+        part = SPLIT_AUTOMATIONS if kind in (OUTLINE_AUTOMATION, OUTLINE_SCRIPT_STEP) else kind
+        split[part] = split.get(part, 0.0) + max(step_seconds - inner, 0.0)
     held = sum(step_seconds for depth, _kind, _name, step_seconds in steps if depth == 0)
     split["own"] = max(seconds - held, 0.0)
     return split
