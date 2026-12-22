@@ -703,7 +703,7 @@ async def test_a_run_whose_own_step_rendered_a_template_says_so(hass: HomeAssist
     assert held["working_on"] == "entity:switch.busy"
 
 
-async def test_a_motion_trigger_is_kept_as_home_assistant_says_it(hass: HomeAssistant, loaded_entry) -> None:
+async def test_a_motion_trigger_is_kept_as_home_assistant_says_it(hass: HomeAssistant, loaded_entry, nothing_written) -> None:
     hass.states.async_set("binary_sensor.hall_motion", "off")
     config = {"id": "motion", "alias": "Hall motion light",
               "triggers": [{"trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on"}],

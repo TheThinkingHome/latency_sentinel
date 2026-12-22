@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/conftest.py, Version: 0.0.5 (2026-12-07)
+# File: tests/conftest.py, Version: 0.0.9 (2026-12-22)
 
 """Shared test fixtures: a failure on any deprecation Home Assistant
 reports, and Latency Sentinel loaded with quick checks
@@ -104,6 +104,18 @@ async def loaded_entry(hass: HomeAssistant, quick_checks) -> MockConfigEntry:
     yield entry
     if hass.config_entries.async_get_entry(entry.entry_id) and entry.state.recoverable:
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.fixture
+def nothing_written(loaded_entry, monkeypatch) -> None:
+    """Nothing written to the file by the clock during a test that reads
+    what is waiting to be written: on the hour and at midnight Latency
+    Sentinel writes all of it (rule STOR-05), and a test running then
+    would find none left."""
+    async def _nothing() -> None:
+        """Written another time."""
+
+    monkeypatch.setattr(loaded_entry.runtime_data, "async_write", _nothing)
 
 
 def watchdog_threads() -> list[threading.Thread]:

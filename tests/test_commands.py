@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.0.8 (2026-12-19)
+# File: tests/test_commands.py, Version: 0.0.9 (2026-12-22)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -655,7 +655,7 @@ async def test_the_diagnostics_carry_the_commands_waiting(hass: HomeAssistant, l
 
 
 async def test_a_storm_past_the_waiting_line_loses_no_command(
-    hass: HomeAssistant, loaded_entry, device, monkeypatch
+    hass: HomeAssistant, loaded_entry, nothing_written, device, monkeypatch
 ) -> None:
     """More commands at once than may wait their second: the oldest is
     judged at once, so every command is kept and none is lost uncounted

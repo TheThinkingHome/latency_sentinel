@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.8 (2026-12-19)
+# File: tests/test_device_states.py, Version: 0.0.9 (2026-12-22)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -282,7 +282,7 @@ def test_a_command_through_homeassistant_gets_its_step(hass: HomeAssistant) -> N
 
 
 @pytest.mark.parametrize("read_after", [0.05, 2.5], ids=["run read first", "commands kept first"])
-async def test_a_real_run_gives_each_command_its_own_step(hass: HomeAssistant, loaded_entry, monkeypatch, read_after) -> None:
+async def test_a_real_run_gives_each_command_its_own_step(hass: HomeAssistant, loaded_entry, nothing_written, monkeypatch, read_after) -> None:
     """A real automation shaped like a tester's Master Closet one: a choose
     whose condition is checked just before its actions. Each command gets
     the step that sent it, one sent through homeassistant.turn_off and one

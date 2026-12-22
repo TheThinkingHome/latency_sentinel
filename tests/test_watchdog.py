@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.8 (2026-12-18)
+# File: tests/test_watchdog.py, Version: 0.0.9 (2026-12-22)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -297,15 +297,14 @@ async def test_a_hold_of_all_of_python_is_recorded_and_named(hass: HomeAssistant
 
 async def test_python_clearing_memory_is_named_as_the_cause(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
-    # Loaded and measured in an earlier callback, so the hold begins the
-    # moment its own does, before the watchdog can see that one running.
+    # Loaded in an earlier callback, so the hold begins the moment its
+    # own does, before the watchdog can see that one running.
     slow_one = _slow_one()
-    per_million = slow_one.speed()
     await asyncio.sleep(0.3)
     # Python's report of a clearing of memory that lasts through the hold.
     ends = time.monotonic() + 0.5
     watch.watchdog.cleanups.long.append((ends, 0.5, 2))
-    slow_one.hold_all_of_python(0.5, per_million)
+    slow_one.hold_all_of_python(0.5)
     await asyncio.sleep(0.8)
     (stall,) = watch.today_stalls
     assert stall.seen_by == "held"
@@ -320,16 +319,15 @@ async def test_a_clearing_of_memory_still_going_when_the_watchdog_wakes_is_named
 
     watch = loaded_entry.runtime_data
     clock = watch.watchdog.cleanups
-    # Loaded and measured in an earlier callback, so the hold begins the
-    # moment its own does, before the watchdog can see that one running.
+    # Loaded in an earlier callback, so the hold begins the moment its
+    # own does, before the watchdog can see that one running.
     slow_one = _slow_one()
-    per_million = slow_one.speed()
     await asyncio.sleep(0.3)
     # Python's own clearings would start and stop the clock meanwhile.
     gc.disable()
     try:
         clock("start", {"generation": 2})
-        slow_one.hold_all_of_python(0.5, per_million)
+        slow_one.hold_all_of_python(0.5)
         # The watchdog wakes before Python's report that the clearing ended.
         await asyncio.sleep(0.3)
         clock("stop", {"generation": 2})
