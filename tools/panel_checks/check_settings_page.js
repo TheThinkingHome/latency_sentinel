@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_settings_page.js, Version: 0.0.9 (2026-12-21)
+// File: tools/panel_checks/check_settings_page.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: the Settings page (rule DASH-22). Opened from the ⋮
 // menu at its own address and not on the row of views; each heading
 // closed until pressed, with Configure's names and help; a change shown
@@ -30,12 +30,24 @@ const at = (path) => ({ prefix: "/latency-sentinel", path });
   check("No view on the row is open", !root.querySelector('.tab[aria-selected="true"]'));
   check("Asked for in the person's language", opened.asked.includes("latency_sentinel/settings"));
   const headings = [...page.querySelectorAll("button.heading")];
-  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget", headings.map((h) => text(h)));
+  check("A heading for each group, in order", headings.map((h) => text(h).slice(2)).join("|") === "Storage|Processor Budget|Alert Floors", headings.map((h) => text(h)));
   check("Every heading closed to begin with", headings.every((h) => h.getAttribute("aria-expanded") === "false") && !page.querySelector(".field"));
   check("A link to Configure", Boolean(page.querySelector('a[href="/config/integrations/integration/latency_sentinel"]')));
 
+  // The alert floors' deltas, in seconds, in steps as fine as Configure's
+  // sliders (rule CFG-08).
+  headings[2].click();
+  const deltas = [...page.querySelectorAll(".field")];
+  check("The four deltas under Alert Floors", deltas.map((f) => text(f.querySelector(".name"))).join("|")
+    === "Automations Delta Low (Fast-Automation Grace, Seconds)|Automations Delta High (Slow-Automation Grace, Seconds)"
+    + "|Devices Delta Low (Fast-Device Grace, Seconds)|Devices Delta High (Slow-Device Grace, Seconds)",
+    deltas.map((f) => text(f.querySelector(".name"))));
+  const low = deltas[0].querySelector('input[type="number"]');
+  check("At its default, in tenths of a second", low.value === "0.5" && low.getAttribute("step") === "0.1"
+    && text(deltas[0]).includes("s") && text(deltas[0]).includes("0.1 to 2"), [low.value, low.getAttribute("step"), text(deltas[0])]);
+
   headings[1].click();
-  const fields = [...page.querySelectorAll(".field")];
+  const fields = [...page.querySelectorAll(".field")].slice(0, 3);
   const names = fields.map((f) => text(f.querySelector(".name")));
   check("Configure's names under the heading", names.join("|") === "Processor Time Budget|Keep at Full Detail|Stall Outline", names);
   check("Configure's help under each name", text(fields[0].querySelector(".what")) === payloads.full.settings.headings[1].fields[0].help);

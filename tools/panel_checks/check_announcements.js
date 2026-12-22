@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_announcements.js, Version: 0.0.8 (2026-12-19)
+// File: tools/panel_checks/check_announcements.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04, NOTE-06, NOTE-07): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
@@ -42,6 +42,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
   check("A kind with no threshold counts in the same words, with no total", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts and ends") && !failing.querySelector('input[type="number"]'));
+  // Back to the usual pace is an event, never said aloud (rule NOTE-08).
+  check("Its voice says only when it starts", text(failing.children[2]).includes("when it starts") && !text(failing.children[2]).includes("ends"), text(failing.children[2]));
   const voices = [...view.querySelectorAll(".top label.voice")];
   // Device and Combined Latency need Device Sentinel (rule NOTE-02).
   const rowOf = (title) => [...view.querySelectorAll("tbody tr")].find((tr) => text(tr.children[0]).startsWith(title));

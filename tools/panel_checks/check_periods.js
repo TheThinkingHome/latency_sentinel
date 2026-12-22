@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_periods.js, Version: 0.0.6 (2026-12-10)
+// File: tools/panel_checks/check_periods.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: the period row at the top of every view, as Device
 // Sentinel's Daily Brief (rules DASH-09, DASH-14). "‹ Back", the day,
 // "Forward ›" and "Today", then the period chip (One Day, Last 24 Hours,
@@ -46,7 +46,11 @@ const daysBack = (n) => {
   ({ root } = await open("empty"));
   check("There on a day with nothing to list", row(root) !== null && chip(root, "One Day") !== undefined);
   ({ root } = await open("full", { route: { prefix: "/latency-sentinel", path: "/causes" } }));
-  check("In the same place on Causes", row(root) !== null && row(root).nextElementSibling.classList.contains("causes"));
+  // The view comes after the period row, below the wiki link for the view
+  // (rule DASH-27).
+  const after = row(root) && row(root).nextElementSibling;
+  check("In the same place on Causes", after !== null && after.classList.contains("help")
+    && after.nextElementSibling.classList.contains("causes"));
 
   console.log("Back and Forward");
   opened = await open("full");
