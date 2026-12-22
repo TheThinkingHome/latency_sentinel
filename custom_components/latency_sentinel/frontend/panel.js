@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.9 (2026-12-21)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.9 (2026-12-22)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -115,6 +115,16 @@ function fmtWhen(date, withDay) {
 
 // A length of time in words a reader can use: seconds to one or two
 // decimals, minutes past a minute.
+// A step's time in a stall's outline (rule CAUSE-11): most steps take a
+// few milliseconds, so under a second it is in milliseconds, to a tenth
+// under 10 ms.
+function fmtStep(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  if (seconds >= 1) return fmtSeconds(seconds);
+  const ms = seconds * 1000;
+  return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`;
+}
+
 function fmtSeconds(seconds) {
   if (seconds === null || seconds === undefined) return "";
   if (seconds >= 60) {
@@ -593,12 +603,15 @@ const STYLE = `
   .orow .num { text-align: right; font-variant-numeric: tabular-nums; }
   .obar { height: 8px; border-radius: 4px; background: var(--divider-color); overflow: hidden; }
   .obar > div, .splitbar > div { height: 100%; }
-  .part-template { background: var(--primary-color); }
-  .part-state { background: var(--accent-color, #ff9800); }
-  .part-automation { background: var(--success-color, #43a047); }
-  .part-own { background: var(--secondary-text-color); }
-  .part-root { background: var(--primary-text-color); opacity: 0.5; }
-  .part-unseen { background: var(--disabled-text-color, #bbb); }
+  /* The outline's own colours, the same in every theme, light or dark,
+     so no two parts share one (rules CAUSE-11, DASH-13). */
+  :host { --ls-template: #3b82f6; --ls-state: #f59e0b; --ls-automation: #10b981; --ls-own: #8b5cf6; --ls-unseen: #94a3b8; --ls-root: #64748b; }
+  .part-template { background: var(--ls-template); }
+  .part-state { background: var(--ls-state); }
+  .part-automation { background: var(--ls-automation); }
+  .part-own { background: var(--ls-own); }
+  .part-root { background: var(--ls-root); }
+  .part-unseen { background: repeating-linear-gradient(135deg, var(--ls-unseen) 0 3px, transparent 3px 6px); }
   .splitbar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--divider-color); min-width: 80px; }
   .split .words { font-size: 12px; color: var(--secondary-text-color); margin-top: 2px; }
   .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--secondary-text-color); margin: 0 10px 6px; }
@@ -758,6 +771,9 @@ class LatencySentinelPanel extends HTMLElement {
     // open (rule DASH-24).
     this._autosFind = "";
     this._devsFind = "";
+    // A device asked for from a command's line, found once the devices
+    // are read (rule DASH-25).
+    this._devsFindDevice = null;
     this._autosFindBox = this._findBox("Find an automation or script", () => this._autosFind, (words) => {
       this._autosFind = words;
       this._autosShown = RUNS_AT_A_TIME;
@@ -951,6 +967,37 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   // A name that opens a page of Home Assistant's own (rule DASH-15).
+  // A happening's words, with a command's entity opening the Devices
+  // view at its device and the automation or script that sent it opening
+  // the Automations view at it, each found and the device opened, in the
+  // same period (rule DASH-25).
+  _eventWords(event) {
+    const links = Array.isArray(event.links) ? event.links : [];
+    let rest = String(event.words || "");
+    const parts = [];
+    for (const link of links) {
+      const at = rest.indexOf(link.words);
+      if (!link.words || at < 0) continue;
+      parts.push(rest.slice(0, at));
+      const path = this._tabPath(link.view === "devices" ? "Devices" : "Automations");
+      parts.push(el("a", { class: "cause", href: path, title: link.view === "devices" ? "Open this device on Devices" : "Open this automation on Automations", onclick: (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
+        ev.preventDefault();
+        if (link.view === "devices") {
+          this._devsFindDevice = { device: link.device, words: link.words };
+          this._devOpen = link.device;
+        } else {
+          this._autosFind = link.find || link.words;
+          this._autosShown = RUNS_AT_A_TIME;
+        }
+        this._navigate(path);
+      } }, link.words));
+      rest = rest.slice(at + link.words.length);
+    }
+    parts.push(rest);
+    return parts;
+  }
+
   _link(words, path) {
     return el("a", { class: "cause", href: path, onclick: (ev) => {
       if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
@@ -1066,7 +1113,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"),
         el("td", { class: "split" }, this._splitCell(row)));
     });
-    const swatch = { template: "var(--primary-color)", state: "var(--accent-color, #ff9800)", automation: "var(--success-color, #43a047)", own: "var(--secondary-text-color)", "not attributed": "var(--disabled-text-color, #bbb)" };
+    const swatch = { template: "var(--ls-template)", state: "var(--ls-state)", automation: "var(--ls-automation)", own: "var(--ls-own)", "not attributed": "var(--ls-unseen)" };
     const legend = el("p", { class: "legend" }, el("span", { class: "lead" }, "Where the time went:"),
       ...SPLIT_PARTS.map(([key, words]) => {
         const item = el("span", {}, words[0].toUpperCase() + words.slice(1));
@@ -1834,6 +1881,15 @@ class LatencySentinelPanel extends HTMLElement {
       this._devsBox.replaceChildren(title, el("p", { class: "muted" }, reply.error));
       return;
     }
+    // Opened from a command's line: Find set to its device's name, or to
+    // the entity when the device is not in this period (rule DASH-25).
+    if (this._devsFindDevice && reply.devices && this._devsFor === this._periodKey()) {
+      const wanted = this._devsFindDevice;
+      const device = reply.devices.find((d) => d.device === wanted.device) || reply.devices.find((d) => d.entity_id === wanted.words);
+      this._devsFind = device ? device.name : wanted.words;
+      this._devOpen = device ? device.device : null;
+      this._devsFindDevice = null;
+    }
     const parts = [title];
     const ds = reply.device_sentinel;
     if (!ds.ready) {
@@ -1851,10 +1907,11 @@ class LatencySentinelPanel extends HTMLElement {
     }
     const ms = (value) => (value === null || value === undefined ? "None" : fmtRun(value / 1000));
     const count = (n) => (n ? thousands(n) : "None");
-    // Found by device or integration name (rule DASH-24).
+    // Found by device or integration name, or the device's entity ID
+    // (rule DASH-24).
     const words = this._devsFind;
     const totals = reply.totals.filter((t) => found(words, t.name));
-    const devicesFound = reply.devices.filter((d) => found(words, d.name, d.integration_name));
+    const devicesFound = reply.devices.filter((d) => found(words, d.name, d.integration_name, d.entity_id));
     const refocus = this._placeFind(this._devsFindBox, words.trim()
       ? `${thousands(devicesFound.length)} of ${thousands(reply.devices.length)} devices, ${thousands(totals.length)} of ${thousands(reply.totals.length)} integrations` : "");
     parts.push(this._devsFindBox);
@@ -2190,7 +2247,7 @@ class LatencySentinelPanel extends HTMLElement {
       const label = el("span", { class: "olabel" }, ...row.label);
       label.style.paddingLeft = `${OUTLINE_LEFT + row.depth * OUTLINE_INDENT + 12}px`;
       return el("div", { class: `orow ${row.kind === "root" ? "root" : ""} ${row.kind === "not attributed" ? "unseen" : ""}`.trim() },
-        label, el("span", { class: "num" }, fmtSeconds(row.seconds)), bar);
+        label, el("span", { class: "num" }, fmtStep(row.seconds)), bar);
     });
     return [heading,
       el("p", { class: "note" }, el("strong", {}, sampled ? "Sampled." : "Each step timed."), " ", note),
@@ -2772,7 +2829,7 @@ class LatencySentinelPanel extends HTMLElement {
     const body = visible.map((row) => row.event
       ? el("tr", { class: "event" },
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
-        el("td", { class: `what g-${row.event.group || "home_assistant"}` }, row.event.words))
+        el("td", { class: `what g-${row.event.group || "home_assistant"}` }, this._eventWords(row.event)))
       : row.stall.workers
       ? el("tr", { class: "event" },
         el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
