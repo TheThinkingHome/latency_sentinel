@@ -22,11 +22,12 @@ Latency Sentinel watches quietly in the background and keeps a record of every s
 | What | What you get |
 |---|---|
 | **Stalls** | Each time Home Assistant stops answering for 0.1 s or more: when, how long, which integration was running and why, including Python's garbage collection. |
+| **Each step inside a stall** | Every state saved, template rendered, automation set off and script step that held it, drawn as an outline with its time, so a stall that names ESPHome can show the template sensor that really took the time. |
 | **Automations and scripts** | Every run timed step by step, and whether a stall held it up or it caused the stall. |
 | **Slowdowns that aren't one stall** | Work piling up, all worker threads busy, history falling behind, and integration updates that fail or run longer than their interval. |
 | **Commands to devices** | Who sent each one, from which step, and how long it spent in Home Assistant. With [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) 0.31.6 or later, the device's own time too. |
-| **A dashboard** | Seven tabs (Stalls, Causes, When, Automations, Devices, Details, Alerts), any day of the last two weeks, live when you want it, and its settings under **⋮**. |
-| **Alerts** | Off until you choose. Events for your automations, a voice assistant saying it out loud, or both. Quiet hours, a "back to usual" announcement, and **Send Test Alert**. |
+| **A dashboard** | Seven tabs (Stalls, Causes, When, Automations, Devices, Details, Alerts), any day of the last two weeks, live when you want it, and its settings under **⋮**. Find and sort on Automations and Devices, links from a command to its device and automation, and a link on each tab to the wiki. |
+| **Alerts** | Off until you choose. Events for your automations, a voice assistant saying it out loud, or both. Each device and automation judged against its own alert floor, with margins you can set as in Device Sentinel. Quiet hours and **Send Test Alert**. |
 | **Sensors and diagnostics** | "Worst stall today", "Last stall" and "Automations delayed or delaying today", plus a diagnostics download with the day in full. |
 | **History** | 14 days of stalls, runs, commands, restarts, updates and backups, and a year of daily totals, kept across restarts. |
 
@@ -75,12 +76,14 @@ To time work Home Assistant doesn't time itself, Latency Sentinel wraps a few of
 | `_async_update` of Command Line's sensor, binary sensor, cover and switch entities | `updates.py` | Command Line runs its own timer rather than Home Assistant's polling |
 | `StateMachine.async_set_internal` | `outline.py` | How long each state saved took, with every listener it called, inside a stall |
 | `Template.async_render_to_info` | `outline.py` | How long each tracked template took to render inside a stall, and what it belongs to |
+| `AutomationEntity.async_trigger` | `outline.py` | How long each automation set off held Home Assistant inside a stall, its waits left out |
+| `_ScriptRun._async_step` | `outline.py` | How long each script step held Home Assistant inside a stall, its waits left out |
 
 It also hooks in at three more places:
 
 - A small marker task goes into the recorder's queue now and then, to measure how far behind history is (`recorder_watch.py`).
 - A garbage collection callback (`gc.callbacks`) times Python's garbage collection (`watchdog.py`).
-- A watchdog thread reads where the event loop and the worker threads are while Home Assistant is held (`watchdog.py`, `workers.py`), and when the processor budget asks, samples a stall's stack in place of the two stopwatches above (`outline.py`). It reads only and changes nothing.
+- A watchdog thread reads where the event loop and the worker threads are while Home Assistant is held (`watchdog.py`, `workers.py`), and when the processor budget asks, samples a stall's stack in place of the four stopwatches above (`outline.py`). It reads only and changes nothing.
 
 Turning **"Monitoring"** off puts every original back, removes the callback, stops the watchdog thread and sends no more markers. If something in your system behaves oddly and you want to rule Latency Sentinel out, turn **"Monitoring"** off, with no restart needed.
 
