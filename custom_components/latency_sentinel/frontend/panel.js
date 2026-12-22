@@ -247,6 +247,8 @@ function expand(reply) {
   const whys = reply.whys || [];
   const automations = reply.automations || [];
   const traces = reply.automation_links || [];
+  // The stalls that held something someone may have felt (rule DASH-26).
+  reply.feltStalls = new Set((reply.felt && reply.felt.stalls) || []);
   reply.list = (reply.rows || []).map((row) => ({
     ended: row[0],
     seconds: row[1],
@@ -346,6 +348,27 @@ function found(words, ...names) {
 }
 // How long the bar's note stays (rule DASH-12).
 const NOTE_SECONDS = 30;
+// The wiki, and the page that explains each view, each heading of the
+// Settings page, the outline and the Monitoring switch (rule DASH-27).
+// Each opens in a new tab.
+const WIKI = "https://github.com/TheThinkingHome/latency_sentinel/wiki/";
+const TAB_HELP = {
+  Stalls: "Stalls-and-Why-They-Happen",
+  Causes: "How-Latency-Sentinel-Works#how-a-cause-is-named",
+  When: "Looking-Up-a-Slow-Moment",
+  Automations: "Late-Automations",
+  Devices: "Slow-Devices",
+  Details: "Looking-Up-a-Slow-Moment",
+  Alerts: "Alerts",
+};
+const SETTINGS_HELP = {
+  storage: "How-Long-History-Is-Kept",
+  budget: "Processor-Budget",
+  floors: "Alerts#each-device-gets-its-own-alert-floor",
+};
+const OUTLINE_HELP = "Each-Step-Inside-a-Stall";
+const MONITORING_HELP = "The-Monitoring-Switch";
+const wikiLink = (page, words) => el("a", { class: "wiki", href: `${WIKI}${page}`, target: "_blank", rel: "noopener noreferrer" }, words);
 // The wiki section on giving an automation an id (rule DASH-23).
 const WIKI_NO_ID = "https://github.com/TheThinkingHome/latency_sentinel/wiki/Late-Automations#an-automation-is-missing";
 const SETTINGS_PATH = "/config/integrations/integration/latency_sentinel";
@@ -489,6 +512,15 @@ const STYLE = `
   }
   @media (prefers-reduced-motion: reduce) { .updated { animation: none; } }
   .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  button.card.figure.press { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  button.card.figure.press:hover { border-color: var(--primary-color); }
+  button.card.figure.press:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  button.card.figure.press[aria-pressed="true"] { border-color: var(--primary-color); box-shadow: inset 0 0 0 1px var(--primary-color); }
+  .help { margin: 0 0 6px; text-align: right; font-size: 13px; }
+  a.wiki { color: var(--primary-color); text-decoration: none; }
+  a.wiki:hover { text-decoration: underline; }
+  h3 a.wiki { font-size: 13px; font-weight: 400; margin-left: 8px; }
+  .label a.wiki { color: inherit; text-decoration: underline dotted; }
   .figure { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
   .figure .label { font-size: 14px; color: var(--secondary-text-color); }
   .figure .value { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -1060,6 +1092,11 @@ class LatencySentinelPanel extends HTMLElement {
       this._pane.replaceChildren(this._periodRow, this._figures, this._list);
       this._paintList();
     }
+    // How to read this view, on the wiki (rule DASH-27).
+    if (TAB_HELP[this._tab]) {
+      const help = el("p", { class: "help" }, wikiLink(TAB_HELP[this._tab], "How to read this tab \u2197"));
+      if (this._pane.firstChild === this._periodRow) this._periodRow.after(help); else this._pane.prepend(help);
+    }
   }
 
   // Causes (rule DASH-13): each cause's stalls, time held up
@@ -1600,7 +1637,7 @@ class LatencySentinelPanel extends HTMLElement {
     };
     const control = (field) => {
       if (field.kind === "number") {
-        const input = el("input", { type: "number", min: String(field.min), max: String(field.max), step: "1",
+        const input = el("input", { type: "number", min: String(field.min), max: String(field.max), step: String(field.step || 1),
           value: String(valueOf(field)), "aria-label": field.name, onchange: (ev) => {
             const number = Number(ev.target.value);
             if (!(number >= field.min && number <= field.max)) { ev.target.value = String(valueOf(field)); return; }
@@ -1632,6 +1669,7 @@ class LatencySentinelPanel extends HTMLElement {
       } }, `${open ? "\u25be" : "\u25b8"} ${heading.title}`, waiting ? el("span", { class: "waiting" }, "Not saved yet") : null);
       if (!open) return el("div", { class: "setting" }, toggle);
       return el("div", { class: "setting" }, toggle,
+        SETTINGS_HELP[heading.id] ? el("p", { class: "help" }, wikiLink(SETTINGS_HELP[heading.id], "About these settings \u2197")) : null,
         ...heading.fields.map((field) => el("div", { class: "field" },
           el("div", { class: "name" }, field.name), field.help ? el("div", { class: "what" }, field.help) : null, control(field))));
     });
@@ -1800,7 +1838,7 @@ class LatencySentinelPanel extends HTMLElement {
           box(kind[part], (s, on) => { s.kinds[key][part] = on; }, `${name}: ${label}`),
           learned
             ? ["alert floor", percent(kind[`${part}_percent`] ?? 0, (s, number) => { s.kinds[key][`${part}_percent`] = number; }, `${name}: ${label} alert floor, in percent`), "%"]
-            : over === null ? "when it starts and ends"
+            : over === null ? (part === "voice" ? "when it starts" : "when it starts and ends")
               : ["over", seconds(over, (s, number) => { s.kinds[key][`${part}_over`] = number; }, `${name}: ${label} over, in seconds`), "s"]);
         // Without Device Sentinel there is nothing to time, so the row
         // stays but cannot be chosen.
@@ -2199,7 +2237,7 @@ class LatencySentinelPanel extends HTMLElement {
   // cause's own code last; one dot a step, joined to its parent's dot by
   // a line, with its time and a bar against the whole stall.
   _outlineParts(stall) {
-    const heading = el("h3", { class: "section" }, "Each Step Inside It");
+    const heading = el("h3", { class: "section" }, "Each Step Inside It", " ", wikiLink(OUTLINE_HELP, "What the rows mean \u2197"));
     const outline = stall.outline;
     if (!outline || !outline.steps || !outline.steps.length) {
       return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall. Nothing inside it held Home Assistant for 1 ms or more by saving a state, rendering a template or running an automation or script step, or the outline was off, had given way to the budget, or was not yet kept when it happened.")];
@@ -2377,7 +2415,7 @@ class LatencySentinelPanel extends HTMLElement {
       el("div", { class: "state" }, el("span", { class: "dot", style: colour ? `background:${colour}` : "" }), words));
     const timing = TIMING[status.automation_timing] || [String(status.automation_timing || "off"), ""];
     this._statusRow.replaceChildren(
-      part("Monitoring", status.monitoring ? "var(--success-color, #43a047)" : "", status.monitoring ? "on" : "off"),
+      part(wikiLink(MONITORING_HELP, "Monitoring"), status.monitoring ? "var(--success-color, #43a047)" : "", status.monitoring ? "on" : "off"),
       part("Automation Timing", timing[1], timing[0]));
     this._monitorButton.hidden = !status.monitoring_entity;
     this._monitorButton.textContent = status.monitoring ? "Turn Off Monitoring" : "Turn On Monitoring";
@@ -2555,12 +2593,49 @@ class LatencySentinelPanel extends HTMLElement {
     if (this._stale) this._stale.hidden = false;
   }
 
-  _figure(label, value, sub, extra, band) {
-    return el("div", { class: "card figure" },
+  _figure(label, value, sub, extra, band, press, pressed) {
+    const parts = [
       el("span", { class: "label" }, label),
       el("span", { class: band ? `value ${band}` : "value" }, value),
       sub ? el("span", { class: "sub" }, sub) : null,
-      extra || null);
+      extra || null,
+    ];
+    // A figure that opens what it counts is a button (rule DASH-26).
+    if (press) {
+      const attrs = { class: "card figure press", type: "button", title: press.title, onclick: press.go, "data-figure": press.kind };
+      if (pressed !== undefined) attrs["aria-pressed"] = String(pressed);
+      return el("button", attrs, ...parts);
+    }
+    return el("div", { class: "card figure" }, ...parts);
+  }
+
+  // What each figure opens (rule DASH-26): the count, the whole list;
+  // the time held up, Causes; the longest, its Details; felt by someone,
+  // the list narrowed to what someone may have felt.
+  _figurePress(kind, today) {
+    const list = () => {
+      this._shownCount = this._pageSize || Infinity;
+      this._remember();
+      if (this._tab !== "Stalls") this._navigate(this._tabPath("Stalls"));
+      else this._repaint();
+    };
+    if (kind === "count") {
+      return { title: "Show every stall", go: () => {
+        this._filters = { longer: 0, kind: "all", cause: "all", felt: false };
+        list();
+      } };
+    }
+    if (kind === "held") return { title: "See where the time went", go: () => this._navigate(this._tabPath("Causes")) };
+    if (kind === "longest") {
+      return today.longest_at ? { title: "Open the longest stall", go: () => this._navigate(this._stallPath(today.longest_at)) } : null;
+    }
+    const felt = today.felt || {};
+    if (!(felt.at_a_switch || felt.everywhere)) return null;
+    return { kind: "felt", title: "Show only what someone may have felt", go: () => {
+      const on = !this._filters.felt;
+      this._filters = on ? { longer: 0, kind: "all", cause: "all", felt: true } : { ...this._filters, felt: false };
+      list();
+    } };
   }
 
   _paint(today) {
@@ -2593,11 +2668,14 @@ class LatencySentinelPanel extends HTMLElement {
     const feltCount = felt.at_a_switch + felt.everywhere;
     const feltFigure = this._figure("Felt by Someone", feltCount ? thousands(feltCount) : "None",
       feltCount ? `${thousands(felt.at_a_switch)} at a switch, ${thousands(felt.everywhere)} everywhere`
-        : "No command or automation someone waited on was held", null, felt.everywhere ? "over" : felt.at_a_switch ? "near" : "");
+        : "No command or automation someone waited on was held", null, felt.everywhere ? "over" : felt.at_a_switch ? "near" : "",
+      this._figurePress("felt", today), feltCount ? Boolean(this._filters.felt) : undefined);
     this._figures.replaceChildren(
-      this._figure(period.count, thousands(today.stalls), startUp),
-      this._figure("Time Held Up", fmtSeconds(today.held_seconds), "Home Assistant could not respond"),
-      this._figure("Longest Stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null),
+      this._figure(period.count, thousands(today.stalls), startUp, null, "", this._figurePress("count", today)),
+      this._figure("Time Held Up", fmtSeconds(today.held_seconds), "Home Assistant could not respond", null, "",
+        today.stalls ? this._figurePress("held", today) : null),
+      this._figure("Longest Stall", today.stalls ? fmtSeconds(today.longest_seconds) : "None", null, null, "",
+        this._figurePress("longest", today)),
       feltFigure,
       cost);
     this._today = today;
@@ -2612,6 +2690,9 @@ class LatencySentinelPanel extends HTMLElement {
 
   _matches(stall, skip) {
     const f = this._filters;
+    // Only what someone may have felt, from the Felt by Someone figure
+    // (rule DASH-26).
+    if (skip !== "felt" && f.felt && (stall.workers || !this._today.feltStalls.has(stall.ended))) return false;
     if (skip !== "longer" && stall.seconds < f.longer) return false;
     if (skip !== "kind" && f.kind !== "all" && !KINDS.find((k) => k.key === f.kind).test(stall)) return false;
     // A wait for the workers is a line, listed only under its own kind
@@ -2778,14 +2859,24 @@ class LatencySentinelPanel extends HTMLElement {
       return;
     }
     const f = this._filters;
-    const filtering = f.longer !== 0 || f.kind !== "all" || f.cause !== "all";
+    const feltFigure = this._figures && this._figures.querySelector('[data-figure="felt"]');
+    if (feltFigure) feltFigure.setAttribute("aria-pressed", String(Boolean(f.felt)));
+    const filtering = f.longer !== 0 || f.kind !== "all" || f.cause !== "all" || Boolean(f.felt);
     const shown = today.list.filter((stall) => this._matches(stall));
     const chips = el("div", { class: "chips" }, this._chips(),
       this._chip("size", sizeWords(this._pageSize),
         PAGE_SIZES.map((size) => ({ value: size, label: sizeWords(size), chosen: this._pageSize === size }))));
+    if (f.felt) {
+      chips.append(el("button", { class: "chip set felt-chip", type: "button", "aria-label": "Show everything, not only what someone may have felt",
+        onclick: () => {
+          this._filters = { ...this._filters, felt: false };
+          this._shownCount = this._pageSize || Infinity;
+          this._repaint();
+        } }, el("span", {}, "Felt by Someone"), " \u2715"));
+    }
     if (filtering) {
       chips.append(el("button", { class: "chip", type: "button", onclick: () => {
-          this._filters = { longer: 0, kind: "all", cause: "all" };
+          this._filters = { longer: 0, kind: "all", cause: "all", felt: false };
           this._shownCount = this._pageSize || Infinity;
           this._remember();
           this._repaint();
@@ -2806,9 +2897,21 @@ class LatencySentinelPanel extends HTMLElement {
     // While a chip is set the list shows only what was asked for (rule
     // DASH-06); a group of lines chosen shows only those lines (DASH-19).
     const lineGroup = f.cause.startsWith(GROUP_CHOICE) ? f.cause.slice(GROUP_CHOICE.length) : null;
-    const eventsShown = !filtering || (lineGroup && f.longer === 0 && f.kind === "all");
+    const eventsShown = !filtering || (lineGroup && f.longer === 0 && f.kind === "all") || (f.felt && f.longer === 0 && f.kind === "all");
     if (byTime && eventsShown) {
-      for (const event of today.events) if (!lineGroup || event.group === lineGroup) rows.push({ at: Date.parse(event.at), event });
+      for (const event of today.events) {
+        if (f.felt ? event.felt : !lineGroup || event.group === lineGroup) rows.push({ at: Date.parse(event.at), event });
+      }
+      // A run someone may have felt is on Automations; with Felt by
+      // Someone set it is a line here too, its name opening it there
+      // (rule DASH-26).
+      if (f.felt) {
+        for (const run of (today.felt && today.felt.runs) || []) {
+          const words = `${run.name} held ${fmtSeconds(run.held_seconds)}; ${run.felt}`;
+          const links = run.entity_id ? [{ words: run.name, view: "automations", find: run.entity_id }] : [];
+          rows.push({ at: Date.parse(run.at), event: { words, links, group: "commands", felt: run.felt } });
+        }
+      }
     }
     const dir = this._sort.dir === "desc" ? -1 : 1;
     rows.sort((a, b) => byTime || !a.stall || !b.stall
