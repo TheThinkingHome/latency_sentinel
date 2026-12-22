@@ -865,14 +865,19 @@ class StallDatabase:
             return {}
         return announcements.counts_sync(self._connection, day, chosen, learned)
 
-    async def async_normals(self, local_date: date) -> dict[str, dict[str, normals.Normal]]:
+    async def async_normals(
+        self, local_date: date, curves: dict[str, tuple[tuple[float, float], tuple[float, float]]] | None = None
+    ) -> dict[str, dict[str, normals.Normal]]:
         """Each device's and automation's normal from `local_date`, or
         from the seven days to it where that day had few times, worked
-        out in a worker thread after midnight (rule NOTE-04)."""
+        out in a worker thread after midnight (rule NOTE-04). `curves`
+        holds each kind's deltas and reference times (rule CFG-08)."""
         async with self._lock:
-            return await self._job(self._normals_sync, local_date)
+            return await self._job(self._normals_sync, local_date, curves or {})
 
-    def _normals_sync(self, local_date: date) -> dict[str, dict[str, normals.Normal]]:
+    def _normals_sync(
+        self, local_date: date, curves: dict[str, tuple[tuple[float, float], tuple[float, float]]]
+    ) -> dict[str, dict[str, normals.Normal]]:
         if self._connection is None:
             return {}
         day = local_date.isoformat()
@@ -892,7 +897,8 @@ class StallDatabase:
                 week.setdefault(key, []).append(seconds)
                 if at == day:
                     yesterday.setdefault(key, []).append(seconds)
-            found[kind] = normals.fit_all(yesterday, week)
+            deltas, references = curves.get(kind, (normals.DEFAULT_DELTAS, normals.DEFAULT_REFERENCES))
+            found[kind] = normals.fit_all(yesterday, week, deltas, references)
         return found
 
     async def async_load_answer_days(self, local_date: date) -> list[ResponseDay]:

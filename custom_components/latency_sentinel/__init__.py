@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/__init__.py, Version: 0.0.9 (2026-12-22)
 
 """Latency Sentinel: reports when Home Assistant or an automation is slow.
 
@@ -36,6 +36,7 @@ from .const import (
     CONF_BUDGET_SECONDS,
     CONF_FULL_DETAIL,
     CONF_STALL_OUTLINE,
+    DELTAS,
     CONF_STORAGE_WRITE_MINUTES,
     DATA_PANEL_FILE,
     DEFAULT_BUDGET_SECONDS,
@@ -112,6 +113,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LatencySentinelConfigEnt
     clock.part("opening the database")
     watch.database = database
     watch.save_minutes = entry.options.get(CONF_STORAGE_WRITE_MINUTES, DEFAULT_STORAGE_WRITE_MINUTES)
+    watch.deltas = {key: entry.options[key] for key in DELTAS if key in entry.options}
     watch.budget = Budget(
         watch,
         entry.options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
@@ -235,6 +237,7 @@ async def _settings_changed(hass: HomeAssistant, entry: LatencySentinelConfigEnt
             options.get(CONF_BUDGET_SECONDS, DEFAULT_BUDGET_SECONDS),
             options.get(CONF_FULL_DETAIL, DEFAULT_FULL_DETAIL),
             bool(options.get(CONF_STALL_OUTLINE, DEFAULT_STALL_OUTLINE)),
+            {key: options[key] for key in DELTAS if key in options},
         )
     watch.options_set_up = options
 

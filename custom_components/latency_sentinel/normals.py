@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/normals.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/normals.py, Version: 0.0.9 (2026-12-22)
 
 """Each device's and each automation's own normal, and its alert floor
 (rule NOTE-04).
@@ -17,11 +17,14 @@ or below the average, and repeats until nothing more is set aside. The
 spread never falls below CLIP_SPREAD_FLOOR, so a very steady device is
 not given an alert floor a hair above its usual time.
 
-The alert floor sits at the edge the fit draws, CLIP_DEVIATIONS spreads
-above the typical time: above every time kept and below every time set
-aside above. The person moves it by a percentage of itself, the same for
-every device or automation of a kind. However far it is lowered, no
-alert floor falls below the shortest time kept or below GLOBAL_FLOOR.
+The alert floor is the longest time kept and a grace on top, as Device
+Sentinel's freeze window is a device's rhythm and a grace: the grace comes from a curve through two deltas, the grace a
+fast one gets and the grace a slow one gets, so a run of a hundredth of
+a second and a run of fourteen seconds are each given a fair margin. A
+set amount, or a share, is right at one end and wrong at the other. The
+person moves the floor by a percentage of itself, the same for every
+device or automation of a kind. However far it is lowered, no alert
+floor falls below the shortest time kept or below GLOBAL_FLOOR.
 """
 
 from __future__ import annotations
@@ -40,6 +43,10 @@ FEWEST_TIMES = 10
 DAYS_WHEN_FEW = 7
 # Nothing shorter is told as an alert, whatever the percentage.
 GLOBAL_FLOOR = 0.2
+# The deltas when none are given: Latency Sentinel's defaults for a
+# device (rule CFG-08).
+DEFAULT_DELTAS = (0.3, 5.0)
+DEFAULT_REFERENCES = (0.1, 10.0)
 # The learned kinds, and what each is worked out from.
 LEARNED_KINDS = ("device_latency", "combined_latency", "automations_delayed")
 
@@ -54,7 +61,6 @@ class Normal:
     high: float
     times: int
     set_aside: int
-
     def alert_floor(self, percent: float) -> float:
         """The alert floor moved by `percent` of itself, never below the
         shortest time kept or GLOBAL_FLOOR."""
@@ -77,7 +83,24 @@ def _spread(values: list[float]) -> float:
     return math.sqrt(math.fsum((value - mean) ** 2 for value in values) / count)
 
 
-def fit(times: Iterable[float]) -> Normal | None:
+def grace(longest: float, deltas: tuple[float, float], references: tuple[float, float]) -> float:
+    """The grace for a longest normal time, in seconds: a * longest ** p,
+    with a and p solved so the curve passes through delta-low at the fast
+    reference and delta-high at the slow one, then held between the two
+    deltas, as Device Sentinel's freeze grace is (rule NOTE-04)."""
+    low, high = deltas
+    fast, slow = references
+    if low <= 0 or high <= low or fast <= 0 or slow <= fast:
+        return max(low, 0.0)
+    power = math.log(high / low) / math.log(slow / fast)
+    scale = low / fast ** power
+    return min(high, max(low, scale * max(longest, 0.0) ** power))
+
+
+def fit(
+    times: Iterable[float], deltas: tuple[float, float] = DEFAULT_DELTAS,
+    references: tuple[float, float] = DEFAULT_REFERENCES,
+) -> Normal | None:
     """The normal of a run of times in seconds, or None below FEWEST_TIMES
     usable ones. A time that is not a positive finite number is not read."""
     usable = [
@@ -96,27 +119,27 @@ def fit(times: Iterable[float]) -> Normal | None:
             break
         kept = survivors
     mean = statistics.fmean(kept)
-    spread = max(_spread(kept), CLIP_SPREAD_FLOOR)
-    try:
-        floor = math.exp(mean + CLIP_DEVIATIONS * spread)
-    except OverflowError:
-        return None
-    if not math.isfinite(floor):
-        return None
     # The times themselves, not their logarithms back again.
     lowest, highest = min(kept), max(kept)
     kept_times = [value for value, log in zip(usable, logs, strict=True) if lowest <= log <= highest]
+    longest = max(kept_times)
+    floor = longest + grace(longest, deltas, references)
+    if not math.isfinite(floor):
+        return None
     return Normal(
         typical=math.exp(mean),
         floor=floor,
         low=min(kept_times),
-        high=max(kept_times),
+        high=longest,
         times=len(usable),
         set_aside=len(usable) - len(kept),
     )
 
 
-def fit_all(yesterday: dict[str, list[float]], week: dict[str, list[float]]) -> dict[str, Normal]:
+def fit_all(
+    yesterday: dict[str, list[float]], week: dict[str, list[float]],
+    deltas: tuple[float, float] = DEFAULT_DELTAS, references: tuple[float, float] = DEFAULT_REFERENCES,
+) -> dict[str, Normal]:
     """Each one's normal: from yesterday's times, or from the week's where
     yesterday had fewer than FEWEST_TIMES."""
     found: dict[str, Normal] = {}
@@ -124,7 +147,7 @@ def fit_all(yesterday: dict[str, list[float]], week: dict[str, list[float]]) -> 
         times = yesterday.get(key, [])
         if len(times) < FEWEST_TIMES:
             times = week.get(key, [])
-        normal = fit(times)
+        normal = fit(times, deltas, references)
         if normal is not None:
             found[key] = normal
     return found

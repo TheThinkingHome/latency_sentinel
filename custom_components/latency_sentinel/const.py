@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/const.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/const.py, Version: 0.0.9 (2026-12-22)
 
 """Names and limits Latency Sentinel uses in more than one place."""
 
@@ -88,6 +88,28 @@ DEFAULT_FULL_DETAIL: Final = [DETECTION_AUTOMATIONS, DETECTION_STALLS]
 # stall's stack sampled, or none (rule BUD-11).
 CONF_STALL_OUTLINE: Final = "stall_outline"
 DEFAULT_STALL_OUTLINE: Final = True
+
+# Each device's and each automation's alert floor is its longest normal
+# time and a grace on top, from a curve through two settings, as Device
+# Sentinel's freeze window is (rules NOTE-04, CFG-08): delta-low, the
+# grace a fast one gets, and delta-high, the grace a slow one gets. Each
+# is pinned at a reference time; between them the curve sets the grace,
+# and the two are also its floor and ceiling. Each: key, default, range
+# and step, in seconds.
+CONF_AUTOMATION_DELTA_LOW: Final = "automation_delta_low"
+CONF_AUTOMATION_DELTA_HIGH: Final = "automation_delta_high"
+CONF_DEVICE_DELTA_LOW: Final = "device_delta_low"
+CONF_DEVICE_DELTA_HIGH: Final = "device_delta_high"
+DELTAS: Final = {
+    CONF_AUTOMATION_DELTA_LOW: (0.5, (0.1, 2.0), 0.1),
+    CONF_AUTOMATION_DELTA_HIGH: (30.0, (5.0, 120.0), 5.0),
+    CONF_DEVICE_DELTA_LOW: (0.3, (0.1, 1.0), 0.05),
+    CONF_DEVICE_DELTA_HIGH: (5.0, (1.0, 30.0), 1.0),
+}
+# The reference times the deltas are pinned at: a fast and a slow
+# automation, a fast and a slow device.
+AUTOMATION_REFERENCES: Final = (0.1, 60.0)
+DEVICE_REFERENCES: Final = (0.1, 10.0)
 OUTLINE_KIND: Final = DETECTION_OUTLINE
 OUTLINE_TIMED: Final = "timed"
 OUTLINE_SAMPLED: Final = "sampled"

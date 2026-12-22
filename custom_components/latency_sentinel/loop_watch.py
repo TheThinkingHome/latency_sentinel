@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.9 (2026-12-22)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -53,8 +53,15 @@ from .cause import (
     workers_busy,
 )
 from .const import (
+    AUTOMATION_REFERENCES,
     CHANGE_COALESCE_SECONDS,
     AUTOMATIONS_PAUSED,
+    CONF_AUTOMATION_DELTA_HIGH,
+    CONF_AUTOMATION_DELTA_LOW,
+    CONF_DEVICE_DELTA_HIGH,
+    CONF_DEVICE_DELTA_LOW,
+    DELTAS,
+    DEVICE_REFERENCES,
     CHECK_INTERVAL_SECONDS,
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FULL_DETAIL,
@@ -219,6 +226,9 @@ class LoopWatch:
         # (rule LOOP-08).
         self.set_up: dict[str, Any] | None = None
         self.save_minutes = DEFAULT_STORAGE_WRITE_MINUTES
+        # The alert floors' deltas, by setting (rule CFG-08); a missing one
+        # is its default.
+        self.deltas: dict[str, float] = {}
         self._unsub_save: CALLBACK_TYPE | None = None
         self._unwritten_stalls: list[Stall] = []
         self._unwritten_days: list[DayRecord] = []
@@ -342,12 +352,30 @@ class LoopWatch:
             self.steps.uninstall()
 
     @callback
+    def alert_curves(self) -> dict[str, tuple[tuple[float, float], tuple[float, float]]]:
+        """Each learned kind's deltas and reference times (rule CFG-08):
+        automations by theirs, a device and a command with its answer by
+        the device's."""
+        def chosen(key: str) -> float:
+            default, (low, high), _step = DELTAS[key]
+            value = self.deltas.get(key, default)
+            return min(max(float(value), low), high) if isinstance(value, (int, float)) else default
+
+        automation = ((chosen(CONF_AUTOMATION_DELTA_LOW), chosen(CONF_AUTOMATION_DELTA_HIGH)), AUTOMATION_REFERENCES)
+        device = ((chosen(CONF_DEVICE_DELTA_LOW), chosen(CONF_DEVICE_DELTA_HIGH)), DEVICE_REFERENCES)
+        return {"automations_delayed": automation, "device_latency": device, "combined_latency": device}
+
     def change_settings(
-        self, save_minutes: int, seconds_per_hour: float, full_detail: list[str], outline: bool | None = None
+        self, save_minutes: int, seconds_per_hour: float, full_detail: list[str], outline: bool | None = None,
+        deltas: dict[str, float] | None = None,
     ) -> None:
         """Take changed settings while running, so nothing is set up again
         and the dashboard stays open (rule CFG-05): the write interval
-        from now, the budget at its next decision."""
+        from now, the budget at its next decision, the deltas by working
+        the alert floors out again (rule CFG-08)."""
+        if deltas is not None and deltas != self.deltas:
+            self.deltas = dict(deltas)
+            self.hass.async_create_background_task(self.async_learn_normals(write_first=False), f"{DOMAIN} normals")
         if save_minutes != self.save_minutes:
             self.save_minutes = save_minutes
             if self._unsub_save is not None:
@@ -477,9 +505,9 @@ class LoopWatch:
             parts = detail.split("|")
             with contextlib.suppress(Exception):
                 if kind == SLOW:
-                    self.alerts.update(True, integration, parts[0], _seconds(parts[1]), _seconds(parts[3]))
+                    self.alerts.update(True, integration, parts[0], _seconds(parts[1]), _seconds(parts[3]), _seconds(parts[2]))
                 else:
-                    self.alerts.update(False, integration, parts[0], _seconds(parts[2]), None)
+                    self.alerts.update(False, integration, parts[0], _seconds(parts[2]), None, slow_updates=int(parts[1]))
 
     @callback
     def _recorder_stopped(self) -> None:
@@ -744,7 +772,7 @@ class LoopWatch:
             await self.async_write()
         yesterday = dt_util.now().date() - timedelta(days=1)
         try:
-            self.alerts.normals = await self.database.async_normals(yesterday)
+            self.alerts.normals = await self.database.async_normals(yesterday, self.alert_curves())
         except Exception:  # noqa: BLE001 - the alerts wait a day rather than stop the watch
             LOGGER.debug("Could not work out the normals", exc_info=True)
             return

@@ -650,7 +650,7 @@ async def async_period(
         "events": _events_in_words(record.happenings, names, held_steps),
         # What someone may have waited on that a stall held: commands and
         # runs set off by a person or a device (rule LOOP-18).
-        "felt": _felt(record.happenings, record.runs),
+        "felt": _felt(record.happenings, record.runs, record.stalls),
         # The budget's steps in the period, oldest first (rule DASH-18).
         "budget_steps": [step.as_dict() for step in steps],
     }
@@ -694,27 +694,60 @@ async def _held_steps(watch: LoopWatch, happenings: list[Happening]) -> dict[int
     return found
 
 
-def _felt(happenings: list[Happening], runs: list[StoredRunSpan]) -> dict[str, int]:
+def command_felt(detail: str) -> tuple[str | None, float]:
+    """Whether someone may have felt a held command, and how long it took
+    in all (rule LOOP-18)."""
+    parts = detail.split("|")
+    try:
+        total, held = int(parts[3]) / 1000, int(parts[6]) / 1000
+    except (IndexError, ValueError):
+        return None, 0.0
+    source = parts[13] if len(parts) > 13 else ""
+    felt = felt_of(total) if held > 0 and (parts[2] == commands.PERSON or someone_waiting(source)) else None
+    return felt, total
+
+
+def _felt(
+    happenings: list[Happening], runs: list[StoredRunSpan], stalls: list[StoredStall] | None = None
+) -> dict[str, Any]:
     """How many commands and runs someone may have waited on were held
-    long enough to feel, at a switch and everywhere (rule LOOP-18)."""
+    long enough to feel, at a switch and everywhere (rule LOOP-18); each
+    such run, and the stalls that held any of them, so the figure can
+    list them (rule DASH-26)."""
     found = {FELT_AT_A_SWITCH: 0, FELT_EVERYWHERE: 0}
+    # Each felt command's or run's span, and the causes that held it.
+    spans: list[tuple[float, float, set[str]]] = []
+    felt_runs: list[dict[str, Any]] = []
     for happening in happenings:
         if happening.kind != commands.HELD:
             continue
-        parts = happening.detail.split("|")
-        try:
-            total, held = int(parts[3]) / 1000, int(parts[6]) / 1000
-        except (IndexError, ValueError):
-            continue
-        source = parts[13] if len(parts) > 13 else ""
-        felt = felt_of(total) if held > 0 and (parts[2] == commands.PERSON or someone_waiting(source)) else None
+        felt, total = command_felt(happening.detail)
         if felt:
             found[felt] += 1
+            ended = happening.at.timestamp()
+            parts = happening.detail.split("|")
+            spans.append((ended - total, ended, {parts[7]} if len(parts) > 7 and parts[7] else set()))
     for run in runs:
-        _seconds, felt = run_felt(run.source, run.held)
+        seconds, felt = run_felt(run.source, run.held)
         if felt:
             found[felt] += 1
-    return {"at_a_switch": found[FELT_AT_A_SWITCH], "everywhere": found[FELT_EVERYWHERE]}
+            began = datetime.fromisoformat(run.began_utc).timestamp()
+            ended = datetime.fromisoformat(run.ended_utc).timestamp()
+            spans.append((began, ended, {str(entry.get("by")) for entry in run.held if entry.get("by")}))
+            felt_runs.append({
+                "at": run.began_utc, "name": run.name, "entity_id": run.entity_id,
+                "held_seconds": seconds, "felt": felt,
+            })
+    held_them = []
+    for stall in stalls or []:
+        ended = datetime.fromisoformat(stall.ended_utc).timestamp()
+        cause = stall.integration or "unknown"
+        if any(began <= ended and ended - stall.seconds <= until and (not by or cause in by) for began, until, by in spans):
+            held_them.append(round(ended * 1000))
+    return {
+        "at_a_switch": found[FELT_AT_A_SWITCH], "everywhere": found[FELT_EVERYWHERE],
+        "stalls": held_them, "runs": felt_runs,
+    }
 
 
 def _with_starts(steps: list[BudgetStep], happenings: list[Happening]) -> list[BudgetStep]:
@@ -1394,6 +1427,9 @@ def _events_in_words(
         }
         if happening.kind in (commands.HELD, responses.RESPONSE) and (links := command_links(happening.detail, words)):
             line["links"] = links
+        if happening.kind == commands.HELD and (felt := command_felt(happening.detail)[0]):
+            # Someone may have felt it (rules LOOP-18, DASH-26).
+            line["felt"] = felt
         told.append(line)
         groups[key] = (happening.at, line, [1])
     for event in told:
@@ -1546,6 +1582,10 @@ def _build_rows(
             "start_up_stalls": len(stalls) - len(running),
             "held_seconds": round(sum(stall.seconds for stall in running), 3),
             "longest_seconds": round(max((stall.seconds for stall in running), default=0.0), 3),
+            # The longest stall, the newest of equals, so its figure can
+            # open it (rule DASH-26); None with none.
+            "longest_at": round(datetime.fromisoformat(max(running, key=lambda s: (s.seconds, s.ended_utc)).ended_utc)
+                                .timestamp() * 1000) if running else None,
             # Waits for the worker threads, listed apart (rule LOOP-13).
             "workers_busy": len(workers),
         },

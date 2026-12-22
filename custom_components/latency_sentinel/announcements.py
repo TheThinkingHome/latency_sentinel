@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.9 (2026-12-22)
 
 """What the user wants told, and when (rule NOTE-01).
 
@@ -270,9 +270,12 @@ def counts_sync(
         )
     ])
     changes = connection.execute(
-        "SELECT at_utc FROM events WHERE local_date = ? AND kind IN ('updates_slow', 'updates_usual_pace')", (day,)
+        "SELECT at_utc, kind FROM events WHERE local_date = ? AND kind IN ('updates_slow', 'updates_usual_pace')", (day,)
     ).fetchall()
-    found["slow_updates"] = {"event": len(changes), "voice": sum(1 for (at,) in changes if heard(at)), "of": None}
+    # Back to the usual pace is an event, never said aloud (rule NOTE-08).
+    found["slow_updates"] = {
+        "event": len(changes), "voice": sum(1 for at, kind in changes if kind == "updates_slow" and heard(at)), "of": None,
+    }
     return found
 
 

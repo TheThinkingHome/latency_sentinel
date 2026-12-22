@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.9 (2026-12-22)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -103,6 +103,16 @@ SCRIPT_RUNS_KEPT = 50
 
 # Steps that wait on purpose (rule AUTO-04).
 WAIT_STEPS = ("delay", "wait_template", "wait_for_trigger")
+# Actions that speak an announcement: a run waits for the voice, so its
+# time is left out of the run's own, as a wait is (rule AUTO-04). Any
+# text-to-speech action, and a voice assistant's announcement or question.
+SPEAKING_DOMAIN = "tts"
+SPEAKING_ACTIONS = frozenset({"assist_satellite.announce", "assist_satellite.start_conversation"})
+
+
+def speaks(kind: str) -> bool:
+    """Whether a step's action speaks an announcement."""
+    return kind.split(".", 1)[0] == SPEAKING_DOMAIN or kind in SPEAKING_ACTIONS
 CONTAINER_STEPS = ("choose", "if", "repeat", "parallel", "sequence", "then", "else", "default")
 
 
@@ -652,6 +662,9 @@ def measure(
             # A step inside the script is named within it (rule AUTO-11).
             label = script.name or script.entity_id
             working_steps.extend((start, end, f"{label}: {name}") for start, end, name in script.working_steps)
+        elif speaks(kind):
+            # Speaking is waited for, not worked: left out of its own time.
+            waits.append((stamp, ended))
         else:
             working.append((stamp, ended, _step_integrations(kind, element, sources or {})))
             working_steps.append((stamp, ended, f"{path} {kind}"))

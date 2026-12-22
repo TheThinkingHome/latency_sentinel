@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/alerts.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/alerts.py, Version: 0.0.9 (2026-12-22)
 
 """The alerts as events an automation can use, and spoken (rules NOTE-05,
 NOTE-06).
@@ -80,6 +80,27 @@ def event_type(kind: str) -> str:
 def seconds_words(seconds: float) -> str:
     """Seconds as spoken: one decimal from a second, two below."""
     return f"{seconds:.1f}" if seconds >= 1 else f"{seconds:.2f}"
+
+
+def _whole_words(seconds: float) -> str:
+    """An interval as spoken: whole seconds when it is whole."""
+    return f"{seconds:.0f}" if float(seconds).is_integer() else seconds_words(seconds)
+
+
+def slow_words(name: str, seconds: float | None, usual: float | None, interval: float | None) -> str:
+    """An integration's updates turned slow, with how slow (rule NOTE-08):
+    the last update's time, the usual time, and how often it updates."""
+    words = f"{name} updates are slow."
+    if seconds is None:
+        return words
+    words += f" The last took {seconds_words(seconds)} seconds"
+    if usual is not None:
+        words += f"; they usually take {seconds_words(usual)}"
+        if interval is not None:
+            words += f", every {_whole_words(interval)} seconds"
+    elif interval is not None:
+        words += f", longer than its {_whole_words(interval)}-second interval"
+    return words + "."
 
 
 @callback
@@ -417,21 +438,29 @@ class Alerts:
         self.processor_seconds += time.perf_counter() - started
 
     @callback
-    def update(self, slow: bool, integration: str, name: str, seconds: float | None, usual: float | None) -> None:
-        """An integration's updates turned slow, or came back to their
-        usual pace: Slow Updates, once at each."""
+    def update(
+        self, slow: bool, integration: str, name: str, seconds: float | None, usual: float | None,
+        interval: float | None = None, slow_updates: int | None = None,
+    ) -> None:
+        """An integration's updates turned slow, said with how slow; or came
+        back to their usual pace, an event only, never said aloud (rule
+        NOTE-08)."""
         started = time.perf_counter()
         sides = self._every("slow_updates")
         # An update with no name of its own is said by its integration's.
         name = name or self._integration_name(integration)
         if sides:
-            self._tell("slow_updates", sides, {
+            data: dict[str, Any] = {
                 "integration": integration,
                 "name": name,
                 "state": "slow" if slow else "usual",
                 "seconds": None if seconds is None else round(seconds, 3),
                 "usual_seconds": None if usual is None else round(usual, 3),
-            }, f"{name} updates are slow." if slow else f"{name} updates are back to their usual pace.")
+                "interval_seconds": None if interval is None else round(interval, 3),
+            }
+            if not slow:
+                data["slow_updates"] = slow_updates
+            self._tell("slow_updates", sides, data, slow_words(name, seconds, usual, interval), speak=slow)
         self.processor_seconds += time.perf_counter() - started
 
     def as_dict(self) -> dict[str, Any]:
