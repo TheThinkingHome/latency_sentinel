@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.0.9 (2026-12-22)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -333,6 +333,23 @@ def run_felt(source: str, held: list[dict[str, Any]]) -> tuple[float, str | None
     LOOP-18)."""
     seconds = round(sum(float(entry.get("seconds") or 0.0) for entry in held), 3)
     return seconds, felt_of(seconds) if someone_waiting(source) else None
+
+
+def command_links(detail: str, words: str) -> list[dict[str, str]]:
+    """The words of a command's line that open another view (rule
+    DASH-25): its entity, the Devices view at its device; the automation
+    or script that sent it, the Automations view at it. Each only when it
+    is in the words."""
+    parts = detail.split("|")
+    if len(parts) < 3:
+        return []
+    entity, device, who = parts[0], parts[1], parts[2]
+    links = []
+    if entity and f"Command to {entity}" in words:
+        links.append({"words": entity, "view": "devices", "device": device or entity})
+    if who.split(".")[0] in ("automation", "script") and f" from {who}" in words:
+        links.append({"words": who, "view": "automations", "find": who})
+    return links
 
 
 def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
@@ -1371,10 +1388,12 @@ def _events_in_words(
             named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
             more = len(ranked) - SLOWEST_NAMED
             words += f". Slowest to set up: {named}" + (f", and {more} more" if more > 0 else "")
-        line = {
+        line: dict[str, Any] = {
             "at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words,
             "group": group_of(happening.kind, happening.subject),
         }
+        if happening.kind in (commands.HELD, responses.RESPONSE) and (links := command_links(happening.detail, words)):
+            line["links"] = links
         told.append(line)
         groups[key] = (happening.at, line, [1])
     for event in told:

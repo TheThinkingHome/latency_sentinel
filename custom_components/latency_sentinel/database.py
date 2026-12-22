@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/database.py, Version: 0.0.9 (2026-12-22)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -951,11 +951,14 @@ class StallDatabase:
         def inside(at: str) -> bool:
             return since <= datetime.fromisoformat(at) <= until
 
+        # Each stall's outline is read too, for where each cause's time
+        # went (rule DASH-13).
         stalls = [
-            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10], r[12], r[11])
+            StoredStall(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], [], r[7], r[8], r[9], r[10], r[12], r[11],
+                        *_outline_from(r[13]))
             for r in connection.execute(
                 "SELECT local_date, ended_utc, seconds, during_start_up, seen_by, integration, library,"
-                " snapshots, look_seconds, cleared_seconds, waiting_peak, where_lines, working_on FROM stalls"
+                " snapshots, look_seconds, cleared_seconds, waiting_peak, where_lines, working_on, outline FROM stalls"
                 " WHERE local_date BETWEEN ? AND ? ORDER BY id",
                 (first, last),
             )
