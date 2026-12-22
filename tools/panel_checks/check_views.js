@@ -384,9 +384,12 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Sampled: not attributed first, set apart", orows[1].classList.contains("unseen") && text(orows[1].querySelector(".olabel")) === "Not attributed"
     && outline.querySelector("svg circle.unseen") !== null);
   check("A trigger's template by its kind", text(orows[3].querySelector(".olabel")) === "Template rendered for a template trigger");
+  check("An automation by its name, a script step with its automation", text(orows[4].querySelector(".olabel")) === "Automation set off: Quake alertautomation.quake_alert"
+    && text(orows[5].querySelector(".olabel")) === "Script step: Quake alert, step 2: notify.mobile_app_phone"
+    && orows[5].querySelector(".obar > div").className === "part-automation", [4, 5].map((i) => text(orows[i])));
   root = await stallOf("0.49 s");
   check("A stall with no steps recorded: said", root.querySelector(".details .outline") === null
-    && text(root.querySelector(".details")).includes("No steps were recorded for this stall"));
+    && text(root.querySelector(".details")).includes("No steps were recorded for this stall."));
 
   console.log("Events while a chip is set");
   ({ root } = await open("full"));
