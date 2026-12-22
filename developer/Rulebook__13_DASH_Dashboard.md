@@ -128,7 +128,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-13 Causes
 
 **For the period chosen, each cause with its stalls, its time held up and its share of the period's, its longest stall and its typical one, largest share first.** Stalls while Home Assistant started are counted beside the name ("and 5 while starting") and left out of the figures, as in Stalls. How many of its stalls fell during one of Home Assistant's own backups is said beside the name too, "3 during backups" (rule [DASH-21](#dash-21-during-a-backup)). A cause seen only while starting says so once, "Only while Home Assistant was starting", in place of a row of zeros (James's house, 8 December 2026). The longest is coloured as in Stalls (rule DASH-07). A cause's name opens Stalls on that cause. The server works it out with the rest of the period, away from the event loop.
-- **Where the Time Went:** each cause's time split into templates, states saved, automations and scripts, its own code and not attributed, as one bar and in words for each part of 5% or more, from its stalls with an outline (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)). Each step counts its time less the steps inside it; the rest of the stall is its own code. When not every stall has one, it says how many did: "from 2 of 4 stalls". A cause with none says "No steps recorded". A legend above the table names the colours.
+- **Where the Time Went:** each cause's time split into templates, states saved, automations and scripts, its own code and not attributed, as one bar and in words for each part of 5% or more, from its stalls with an outline (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)). Each step counts its time less the steps inside it; the rest of the stall is its own code. When not every stall has one, it says how many did: "from 2 of 4 stalls". A cause with none says "No steps recorded". A legend above the table names the colours. Every stall in the period counts, those already written to the file as well as those not yet written: until 0.0.9g a written stall lost its steps here (found on The Panorama, 22 December 2026). The parts have colours of their own, the same in every theme, no two alike: templates blue, states saved amber, automations and scripts green, its own code violet, not attributed grey stripes.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_causes.js`](../tools/panel_checks/check_causes.js).
 
@@ -230,7 +230,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 ### DASH-24 Find
 
-**The Automations and Devices views each have a Find box above their tables. What is typed narrows the view as it is typed: on Automations, the automations and scripts by name or entity ID, and the held-up and holding runs by name or the script that called them; on Devices, the integrations by name and the devices by their name or their integration's.** James, 21 December 2026 (above, rule [DASH-17](#dash-17-automations)).
+**The Automations and Devices views each have a Find box above their tables. What is typed narrows the view as it is typed: on Automations, the automations and scripts by name or entity ID, and the held-up and holding runs by name or the script that called them; on Devices, the integrations by name and the devices by their name, their entity ID or their integration's name.** James, 21 December 2026 (above, rule [DASH-17](#dash-17-automations)).
 - **Case and accents are set aside:** "PÓRCH" finds "Porch lights".
 - **Beside the box,** how many are shown of how many: "1 of 2 automations and scripts, 1 of 1 runs". Nothing found is said in words, "No automation or script matches “garage”.", never an empty table.
 - **The box keeps its words and its place** while the view is drawn again, and keeps its words while the dashboard is open, through another period or view. A run or device found keeps its paging and opening as before.
@@ -238,4 +238,14 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Done in the page:** nothing more is read from Home Assistant.
 
 *Proof:* [`check_find.js`](../tools/panel_checks/check_find.js).
+
+### DASH-25 A Command's Line Opens Its Device and Its Automation
+
+**In a command's line among the happenings, on Stalls and When, the entity is a link to the Devices view, and the automation or script that sent it a link to the Automations view, in the same period.** James, 22 December 2026: "The cover.dining_shades should be clickable and open the devices page sorted to that device. And the automation.scene_blinds_change should do the same for the automations page."
+- **The entity:** Devices opens with Find set to its device's name, so that device is the only one listed, and its answers open. A device not in the period is looked for by its entity ID instead.
+- **The automation or script:** Automations opens with Find set to its entity ID, so its line and its runs are the only ones listed.
+- **The words stay as they were;** only those two become links. A person at a switch, or anything not in the words, is no link. Clearing Find brings every row back.
+- **The server sends** which device and which automation a line names, with the line; the page makes the links.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_find.js`](../tools/panel_checks/check_find.js).
 
