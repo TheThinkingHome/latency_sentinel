@@ -39,6 +39,7 @@ This section covers how Latency Sentinel times each automation and script run, a
 **A `delay`, a `wait_template` or a `wait_for_trigger` is time the automation waits on purpose, and is left out of its own time.** What it is, is read from the automation's own configuration at the step's place in it. Steps that only hold others, such as `choose` or `if`, are never the slowest step.
 - **A delay's length** is the one Home Assistant recorded for it.
 - **Its own time:** trigger to start, conditions and actions together, less the time when some step waited on purpose and none worked, so a branch working while another waits counts as working.
+- **Speaking is waited for:** a step that speaks an announcement, any `tts` action, `assist_satellite.announce` or `assist_satellite.start_conversation`, is left out of the run's own time as a wait is, and so is speaking inside a script it calls. It stays among the run's steps. James, 22 December 2026, of Litter Box taking 62.8 s because it spoke: "yes. this is good." A phone notification or `media_player.play_media` is not taken for speaking.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
 

@@ -212,7 +212,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 ### DASH-22 The Settings Page
 
 **Settings in the ⋮ menu opens a Settings page in the dashboard, at `/latency-sentinel/settings`, with Configure's own settings under headings, each closed until pressed.** James, 18 December 2026, 09:19: "In DS, we added a settings dashboard page that is accessed through the three dot menu at the top left. I want you to build this in this release too." Device Sentinel's rule DASH-22 is the model.
-- **Two headings:** Storage (Storage Write Interval) and Processor Budget (Processor Time Budget, Keep at Full Detail, and Stall Outline as one box, rule [CFG-07](Rulebook__08_CFG_Settings.md#cfg-07-stall-outline)). The outline sits under the budget because the budget decides how much of it is kept (James, 21 December 2026). The page is not on the row of views, and links to the integration's page for anything else.
+- **Three headings:** Storage (Storage Write Interval), Processor Budget (Processor Time Budget, Keep at Full Detail, and Stall Outline as one box, rule [CFG-07](Rulebook__08_CFG_Settings.md#cfg-07-stall-outline)) and Alert Floors (the four deltas, rule [CFG-08](Rulebook__08_CFG_Settings.md#cfg-08-the-alert-floors-deltas)). The outline sits under the budget because the budget decides how much of it is kept (James, 21 December 2026). The page is not on the row of views, and links to the integration's page for anything else.
 - **Configure's words:** each setting's name, help and choices come from the settings screen's translations, in the person's language, and its value is the one Configure would show.
 - **Saved through Configure:** Save sends only the settings changed, with every other setting kept, through the settings screen itself, so its checks apply, and the running watch takes the change without setting anything up again, so the page stays open (rule [CFG-05](Rulebook__08_CFG_Settings.md#cfg-05-the-settings-screen)). The alerts' settings are kept as they are.
 - **What the person sees:** a heading with a change says "Not saved yet"; Save is greyed with nothing to save and reads "Saving…" while saving; the bar then says "Saved.". A value out of range is put back. A refusal is said in words, never a code, and the change still waits.
@@ -248,4 +248,25 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The server sends** which device and which automation a line names, with the line; the page makes the links.
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_find.js`](../tools/panel_checks/check_find.js).
+
+### DASH-26 The Figures Open What They Count
+
+**On Stalls, each figure that counts something is a button that opens it.** James, 22 December 2026, of Longest Stall and Felt by Someone: "These should be linked. They should sort the list or link to the stall."; the other two, 07:43: "yes this is good."
+- **The count** (Stalls Today, or the period's) shows the whole list, every chip cleared.
+- **Time Held Up** opens Causes, which shows where that time went.
+- **Longest Stall** opens that stall's Details; of two as long, the newest. The server sends which (`longest_at`).
+- **Felt by Someone** narrows the list to what someone may have felt (rule [LOOP-18](Rulebook__02_LOOP_Main_Loop.md#loop-18-what-someone-felt)): each held command someone waited on, its line marked felt, and the stalls that held it; and each felt run, which is otherwise on Automations, as a line whose name opens it there (rule [DASH-25](#dash-25-a-commands-line-opens-its-device-and-its-automation)). A stall counts when its time falls in the command's or run's and its cause is one that held it. A "Felt by Someone ✕" chip clears it; pressed again, the figure clears it too; it shows it is pressed while it is set. Not remembered between visits.
+- **A figure with nothing to open is not a button:** Longest Stall and Time Held Up with no stall, Felt by Someone with none felt. Latency Sentinel's Own Cost is never one.
+- **Done in the page,** from what the period already reads.
+
+*Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_figures.js`](../tools/panel_checks/check_figures.js).
+
+### DASH-27 Links to the Wiki
+
+**Each view links to the wiki page that explains it, "How to read this tab ↗", under the period row; each Settings heading, opened, to what its settings do, "About these settings ↗"; the outline on Details to what its rows mean; and the word Monitoring at the top to The Monitoring Switch.** James, 21 December 2026: "It should probably be at the end of the 0.0.9 build so that it can be done all at once and not ammended itself with each small change."
+- **Where each goes:** Stalls, Stalls and Why They Happen; Causes, How Latency Sentinel Works at "How a Cause Is Named"; When and Details, Looking Up a Slow Moment; Automations, Late Automations; Devices, Slow Devices; Alerts, Alerts. Settings: Storage, How Long History Is Kept; Processor Budget, Processor Budget; Alert Floors, Alerts at "Each Device Gets Its Own Alert Floor". The outline, Each Step Inside a Stall.
+- **Each opens in a new tab,** so the dashboard stays where it was.
+- **A wiki page linked to keeps its name:** renamed, the link changes in the same release.
+
+*Proof:* [`check_wiki_links.js`](../tools/panel_checks/check_wiki_links.js), [`check_periods.js`](../tools/panel_checks/check_periods.js).
 

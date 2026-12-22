@@ -67,3 +67,13 @@ This section covers what a person sees and sets: the device and its entities, th
 - **On the Settings page** as one box under Processor Budget, below Keep at Full Detail (rule [DASH-22](Rulebook__13_DASH_Dashboard.md#dash-22-the-settings-page)).
 
 *Proof:* [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py).
+
+### CFG-08 The Alert Floors' Deltas
+
+**Four sliders set the curve each alert floor's grace comes from (rule [NOTE-04](Rulebook__06_NOTE_Announcements.md#note-04-each-ones-own-alert-floor)), named and shaped as Device Sentinel's freeze deltas: "Automations Delta Low (Fast-Automation Grace, Seconds)" and "Automations Delta High (Slow-Automation Grace, Seconds)", "Devices Delta Low (Fast-Device Grace, Seconds)" and "Devices Delta High (Slow-Device Grace, Seconds)".** James, 22 December 2026: "add these to settings for the user to tweak as he sees fit. Also for us to tweak as we test so that we can find the baseline. I suspect that similar wording to DS delta high and low would fit here too."; "do it the same way that DS does it so that anyone already familiar with DS will already know what to do."
+- **Defaults and ranges, in seconds:** automations' delta-low 0.5 (0.1 to 2, steps of 0.1) and delta-high 30 (5 to 120, steps of 5), pinned at a 0.1 s and a 60 s run; devices' delta-low 0.3 (0.1 to 1, steps of 0.05) and delta-high 5 (1 to 30, steps of 1), pinned at a 0.1 s and a 10 s answer. A command with its answer (Combined) uses the devices' curve.
+- **Where:** on Configure as sliders, and on the Settings page under its own heading, Alert Floors.
+- **A change** works the alert floors out again at once from the days kept, with nothing set up again (rule [CFG-05](#cfg-05-the-settings-screen)).
+- **The percentage** on the Alerts tab still moves every floor of a kind by a share of itself.
+
+*Proof:* [`test_alerts.py`](../tests/test_alerts.py), [`test_settings.py`](../tests/test_settings.py), [`test_settings_page.py`](../tests/test_settings_page.py), [`check_settings_page.js`](../tools/panel_checks/check_settings_page.js).
