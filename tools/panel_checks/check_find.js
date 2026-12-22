@@ -2,9 +2,9 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_find.js, Version: 0.0.9 (2026-12-21)
+// File: tools/panel_checks/check_find.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: Find and sort on the Automations and Devices views
-// (rules DASH-17, DASH-20, DASH-24). A Find box narrows each view as it
+// (rules DASH-17, DASH-20, DASH-24, DASH-25). A Find box narrows each view as it
 // is typed in, case and accents set aside, says how many are shown, and
 // keeps its place; the Automations table sorts by any heading; a heading
 // not sorted on shows that it can be.
@@ -96,6 +96,37 @@ const type = async (opened, input, words) => {
   await type(opened, input, "");
   check("Cleared: everything back", deviceNames().length === 3);
   check("Nothing raised", opened.errors.length === 0, opened.errors);
+
+  console.log("A command's line opens its device and its automation");
+  // Rule DASH-25.
+  const commandLine = async () => {
+    const o = await open("full");
+    await settle();
+    const line = [...o.root.querySelectorAll("tr.event td.what")].find((td) => text(td).startsWith("Command to light.porch"));
+    return { o, line };
+  };
+  let { o, line } = await commandLine();
+  const links = line ? [...line.querySelectorAll("a")] : [];
+  check("The entity and the automation are links, the words unchanged", links.map((a) => text(a)).join() === "light.porch,automation.porch_lights"
+    && text(line).startsWith("Command to light.porch from automation.porch_lights took 2.30 s"), text(line));
+  links[0].click();
+  await settle();
+  await settle();
+  await settle();
+  const devsNow = o.root.querySelector(".devs");
+  check("The entity opens Devices, found by its device's name", devsNow && devsNow.querySelector(".find input").value === "Porch light",
+    devsNow && devsNow.querySelector(".find input").value);
+  const rowsNow = devsNow ? [...devsNow.querySelectorAll("tr.run")] : [];
+  check("Only that device, opened", rowsNow.length === 1 && text(rowsNow[0]).includes("Porch light")
+    && text(rowsNow[0].querySelector("button.opener")).startsWith("\u25be"), rowsNow.map((r) => text(r).slice(0, 40)));
+  ({ o, line } = await commandLine());
+  [...line.querySelectorAll("a")][1].click();
+  await settle();
+  await settle();
+  const autosNow = o.root.querySelector(".autos");
+  check("The automation opens Automations, found by its entity ID", autosNow && autosNow.querySelector(".find input").value === "automation.porch_lights"
+    && [...autosNow.querySelectorAll("table")[0].querySelectorAll("tbody tr")].map((r) => text(r.children[0])).join() === "Porch lights");
+  check("Nothing raised", o.errors.length === 0, o.errors);
 
   finish();
 })();

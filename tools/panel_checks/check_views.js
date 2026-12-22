@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.9 (2026-12-21)
+// File: tools/panel_checks/check_views.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -365,7 +365,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     === "U.S. Geological Survey Earthquake Hazards (USGS)|State saved: Quake near Lojageo_location.quake_1|Template rendered for Quakes nearbysensor.quakes_nearby"
     + "|State saved: geo_location.quake_2|Template rendered for Quakes nearbysensor.quakes_nearby|State saved: Quakes nearbysensor.quakes_nearby"
     + "|Its own code", orows.map((r) => text(r.querySelector(".olabel"))));
-  check("Each with its time", orows.map((r) => text(r.querySelector(".num"))).join() === "1.42 s,0.62 s,0.55 s,0.31 s,0.27 s,0.02 s,0.49 s",
+  check("Each with its time", orows.map((r) => text(r.querySelector(".num"))).join() === "1.42 s,620 ms,550 ms,310 ms,270 ms,20 ms,490 ms",
     orows.map((r) => text(r.querySelector(".num"))));
   check("Each indented by its depth", orows.map((r) => parseInt(r.querySelector(".olabel").style.paddingLeft, 10)).join() === "22,42,62,42,62,82,42",
     orows.map((r) => r.querySelector(".olabel").style.paddingLeft));
@@ -384,6 +384,11 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("Sampled: not attributed first, set apart", orows[1].classList.contains("unseen") && text(orows[1].querySelector(".olabel")) === "Not attributed"
     && outline.querySelector("svg circle.unseen") !== null);
   check("A trigger's template by its kind", text(orows[3].querySelector(".olabel")) === "Template rendered for a template trigger");
+  check("A step of a few milliseconds to a tenth of one", text(orows[6].querySelector(".num")) === "2.2 ms", text(orows[6]));
+  const partCss = [...root.querySelectorAll("style")].map((node) => node.textContent).join("\n");
+  const partColours = ["template", "state", "automation", "own", "unseen"].map((part) => (partCss.match(new RegExp(`--ls-${part}: (#[0-9a-f]{6})`)) || [])[1]);
+  check("The parts' own colours, none from the theme and no two the same", partColours.every(Boolean) && new Set(partColours).size === 5
+    && !/\.part-(template|state) \{ background: var\(--(primary|accent)-color/.test(partCss), partColours);
   check("An automation by its name, a script step with its automation", text(orows[4].querySelector(".olabel")) === "Automation set off: Quake alertautomation.quake_alert"
     && text(orows[5].querySelector(".olabel")) === "Script step: Quake alert, step 2: notify.mobile_app_phone"
     && orows[5].querySelector(".obar > div").className === "part-automation", [4, 5].map((i) => text(orows[i])));

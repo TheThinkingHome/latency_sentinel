@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.9 (2026-12-21)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.0.9 (2026-12-22)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -171,7 +171,8 @@ def _fill(hass: HomeAssistant, watch) -> None:
              (2, "state", "sensor.quakes_nearby", 0.02)]
     sampled = [(0, "not attributed", None, 0.1), (0, "state", "geo_location.quake_1", 0.6),
                (1, "template", "a template trigger", 0.5), (0, "automation", "automation.quake_alert", 0.05),
-               (0, "script step", "Quake alert, step 2: notify.mobile_app_phone", 0.1)]
+               (0, "script step", "Quake alert, step 2: notify.mobile_app_phone", 0.1),
+               (1, "state", "sensor.quakes_nearby", 0.0022)]
     outlines = {1.42: (timed, "timed"), 0.996: (sampled, "sampled")}
     for seconds, cause in (
         (0.21, _cause("hue", "aiohue")),
