@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_settings.py, Version: 0.0.9 (2026-12-22)
 
 """The settings screen: the Storage Write Interval, the Processor Time
 Budget and Keep at Full Detail, their defaults, their ranges, and that a
@@ -186,3 +186,35 @@ async def test_a_new_choice_of_full_detail_goes_back_to_full_detail(hass: HomeAs
     assert budget.level == 0
     assert budget.steps_today[-1].happened == HAPPENED_SETTINGS and budget.steps_today[-1].level == 0
     assert loaded_entry.runtime_data.watchdog.look_seconds is None
+
+
+async def test_the_deltas_start_at_their_defaults_and_a_change_works_the_floors_out_again(
+    hass: HomeAssistant, loaded_entry
+) -> None:
+    """The four deltas are sliders on Configure, at Latency Sentinel's
+    defaults; a change reaches the running watch and the alert floors are
+    worked out again with it (rule CFG-08)."""
+    from custom_components.latency_sentinel.const import (
+        AUTOMATION_REFERENCES,
+        CONF_AUTOMATION_DELTA_HIGH,
+        CONF_AUTOMATION_DELTA_LOW,
+        CONF_DEVICE_DELTA_LOW,
+        DEVICE_REFERENCES,
+    )
+
+    watch = loaded_entry.runtime_data
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    schema = result["data_schema"]({})
+    assert (schema[CONF_AUTOMATION_DELTA_LOW], schema[CONF_AUTOMATION_DELTA_HIGH], schema[CONF_DEVICE_DELTA_LOW]) == (0.5, 30.0, 0.3)
+    assert watch.alert_curves()["automations_delayed"] == ((0.5, 30.0), AUTOMATION_REFERENCES)
+    assert watch.alert_curves()["combined_latency"] == ((0.3, 5.0), DEVICE_REFERENCES)
+    with patch.object(watch.database, "async_normals", wraps=watch.database.async_normals) as learned:
+        await _configure(hass, loaded_entry, {CONF_AUTOMATION_DELTA_LOW: 1.0, CONF_AUTOMATION_DELTA_HIGH: 60.0})
+        await hass.async_block_till_done()
+    assert loaded_entry.options[CONF_AUTOMATION_DELTA_LOW] == 1.0
+    assert watch.alert_curves()["automations_delayed"] == ((1.0, 60.0), AUTOMATION_REFERENCES)
+    assert learned.call_args.args[1]["automations_delayed"] == ((1.0, 60.0), AUTOMATION_REFERENCES)
+    # Out of range is refused, as every slider is.
+    result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
+    with pytest.raises(vol.Invalid):
+        await hass.config_entries.options.async_configure(result["flow_id"], {CONF_AUTOMATION_DELTA_LOW: 5.0})

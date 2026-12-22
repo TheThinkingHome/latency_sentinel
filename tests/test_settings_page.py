@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings_page.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_settings_page.py, Version: 0.0.9 (2026-12-22)
 
 """The dashboard's Settings page: Configure's settings under headings,
 with Configure's words, saved through the settings screen with only
@@ -33,10 +33,16 @@ async def test_the_page_has_configures_settings_and_words(hass: HomeAssistant, l
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/settings", "language": "en"})
     assert reply["success"], reply
     headings = reply["result"]["headings"]
-    assert [h["title"] for h in headings] == ["Storage", "Processor Budget"]
+    assert [h["title"] for h in headings] == ["Storage", "Processor Budget", "Alert Floors"]
+    # The four deltas, Configure's sliders as numbers in seconds (rule CFG-08).
+    floors = {f["id"]: f for f in headings[2]["fields"]}
+    assert list(floors) == ["automation_delta_low", "automation_delta_high", "device_delta_low", "device_delta_high"]
+    assert (floors["automation_delta_low"]["value"], floors["automation_delta_low"]["step"], floors["automation_delta_low"]["unit"]) == (0.5, 0.1, "s")
+    assert floors["device_delta_high"]["name"] == "Devices Delta High (Slow-Device Grace, Seconds)"
     assert [f["id"] for f in headings[1]["fields"]] == [CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline"]
     fields = {f["id"]: f for h in headings for f in h["fields"]}
-    assert list(fields) == [CONF_STORAGE_WRITE_MINUTES, CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline"]
+    assert list(fields) == [CONF_STORAGE_WRITE_MINUTES, CONF_BUDGET_SECONDS, CONF_FULL_DETAIL, "stall_outline",
+                            "automation_delta_low", "automation_delta_high", "device_delta_low", "device_delta_high"]
     assert fields["stall_outline"]["kind"] == "switch"
     assert fields["stall_outline"]["value"] is True
     assert fields["stall_outline"]["name"] == "Stall Outline"

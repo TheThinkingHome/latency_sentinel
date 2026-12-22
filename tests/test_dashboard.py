@@ -1255,7 +1255,10 @@ async def test_what_held_a_run_and_whether_it_was_felt(hass: HomeAssistant, load
     assert (runs["Motion"]["held_seconds"], runs["Motion"]["felt"]) == (0.8, "felt at a switch")
     assert (runs["Night"]["held_seconds"], runs["Night"]["felt"]) == (1.5, None)
     today = (await _period(client))["result"]
-    assert today["felt"] == {"at_a_switch": 1, "everywhere": 0}
+    felt = today["felt"]
+    assert (felt["at_a_switch"], felt["everywhere"]) == (1, 0)
+    # The felt run, so the figure can list it (rule DASH-26).
+    assert [(run["name"], run["held_seconds"], run["felt"]) for run in felt["runs"]] == [("Motion", 0.8, "felt at a switch")]
 
 
 async def test_a_held_command_someone_waited_on_is_counted_as_felt(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
@@ -1267,7 +1270,10 @@ async def test_a_held_command_someone_waited_on_is_counted_as_felt(hass: HomeAss
     log.note(commands.HELD, "zha", "light.porch|dev|automation.y|600|10|20|400|hue|500|0|0|||time")
     log.note(commands.HELD, "zha", "light.porch|dev|person|200|10|20|100|hue|100|0|0|||")
     today = (await _period(await hass_ws_client(hass)))["result"]
-    assert today["felt"] == {"at_a_switch": 1, "everywhere": 1}
+    assert (today["felt"]["at_a_switch"], today["felt"]["everywhere"]) == (1, 1)
+    # Each felt command's line says so (rule DASH-26).
+    assert sorted(e.get("felt") or "" for e in today["events"] if e["kind"] == commands.HELD) == [
+        "", "", "felt at a switch", "felt everywhere"]
     hass.states.async_set("sensor.garage", "21", {"friendly_name": "Garage temperature"})
     today = (await _period(await hass_ws_client(hass)))["result"]
     words = [e["words"] for e in today["events"] if e["kind"] == commands.HELD]
@@ -1368,3 +1374,29 @@ def test_a_commands_line_links_its_entity_and_what_sent_it() -> None:
     ]
     assert command_links("switch.plug||", "A command to Hue held") == []
     assert command_links("broken", "Command to broken") == []
+
+
+async def test_the_figures_name_the_longest_stall_and_the_stalls_that_held_what_was_felt(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """The longest stall, the newest of two as long, so its figure opens
+    it; and the stalls a felt command fell in, by the cause that held it,
+    so Felt by Someone lists them (rule DASH-26)."""
+    from custom_components.latency_sentinel import commands
+
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.9, HUE)
+    first = watch.today_stalls[-1]
+    await asyncio.sleep(0.02)
+    watch.record_stall(0.9, HUE)
+    newest = watch.today_stalls[-1]
+    await asyncio.sleep(0.02)
+    watch.record_stall(0.3, UNKNOWN)
+    other = watch.today_stalls[-1]
+    log = watch.happenings
+    log.note(commands.HELD, "zha", "light.porch|dev|person|1400|10|20|900|hue|1300|0|0|||")
+    today = (await _period(await hass_ws_client(hass)))["result"]
+    ms = lambda stall: round(stall.ended.timestamp() * 1000)  # noqa: E731
+    assert today["longest_at"] == ms(newest) != ms(first)
+    assert ms(newest) in today["felt"]["stalls"] and ms(first) in today["felt"]["stalls"]
+    assert ms(other) not in today["felt"]["stalls"], "held by another cause"

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.8 (2026-12-17)
+# File: tests/test_automations.py, Version: 0.0.9 (2026-12-22)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -772,3 +772,26 @@ def test_a_hold_too_short_to_notice_is_not_named() -> None:
     held = Stall(started + timedelta(seconds=0.5), 0.05, False, feed)
     assert [entry["seconds"] for entry in held_during([brushed], run)] == []
     assert [entry["seconds"] for entry in held_during([brushed, held], run)] == [0.05]
+
+
+async def test_speaking_is_waited_for_and_left_out_of_a_runs_own_time(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """An announcement spoken by text-to-speech or a voice assistant is
+    waited for, as a delay is: left out of the run's own time (rule
+    AUTO-04)."""
+    from custom_components.latency_sentinel.automations import speaks
+
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.3)
+
+    hass.services.async_register("tts", "speak", speak)
+    await _automations(hass, _automation("speaking", [{"action": "tts.speak"}, {"action": "test.slow"}]))
+    slow_service["seconds"] = 0.05
+    await _run(hass, 1.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.waiting_seconds >= 0.29, run
+    assert run.own_seconds < 0.25, run
+    assert [step.kind for step in run.slowest_steps][:1] == ["tts.speak"], "still listed among its steps"
+    assert speaks("tts.cloud_say") and speaks("assist_satellite.announce") and speaks("assist_satellite.start_conversation")
+    assert not speaks("light.turn_on") and not speaks("notify.mobile_app_phone") and not speaks("media_player.play_media")

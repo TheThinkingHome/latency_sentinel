@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_alerts.py, Version: 0.0.8 (2026-12-19)
+# File: tests/test_alerts.py, Version: 0.0.9 (2026-12-22)
 
 """Each one's own alert floor, the events, speaking them and the test
 alert (rules NOTE-04 to NOTE-07)."""
@@ -34,12 +34,44 @@ def test_the_odd_times_are_set_aside_and_the_floor_falls_between() -> None:
     assert light is not None
     assert light.set_aside == 2 and light.times == len(LIGHT)
     assert (light.low, light.high) == (0.18, 0.22)
-    # Above every time kept, below every time set aside above.
-    assert 0.22 <= light.floor < 3.85
+    # The longest time kept and a grace: below every time set aside above.
+    assert 0.22 < light.floor < 3.85
     blind = normals.fit(BLIND)
     assert blind is not None and blind.set_aside == 0
-    # Nothing odd: the spread gives the floor its room above the longest.
+    # Nothing odd: the grace gives the floor its room above the longest.
     assert blind.floor > blind.high == 2.3
+
+
+# Automations' deltas and reference times, as set by default.
+AUTOMATION_CURVE = ((0.5, 30.0), (0.1, 60.0))
+
+
+def test_the_grace_follows_a_curve_through_the_two_deltas() -> None:
+    """The grace is delta-low at the fast reference and delta-high at the
+    slow one, between them on the curve, and never outside the two, as
+    Device Sentinel's freeze grace (rules NOTE-04, CFG-08)."""
+    deltas, references = AUTOMATION_CURVE
+    assert normals.grace(0.1, deltas, references) == pytest.approx(0.5)
+    assert normals.grace(60.0, deltas, references) == pytest.approx(30.0)
+    assert normals.grace(0.001, deltas, references) == 0.5
+    assert normals.grace(600.0, deltas, references) == 30.0
+    middle = normals.grace(2.0, deltas, references)
+    assert 0.5 < middle < 30.0 and middle > normals.grace(1.0, deltas, references)
+
+
+def test_a_fast_and_a_two_speed_automation_each_get_a_fair_floor() -> None:
+    """A run of a hundredth of a second alerts only past about half a
+    second; one that takes 0.003 s or 14 s, by what it has to do, past
+    its 14 s and a grace, not past forty minutes (rule NOTE-04)."""
+    deltas, references = AUTOMATION_CURVE
+    fast = normals.fit([0.01, 0.012, 0.011, 0.009, 0.01, 0.013, 0.01, 0.011, 0.012, 0.01], deltas, references)
+    assert fast is not None and 0.5 < fast.alert_floor(0) < 0.53
+    two_speed = normals.fit([0.003] * 8 + [14.0] * 4, deltas, references)
+    assert two_speed is not None and two_speed.high == 14.0
+    assert 14.0 + 0.5 < two_speed.alert_floor(0) < 14.0 + 30.0
+    # The default curve, a device's, gives a fast device its own margin.
+    device = normals.fit([0.2] * 10)
+    assert device is not None and 0.2 + 0.3 < device.alert_floor(0) < 0.2 + 5.0
 
 
 def test_the_percentage_moves_the_floor_and_never_below_the_floors() -> None:
@@ -169,12 +201,31 @@ async def test_runs_delayed_and_delaying(hass: HomeAssistant) -> None:
 
 
 async def test_slow_updates_fire_as_they_turn_slow_and_back(hass: HomeAssistant) -> None:
+    """Both changes are events, with how slow; back to the usual pace says
+    how many slow updates there were (rule NOTE-08)."""
     alerts = _alerts(hass, slow_updates={"event": True})
     heard = _heard(hass, "slow_updates")
-    alerts.update(True, "met", "Weather", 42.0, 3.0)
-    alerts.update(False, "met", "Weather", 42.0, None)
+    alerts.update(True, "met", "Weather", 42.0, 3.0, 30.0)
+    alerts.update(False, "met", "Weather", 42.0, None, slow_updates=2)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert [(e["state"], e["seconds"], e["usual_seconds"]) for e in heard] == [("slow", 42.0, 3.0), ("usual", 42.0, None)]
+    assert [(e["state"], e["seconds"], e["usual_seconds"], e["interval_seconds"]) for e in heard] == [
+        ("slow", 42.0, 3.0, 30.0), ("usual", 42.0, None, None)]
+    assert heard[1]["slow_updates"] == 2 and "slow_updates" not in heard[0]
+
+
+def test_slow_updates_say_how_slow() -> None:
+    """The last update's time, the usual time and how often it updates,
+    each when known (rule NOTE-08)."""
+    from custom_components.latency_sentinel.alerts import slow_words
+
+    assert slow_words("TP-Link Router", 41.0, 5.4, 30.0) == (
+        "TP-Link Router updates are slow. The last took 41.0 seconds; they usually take 5.4, every 30 seconds.")
+    assert slow_words("TP-Link Router", 41.0, None, 30.0) == (
+        "TP-Link Router updates are slow. The last took 41.0 seconds, longer than its 30-second interval.")
+    assert slow_words("Weather", 12.5, 3.0, None) == "Weather updates are slow. The last took 12.5 seconds; they usually take 3.0."
+    assert slow_words("Weather", 12.5, None, None) == "Weather updates are slow. The last took 12.5 seconds."
+    assert slow_words("Weather", None, None, None) == "Weather updates are slow."
+    assert slow_words("Printer", 0.75, 0.3, 0.5) == "Printer updates are slow. The last took 0.75 seconds; they usually take 0.30, every 0.50 seconds."
 
 
 async def test_the_watch_tells_the_alerts_and_counts_their_cost(hass: HomeAssistant, loaded_entry) -> None:
@@ -482,11 +533,12 @@ async def test_an_update_with_no_name_is_said_by_its_integration(hass: HomeAssis
     alerts = _voiced(hass, speakers=["assist_satellite.hall"])
     alerts.settings["kinds"]["slow_updates"].update(event=True, voice=True)
     heard = _heard(hass, "slow_updates")
-    alerts.update(True, "tplink_router", "", 37.4, 30.0)
-    alerts.update(False, "tplink_router", "", 37.4, None)
+    alerts.update(True, "tplink_router", "", 37.4, None, 30.0)
+    alerts.update(False, "tplink_router", "", 37.4, None, slow_updates=1)
     await hass.async_block_till_done(wait_background_tasks=True)
+    # Back to the usual pace is an event, never said aloud (rule NOTE-08).
     assert [data["message"] for _, data in said] == [
-        "tplink router updates are slow.", "tplink router updates are back to their usual pace.",
+        "tplink router updates are slow. The last took 37.4 seconds, longer than its 30-second interval.",
     ]
     assert [e["name"] for e in heard] == ["tplink router", "tplink router"]
 

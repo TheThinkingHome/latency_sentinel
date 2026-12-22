@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_announcements.py, Version: 0.0.8 (2026-12-19)
+# File: tests/test_announcements.py, Version: 0.0.9 (2026-12-22)
 
 """What the user chooses to be told: kept beside the other settings,
 read and saved from the dashboard without setting Latency Sentinel up
@@ -210,8 +210,9 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
     assert counts["home_assistant_latency"] == {"event": 2, "voice": 1, "of": 3}
     assert counts["command_latency"] == {"event": 2, "voice": 1, "of": 3}
     assert counts["automations_delaying"] == {"event": 1, "voice": 0, "of": 1}
-    # Updates turning slow and back, never failing ones or the recorder.
-    assert counts["slow_updates"] == {"event": 3, "voice": 3, "of": None}
+    # Updates turning slow and back as events, only turning slow spoken
+    # (rule NOTE-08); never failing ones or the recorder.
+    assert counts["slow_updates"] == {"event": 3, "voice": 2, "of": None}
     # With no normal yet, nothing learned is counted.
     assert counts["device_latency"]["event"] == 0 and counts["device_latency"]["range"] is None
     # A lower threshold, saved, is counted at once.
