@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.8 (2026-12-18)
+# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.9 (2026-12-22)
 
 """A stand-in for a custom integration that holds the event loop, so a
 test can check that the stall names it (rule CAUSE-02). It lives under a
@@ -24,35 +24,15 @@ def wait_on_the_loop(seconds: float) -> None:
     time.sleep(seconds)
 
 
-# Additions in each sample of `speed`: few enough that measuring holds
-# the loop for a few thousandths of a second, never a stall's worth.
-SAMPLE = 200_000
-
-
-def speed() -> float:
-    """How long a million additions take here, from the fastest of three
-    samples: a sample slowed by another thread would make a hold too
-    short."""
-    fastest = float("inf")
-    for _ in range(3):
-        started = time.perf_counter()
-        sum(range(SAMPLE))
-        fastest = min(fastest, time.perf_counter() - started)
-    return fastest * 1_000_000 / SAMPLE
-
-
-def hold_all_of_python(seconds: float, per_million: float | None = None) -> float:
+def hold_all_of_python(seconds: float) -> float:
     """One long call into compiled code, which no other thread can
-    interrupt, the watchdog's included (rule LOOP-10). Returns how long
-    the call held Python, since its speed is only estimated. A test whose
-    hold must begin the moment its callback does measures the speed
-    first, in an earlier callback, and passes it."""
-    if per_million is None:
-        per_million = speed()
+    interrupt, the watchdog's included (rule LOOP-10): the clock is read
+    over and over, with no Python code run between two readings, until
+    the time asked for has passed. However fast or busy the machine, the
+    hold is never shorter than asked. Returns how long it held Python."""
     started = time.perf_counter()
-    sum(range(int(1_000_000 * seconds / per_million)))
+    any(map((started + seconds).__le__, iter(time.perf_counter, None)))
     return time.perf_counter() - started
-
 
 
 def small_piece(seconds: float) -> None:
