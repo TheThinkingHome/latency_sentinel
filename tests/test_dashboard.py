@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_dashboard.py, Version: 0.0.9 (2026-12-22)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -1344,3 +1344,27 @@ async def test_causes_say_where_each_causes_time_went(hass: HomeAssistant, loade
     split = {today["causes"][row["cause"]]["name"]: row["split"] for row in today["by_cause"]}
     assert split["Philips Hue"] == {"stalls": 2, "template": 0.6, "state": 0.2, "automation": 0.0, "not attributed": 0.1, "own": 0.6}
     assert split["Not known"] is None
+    # The same once the stalls are written to the file: a written stall
+    # keeps its steps.
+    await watch.async_write()
+    written = (await _period(client))["result"]
+    assert {written["causes"][row["cause"]]["name"]: row["split"] for row in written["by_cause"]} == split
+
+
+def test_a_commands_line_links_its_entity_and_what_sent_it() -> None:
+    """The entity opens Devices at its device, by the device's id or the
+    entity when it has none; an automation or a script that sent it opens
+    Automations; a person or a word not in the line is no link (rule
+    DASH-25)."""
+    from custom_components.latency_sentinel.figures import command_links
+
+    words = "Command to cover.dining_shades from automation.scene_blinds_change: 0.00 s in Home Assistant"
+    assert command_links("cover.dining_shades|abc123|automation.scene_blinds_change|answered", words) == [
+        {"words": "cover.dining_shades", "view": "devices", "device": "abc123"},
+        {"words": "automation.scene_blinds_change", "view": "automations", "find": "automation.scene_blinds_change"},
+    ]
+    assert command_links("switch.plug||person|answered", "Command to switch.plug from a person: 0.01 s") == [
+        {"words": "switch.plug", "view": "devices", "device": "switch.plug"},
+    ]
+    assert command_links("switch.plug||", "A command to Hue held") == []
+    assert command_links("broken", "Command to broken") == []
