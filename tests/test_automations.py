@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_automations.py, Version: 0.0.9 (2026-12-23)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -795,6 +795,69 @@ async def test_speaking_is_waited_for_and_left_out_of_a_runs_own_time(
     assert [step.kind for step in run.slowest_steps][:1] == ["tts.speak"], "still listed among its steps"
     assert speaks("tts.cloud_say") and speaks("assist_satellite.announce") and speaks("assist_satellite.start_conversation")
     assert not speaks("light.turn_on") and not speaks("notify.mobile_app_phone") and not speaks("media_player.play_media")
+
+
+SAYS = {"action": "assist_satellite.announce"}
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [
+        pytest.param([{"parallel": [SAYS, SAYS]}], id="parallel, a step on its own"),
+        pytest.param([{"parallel": SAYS}], id="parallel, no list"),
+        pytest.param([{"parallel": [{"sequence": [SAYS]}, {"sequence": SAYS}]}], id="parallel, a sequence"),
+        pytest.param([{"parallel": [{"if": "{{ true }}", "then": [SAYS]}] * 2}], id="parallel, an if"),
+        pytest.param([{"parallel": [{"delay": {"milliseconds": 300}}] * 2}], id="parallel, a delay"),
+        pytest.param([{"if": "{{ true }}", "then": SAYS}], id="then, no list"),
+        pytest.param([{"if": "{{ false }}", "then": [], "else": SAYS}], id="else, no list"),
+        pytest.param([{"choose": {"conditions": "{{ true }}", "sequence": SAYS}}], id="choose, no list"),
+        pytest.param([{"choose": [], "default": SAYS}], id="default, no list"),
+        pytest.param([{"repeat": {"count": 1, "sequence": SAYS}}], id="repeat, no list"),
+        pytest.param([{"sequence": SAYS}], id="sequence, no list"),
+        pytest.param(SAYS, id="actions, no list"),
+    ],
+)
+async def test_waiting_is_left_out_however_the_step_is_written(
+    hass: HomeAssistant, loaded_entry, slow_service, actions
+) -> None:
+    """Home Assistant's trace counts the list and the sequence it puts
+    around a step written without them; the step is found all the same
+    (rule AUTO-04)."""
+
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.3)
+
+    hass.services.async_register("assist_satellite", "announce", speak)
+    await _automations(hass, _automation("shapes", actions))
+    await _run(hass, 1.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.waiting_seconds >= 0.29, run
+    assert run.own_seconds < 0.2, run
+
+
+async def test_a_script_that_speaks_side_by_side_does_not_slow_its_automation(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """A voice announcement script as houses write it: two speakers in
+    a `parallel`, each in an `if`. Seven seconds of speaking counted as
+    the automation's own time (rules AUTO-04, AUTO-09)."""
+
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.3)
+
+    hass.services.async_register("assist_satellite", "announce", speak)
+    speaker = {"if": "{{ true }}", "then": [SAYS]}
+    assert await async_setup_component(
+        hass, "script", {"script": {"say": {"mode": "queued", "sequence": [{"parallel": [speaker, speaker]}]}}}
+    )
+    await _automations(
+        hass, _automation("door_ajar", [{"action": "script.say"}, {"action": "test.slow", "data": {"seconds": 0.05}}])
+    )
+    await _run(hass, 1.2)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.entity_id == "automation.test_door_ajar"
+    assert run.waiting_seconds >= 0.29, run
+    assert 0.04 <= run.own_seconds < 0.2, "the work beside the speaking is still counted"
 
 
 def test_a_stall_that_only_touched_a_run_did_not_hold_it_up() -> None:
