@@ -22,7 +22,7 @@ Latency Sentinel watches quietly in the background and keeps a record of every s
 | What | What you get |
 |---|---|
 | **Stalls** | Each time Home Assistant stops answering for 0.1 s or more: when, how long, which integration was running and why, including Python's garbage collection. |
-| **Each step inside a stall** | Every state saved, template rendered, automation set off and script step that held it, drawn as an outline with its time, so a stall that names ESPHome can show the template sensor that really took the time. |
+| **Each step inside a stall** | The states saved, templates rendered, automations set off and script steps that held it, and Python's garbage collection, drawn as an outline with their times, so a stall that names ESPHome can show the template sensor that really took the time. |
 | **Automations and scripts** | Every run timed step by step, and whether a stall held it up or it caused the stall. |
 | **Slowdowns that aren't one stall** | Work piling up, all worker threads busy, history falling behind, and integration updates that fail or run longer than their interval. |
 | **Commands to devices** | Who sent each one, from which step, and how long it spent in Home Assistant. With [Device Sentinel](https://github.com/TheThinkingHome/device_sentinel) 0.31.6 or later, the device's own time too. |
@@ -62,7 +62,7 @@ A tool that watches for slowdowns should never cause them. Latency Sentinel trac
 
 *Measured with Latency Sentinel 0.0.8 on a real home running Home Assistant 2026.12.2 (Home Assistant OS on x86-64) on 20 December 2026, with all its detections on. Check the sensor for your own system's numbers.*
 
-You stay in control with the **"Processor Time Budget"** setting (20 seconds per hour by default, or roughly half of one percent of a single CPU core). If Latency Sentinel goes over your limit, it automatically scales back detail until it is back under budget. Use **"Keep at Full Detail"** to choose which measurements stay at full detail the longest.
+You stay in control with the **"Processor Time Budget"** setting (20 seconds per hour by default, or roughly half of one percent of a single CPU core). If Latency Sentinel goes over your limit, it automatically scales back detail until it is back under budget, giving up what saves the most first. Use **"Keep at Full Detail"** to choose which measurements stay at full detail the longest.
 
 ## What It Changes While Monitoring
 
