@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.0 (2026-12-23)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -797,7 +797,9 @@ async def async_automations(
     """Each automation and script in a period, with its runs, how many a
     stall held up or that held others up, its usual time and its slowest;
     then those held-up and holding runs, newest first, each in stages with
-    its three slowest steps (rule DASH-17). Read in a worker thread."""
+    its three slowest steps (rule DASH-17); a queued run that waited for
+    its own previous run is listed with them (rule AUTO-12). Read in a
+    worker thread."""
     period, wanted, since, until, now = _window(period, day)
     built = await watch.async_with_period_runs(since, until, _build_automations)
     # The integrations named in the runs listed, by the names Home
@@ -857,14 +859,14 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
             "name": own[-1].name,
             "kind": own[-1].kind,
             "runs": len(own),
-            "delayed": sum(1 for run in own if run.delayed_by),
+            "delayed": sum(1 for run in own if run.delayed_by or run.queued),
             "delaying": sum(1 for run in own if run.delaying),
             "usual_seconds": round(statistics.median(seconds), 4),
             "slowest_seconds": round(slowest.own_seconds, 4),
             "slowest_started": slowest.started.isoformat(),
         })
     automations.sort(key=lambda a: (-(int(a["delayed"]) + int(a["delaying"])), -float(a["slowest_seconds"]), str(a["name"])))
-    stalled = [run for run in runs if run.stalled]
+    stalled = [run for run in runs if run.stalled or run.queued]
     listed = []
     for run in sorted(stalled, key=lambda run: run.started, reverse=True)[:RUNS_LISTED_AT_MOST]:
         found = run.as_dict()
@@ -880,6 +882,7 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
             "slowest_steps": found["slowest_steps"][:3],
             "delayed_by": list(run.delayed_by),
             "delaying": list(run.delaying),
+            "queued_seconds": round(run.queued_seconds, 4) if run.queued else 0,
             # What set it off, each stall that held it, and whether someone
             # may have felt it (rules AUTO-11, LOOP-18).
             "trigger": run.trigger,
@@ -891,6 +894,7 @@ def _build_automations(runs: list[AutomationRun]) -> dict[str, Any]:
     return {
         "automations": automations, "runs": listed,
         "runs_total": len(own_runs), "stalled_runs": sum(1 for run in own_runs if run.stalled),
+        "queued_runs": sum(1 for run in own_runs if run.queued),
     }
 
 

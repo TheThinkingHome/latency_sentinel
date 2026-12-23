@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.9 (2026-12-23)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.1.0 (2026-12-23)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -98,6 +98,8 @@ OWN_CODE = ("automation", "script")
 # The longest steps kept for each run (rule AUTO-03).
 SLOWEST_STEPS_KEPT = 3
 
+# Runs kept after they are written, for a command counted late.
+RECENT_RUNS_KEPT = 50
 # Script runs kept to be tied to the run that called them (rule AUTO-09).
 SCRIPT_RUNS_KEPT = 50
 
@@ -113,6 +115,13 @@ SPEAKING_ACTIONS = frozenset({"assist_satellite.announce", "assist_satellite.sta
 def speaks(kind: str) -> bool:
     """Whether a step's action speaks an announcement."""
     return kind.split(".", 1)[0] == SPEAKING_DOMAIN or kind in SPEAKING_ACTIONS
+# A queued run's wait for its own previous run, kept among its steps; the
+# trace has no step for it (rule AUTO-12).
+QUEUED = "queued"
+# A wait shorter than this is not named, and one this long is always
+# kept among the steps and has its run shown on Automations.
+QUEUE_NAMED_SECONDS = 0.01
+QUEUE_SHOWN_SECONDS = 0.5
 CONTAINER_STEPS = ("choose", "if", "repeat", "parallel", "sequence", "then", "else", "default")
 
 
@@ -176,6 +185,8 @@ class AutomationRun:
     # run only waited on purpose.
     working: list[tuple[datetime, datetime, frozenset[str]]] = field(default_factory=list, repr=False)
     waiting_only: list[tuple[datetime, datetime]] = field(default_factory=list, repr=False)
+    # Of the working steps, the stretches whose end the trace says.
+    busy: list[tuple[datetime, datetime]] = field(default_factory=list, repr=False)
     # What set it off, in Home Assistant's own words ("state of
     # binary_sensor.hall_motion"); empty for a script or when not said
     # (rule AUTO-11).
@@ -191,6 +202,17 @@ class AutomationRun:
     def stalled(self) -> bool:
         """Delayed by a stall, or the cause of one (rule AUTO-08)."""
         return bool(self.delayed_by or self.delaying)
+
+    @property
+    def queued_seconds(self) -> float:
+        """How long it waited for its own previous run to finish (rule
+        AUTO-12)."""
+        return sum(step.seconds for step in self.slowest_steps if step.kind == QUEUED)
+
+    @property
+    def queued(self) -> bool:
+        """Whether that wait was long enough to show."""
+        return self.queued_seconds >= QUEUE_SHOWN_SECONDS
 
     @property
     def local_date(self) -> str:
@@ -211,7 +233,8 @@ class AutomationRun:
                 "trigger_to_start_at_most": self.trigger_at_most,
                 "conditions": round(self.conditions_seconds, 4),
                 "actions": round(self.actions_seconds, 4),
-                "waiting_on_purpose": round(self.waiting_seconds, 4),
+                "waiting_on_purpose": round(max(self.waiting_seconds - self.queued_seconds, 0.0), 4),
+                "waiting_for_its_previous_run": round(self.queued_seconds, 4),
             },
             "slowest_step": None if self.slowest is None else self.slowest.as_dict(),
             "slowest_steps": [step.as_dict() for step in self.slowest_steps],
@@ -248,6 +271,9 @@ class AutomationWatch:
         self.hass = hass
         self._stalls = stalls
         self._waiting: dict[str, _Waiting] = {}
+        # The last runs counted, written or not: a command may be counted
+        # after its run has gone to the file (rule LOOP-16).
+        self._recent: deque[AutomationRun] = deque(maxlen=RECENT_RUNS_KEPT)
         # Runs of automations with no id, briefly, and which they are
         # (rule LOOP-19).
         self._no_id_runs: deque[tuple[str, str, datetime]] = deque(maxlen=NO_ID_RUNS_KEPT)
@@ -423,7 +449,10 @@ class AutomationWatch:
                 self.runs_passed_over += 1
                 continue
             try:
-                run = measure(waiting, trace, short, self._scripts, self._clock, entity_sources(self.hass))
+                run = measure(
+                    waiting, trace, short, self._scripts, self._clock, entity_sources(self.hass),
+                    _previous_finishes(traces, waiting, trace, short),
+                )
             except Exception:  # noqa: BLE001 - a trace Home Assistant changed must never stop the watch
                 LOGGER.debug("Could not read the trace of %s", waiting.entity_id, exc_info=True)
                 self.runs_let_go += 1
@@ -486,7 +515,7 @@ class AutomationWatch:
         for waiting in self._waiting.values():
             if waiting.context_id == context_id and waiting.entity_id == entity_id:
                 return waiting.source
-        for run in (*self._pending, *reversed(self.unwritten)):
+        for run in (*self._pending, *reversed(self.unwritten), *reversed(self._recent)):
             if run.context_id == context_id and run.entity_id == entity_id:
                 return run.trigger
         return ""
@@ -509,7 +538,7 @@ class AutomationWatch:
             found = (waiting.actions_started, waiting.entity_id)
         if found is not None:
             return found[1]
-        for run in (*self._pending, *reversed(self.unwritten)):
+        for run in (*self._pending, *reversed(self.unwritten), *reversed(self._recent)):
             if (
                 run.context_id != context_id or run.started > started_by_then
                 or (found is not None and run.started <= found[0])
@@ -539,6 +568,7 @@ class AutomationWatch:
         """Count the run and put it in line for the database."""
         self._count(run)
         self.unwritten.append(run)
+        self._recent.append(run)
         if self.on_alert is not None:
             with contextlib.suppress(Exception):
                 self.on_alert(run)
@@ -613,9 +643,12 @@ def _find_trace(traces: Any, waiting: _Waiting) -> Any:
 def measure(
     waiting: _Waiting, trace: Any, short: dict[str, Any], scripts: Iterable[AutomationRun] = (),
     clock: ClockReader | None = None, sources: Mapping[str, Any] | None = None,
+    previous: Iterable[datetime] = (),
 ) -> AutomationRun | None:
     """Time one finished run in stages from its trace (rule AUTO-03),
-    taking in the scripts it called and waited for (rule AUTO-09)."""
+    taking in the scripts it called and waited for (rule AUTO-09).
+    `previous` is when the runs of a queued automation or script that
+    started before this one finished (rule AUTO-12)."""
     started: datetime = short["timestamp"]["start"]
     finished: datetime | None = short["timestamp"]["finish"]
     if finished is None:
@@ -639,11 +672,22 @@ def measure(
     waits: list[tuple[datetime, datetime]] = []
     working: list[tuple[datetime, datetime, frozenset[str]]] = []
     working_steps: list[tuple[datetime, datetime, str]] = []
+    busy: list[tuple[datetime, datetime]] = []
     timed: list[Step] = []
+    in_line = _in_line(previous, actions_started, steps[0][0] if steps else finished)
+    if in_line is not None:
+        waits.append(in_line)
     context_id = waiting.context_id
     callees = [run for run in scripts if run.context_id == context_id and run.called_by is None]
-    for (stamp, path, element), (ended, at_most) in zip(steps, step_ends(steps, finished), strict=True):
+    for index, ((stamp, path, element), (ended, at_most)) in enumerate(
+        zip(steps, step_ends(steps, finished), strict=True)
+    ):
         kind = step_kind(config, path)
+        if kind == "condition" and at_most:
+            # Nothing else runs while a condition is looked at, so it had
+            # ended by the next step of any branch. A branch that stops at
+            # its condition did not work until the others were done.
+            ended, at_most = (steps[index + 1][0] if index + 1 < len(steps) else stamp), False
         if kind == TEMPLATED_ACTION:
             kind = _ran(element) or kind
         if kind == "wait":
@@ -659,6 +703,7 @@ def measure(
             ended, at_most, inside = script.finished, False, script.slowest
             waits.extend(script.waiting_only)
             working.extend(script.working)
+            busy.extend(script.busy)
             # A step inside the script is named within it (rule AUTO-11).
             label = script.name or script.entity_id
             working_steps.extend((start, end, f"{label}: {name}") for start, end, name in script.working_steps)
@@ -668,12 +713,20 @@ def measure(
         else:
             working.append((stamp, ended, _step_integrations(kind, element, sources or {})))
             working_steps.append((stamp, ended, f"{path} {kind}"))
+            if not at_most:
+                busy.append((stamp, ended))
         timed.append(Step(path, kind, max((ended - stamp).total_seconds(), 0.0), at_most, inside))
     slowest_steps = sorted(timed, key=cmp_to_key(_ranked))
     slowest_steps = slowest_steps[:SLOWEST_STEPS_KEPT]
+    if in_line is not None:
+        # Kept beside the slowest steps, since no step in the trace says it.
+        queued = Step("", QUEUED, (in_line[1] - in_line[0]).total_seconds())
+        slowest_steps = sorted((queued, *slowest_steps[: SLOWEST_STEPS_KEPT - 1]), key=cmp_to_key(_ranked))
     slowest = slowest_steps[0] if slowest_steps else None
-    # Waiting on purpose is the time some branch waited and none worked.
-    waiting_only = _less(waits, [(start, end) for start, end, _domain in working])
+    # Waiting on purpose is the time some branch waited and none was known
+    # to work. A step known only to have ended by the end of its block is
+    # not known to have worked until then.
+    waiting_only = _less(waits, busy)
     waiting_seconds = min(sum((end - start).total_seconds() for start, end in waiting_only), actions_seconds)
     # A trigger to start known only as "at most" may be Home Assistant's
     # own spread of its timers, so it is kept out of the run's own time
@@ -695,10 +748,46 @@ def measure(
         slowest_steps=slowest_steps,
         working=working,
         waiting_only=waiting_only,
+        busy=busy,
         trigger_at_most=trigger_at_most,
         trigger=waiting.source,
         working_steps=working_steps,
     )
+
+
+def _previous_finishes(
+    traces: Any, waiting: _Waiting, trace: Any, short: dict[str, Any]
+) -> list[datetime]:
+    """When each run of a queued automation or script that started before
+    this one finished, from the traces Home Assistant keeps; nothing for
+    any other mode, whose runs never wait in line (rule AUTO-12)."""
+    if (getattr(trace, "_config", None) or {}).get("mode") != "queued":
+        return []
+    bucket = traces.get(waiting.key)
+    began = short["timestamp"]["start"]
+    found: list[datetime] = []
+    for other in list(getattr(bucket, "runs", bucket).values()):
+        if other is trace:
+            continue
+        when = other.as_short_dict().get("timestamp", {})
+        started, finished = when.get("start"), when.get("finish")
+        # A trace read back after a restart gives its times as text, and
+        # finished before this run began.
+        if isinstance(started, datetime) and isinstance(finished, datetime) and started <= began:
+            found.append(finished)
+    return found
+
+
+def _in_line(
+    previous: Iterable[datetime], actions_started: datetime, first_step: datetime
+) -> tuple[datetime, datetime] | None:
+    """The stretch a queued run waited for its previous run: from its own
+    start to that run's finish, or to its own first step if that came
+    first; None when it did not wait (rule AUTO-12)."""
+    ended = min(max(previous, default=actions_started), first_step)
+    if (ended - actions_started).total_seconds() < QUEUE_NAMED_SECONDS:
+        return None
+    return actions_started, ended
 
 
 def _step_integrations(kind: str, element: Any, sources: Mapping[str, Any]) -> frozenset[str]:
@@ -973,6 +1062,9 @@ def step_kind(config: dict[str, Any], path: str) -> str:
             return "step"
     if isinstance(node, list):
         return "group"
+    if parts[-1] == "if":
+        # An `if` written as a template.
+        return "condition"
     if not isinstance(node, dict):
         return "step"
     if any(key in node for key in WAIT_STEPS):
