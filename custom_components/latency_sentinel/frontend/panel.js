@@ -284,7 +284,7 @@ function wordsList(names) {
 const thousands = (n) => n.toLocaleString("en-US");
 
 function plural(count, one, many) {
-  return `${count} ${count === 1 ? one : many}`;
+  return `${thousands(count)} ${count === 1 ? one : many}`;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -396,7 +396,7 @@ const ANNOUNCE_WORDS = {
   home_assistant_latency: ["Home Assistant Latency", "Latency caused when Home Assistant freezes, making everything wait until the freeze ends."],
   automations_delayed: ["Automations & Scripts Delayed", "Latency caused when an automation or script takes longer than its usual time."],
   automations_delaying: ["Automations & Scripts Delaying Others", "Latency caused when one of the automation's or script's actions freezes Home Assistant, holding up everything else."],
-  slow_updates: ["Slow Updates", "Latency caused when an integration takes longer than usual to update."],
+  slow_updates: ["Slow Updates", "Latency caused when an integration's update takes longer than the time between its updates."],
 };
 // The learned kinds' own lines (rule NOTE-04): what was timed, and who
 // has an alert floor.
@@ -448,9 +448,13 @@ const SPLIT_PARTS = [
   ["template", "templates"],
   ["state", "states saved"],
   ["automation", "automations and scripts"],
+  ["garbage collection", "garbage collection"],
   ["own", "its own code"],
   ["not attributed", "not attributed"],
 ];
+
+// The class of a part whose name is more than one word.
+const SPLIT_CLASS = { "not attributed": "unseen", "garbage collection": "garbage" };
 
 const STYLE = `
   [hidden] { display: none !important; }
@@ -486,7 +490,7 @@ const STYLE = `
   .pane { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
   .more { position: relative; display: inline-flex; align-items: center; gap: 8px; }
   .more .menu { position: absolute; top: calc(100% + 4px); right: 0; left: auto; z-index: 5; font-size: 15px; min-width: 200px; padding: 6px 0;
-    background: var(--card-background-color, #fff); border: 1px solid var(--divider-color); border-radius: 12px;
+    background: var(--ls-solid); border: 1px solid var(--divider-color); border-radius: 12px;
     box-shadow: var(--ha-card-box-shadow, 0 2px 8px rgba(0,0,0,0.25)); }
   .more .menu[hidden] { display: none; }
   .more .menu button { display: block; width: 100%; text-align: left; padding: 10px 16px; min-height: 44px;
@@ -543,7 +547,7 @@ const STYLE = `
   .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip.set { border-color: var(--primary-color); background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.12); }
   .menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 240px; max-width: min(420px, 90vw);
-    max-height: 320px; overflow-y: auto; padding: 4px 0; background: var(--card-background-color, #fff);
+    max-height: 320px; overflow-y: auto; padding: 4px 0; background: var(--ls-solid);
     border: 1px solid var(--divider-color); border-radius: 8px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2); }
   .menu button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 14px;
     border: 0; background: transparent; color: var(--primary-text-color); font-size: 14px; font-weight: 400; text-align: left; }
@@ -614,10 +618,12 @@ const STYLE = `
   .stage { display: contents; }
   .label { color: var(--secondary-text-color); font-size: 14px; }
   .steps { display: flex; flex-direction: column; gap: 4px; }
-  .step { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .steps .step { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
   .steptime { min-width: 6.5em; text-align: right; font-variant-numeric: tabular-nums; }
   table.kv { width: auto; }
-  table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; vertical-align: top; }
+  table.kv th, table.kv td { vertical-align: baseline; }
+  table.kv th { text-transform: none; letter-spacing: 0; font-size: 14px; white-space: nowrap; }
+  table.kv tr:last-child th { border-bottom: 0; }
   .tag.felt.mid { color: var(--warning-color, #ffa600); border-color: currentColor; }
   .tag.felt.long { color: var(--error-color, #db4437); border-color: currentColor; }
   .why { margin-left: 8px; color: var(--secondary-text-color); font-style: italic; } /* why it stalled (rule CAUSE-10) */
@@ -637,10 +643,14 @@ const STYLE = `
   .obar > div, .splitbar > div { height: 100%; }
   /* The outline's own colours, the same in every theme, light or dark,
      so no two parts share one (rules CAUSE-11, DASH-13). */
-  :host { --ls-template: #3b82f6; --ls-state: #f59e0b; --ls-automation: #10b981; --ls-own: #8b5cf6; --ls-unseen: #94a3b8; --ls-root: #64748b; }
+  :host { --ls-garbage: #ec4899; --ls-template: #3b82f6; --ls-state: #f59e0b; --ls-automation: #10b981; --ls-own: #8b5cf6; --ls-unseen: #94a3b8; --ls-root: #64748b; }
+  /* A menu is never see-through, though a theme's cards may be: the card's
+     colour over the page's. */
+  :host { --ls-solid: linear-gradient(var(--card-background-color, #fff), var(--card-background-color, #fff)), var(--primary-background-color, #fff); }
   .part-template { background: var(--ls-template); }
   .part-state { background: var(--ls-state); }
   .part-automation { background: var(--ls-automation); }
+  .part-garbage { background: var(--ls-garbage); }
   .part-own { background: var(--ls-own); }
   .part-root { background: var(--ls-root); }
   .part-unseen { background: repeating-linear-gradient(135deg, var(--ls-unseen) 0 3px, transparent 3px 6px); }
@@ -747,12 +757,20 @@ const STYLE = `
   td.time { white-space: nowrap; }
   .tag { font-size: 12px; color: var(--secondary-text-color); margin-left: 6px; }
   .muted { color: var(--secondary-text-color); padding: 8px 10px 16px; margin: 0; }
+  td .muted { padding: 0; }
   td.startonly { color: var(--secondary-text-color); }
   .list { overflow-x: auto; }
   @media (max-width: 600px) {
     .body { padding: 12px; }
     th, td { padding: 8px 10px; }
     .figure .value { font-size: 24px; }
+    /* On a phone, what was running goes under its time and length, not
+       off the side. */
+    table.stalls, table.stalls thead, table.stalls tbody { display: block; }
+    table.stalls tr { display: grid; grid-template-columns: 1fr auto; border-bottom: 1px solid var(--divider-color); }
+    table.stalls tr > * { border-bottom: 0; }
+    table.stalls tr > :nth-child(3) { grid-column: 1 / -1; padding-top: 0; overflow-wrap: anywhere; }
+    table.stalls thead tr > :nth-child(3) { display: none; }
   }
 `;
 
@@ -1150,7 +1168,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"),
         el("td", { class: "split" }, this._splitCell(row)));
     });
-    const swatch = { template: "var(--ls-template)", state: "var(--ls-state)", automation: "var(--ls-automation)", own: "var(--ls-own)", "not attributed": "var(--ls-unseen)" };
+    const swatch = { template: "var(--ls-template)", state: "var(--ls-state)", automation: "var(--ls-automation)", "garbage collection": "var(--ls-garbage)", own: "var(--ls-own)", "not attributed": "var(--ls-unseen)" };
     const legend = el("p", { class: "legend" }, el("span", { class: "lead" }, "Where the time went:"),
       ...SPLIT_PARTS.map(([key, words]) => {
         const item = el("span", {}, words[0].toUpperCase() + words.slice(1));
@@ -1166,7 +1184,8 @@ class LatencySentinelPanel extends HTMLElement {
   }
 
   // Where a cause's time went (rule DASH-13): templates, states saved,
-  // its own code and time not attributed, from its stalls with steps
+  // automations and scripts, Python's garbage collection, its own code
+  // and time not attributed, from its stalls with steps
   // recorded; how many those were when not all.
   _splitCell(row) {
     const split = row.split;
@@ -1178,7 +1197,7 @@ class LatencySentinelPanel extends HTMLElement {
     for (const [key, name] of SPLIT_PARTS) {
       const share = ((split[key] || 0) / whole) * 100;
       if (share <= 0) continue;
-      const piece = el("div", { class: `part-${key === "not attributed" ? "unseen" : key}`, title: `${name}: ${Math.round(share)}%` });
+      const piece = el("div", { class: `part-${SPLIT_CLASS[key] || key}`, title: `${name}: ${Math.round(share)}%` });
       piece.style.width = `${share}%`;
       bar.append(piece);
       if (share >= 5) words.push(`${name} ${Math.round(share)}%`);
@@ -1262,7 +1281,7 @@ class LatencySentinelPanel extends HTMLElement {
     const summary = el("p", { class: "summary" },
       `Busiest hour: ${busyDay}${hourName(busyHour)}, ${fmtSeconds(busy.held)} held up in ${plural(busy.stalls, "stall", "stalls")}.`);
     const key = chart.classList.contains("chart")
-      ? "Each column is one hour, as high as the time Home Assistant was held up. The lighter part is stalls while Home Assistant started."
+      ? "Each column is one hour, as high as the time Home Assistant was held up. The fainter part is stalls while Home Assistant started."
       : "Each square is one hour; the darker, the longer Home Assistant was held up. Press a day to see it alone.";
     this._when.replaceChildren(title, summary, chart, el("p", { class: "note" }, key));
   }
@@ -1423,7 +1442,7 @@ class LatencySentinelPanel extends HTMLElement {
     for (const run of shown) {
       const open = this._autosOpen.has(run.started + run.name);
       const what = [
-        run.delayed_by.length ? `held up by ${run.delayed_by.join(", ")}` : "",
+        run.delayed_by.length ? `held up by ${run.delayed_by.map((by) => (by === "Many sources" ? "many sources" : by)).join(", ")}` : "",
         run.delaying.length ? `holding up ${run.delaying.join(", ")}` : "",
       ].filter(Boolean).join("; ");
       rows.push(el("tr", { class: open ? "run open" : "run" },
@@ -1471,7 +1490,7 @@ class LatencySentinelPanel extends HTMLElement {
     const steps = (list, depth) => list.flatMap((step) => [
       el("div", { class: "step", style: `margin-left:${depth * 24}px` },
         el("span", { class: "steptime" }, `${step.at_most ? "at most " : ""}${fmtRun(step.seconds)}`),
-        el("span", {}, step.kind === "step" ? "A step" : step.kind), el("span", { class: "tag" }, step.path)),
+        el("span", {}, step.kind === "step" ? "A step" : step.kind === "condition" ? "A condition" : step.kind), el("span", { class: "tag" }, step.path)),
       ...(step.inside ? steps([step.inside], depth + 1) : []),
     ]);
     return el("div", { class: "parts" },
@@ -2240,12 +2259,12 @@ class LatencySentinelPanel extends HTMLElement {
     const heading = el("h3", { class: "section" }, "Each Step Inside It", " ", wikiLink(OUTLINE_HELP, "What the rows mean \u2197"));
     const outline = stall.outline;
     if (!outline || !outline.steps || !outline.steps.length) {
-      return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall. Nothing inside it held Home Assistant for 1 ms or more by saving a state, rendering a template or running an automation or script step, or the outline was off, had given way to the budget, or was not yet kept when it happened.")];
+      return [heading, el("p", { class: "muted" }, "No steps were recorded for this stall. Nothing inside it held Home Assistant for 1 ms or more in all by saving a state, rendering a template or running an automation or script step, or the outline was off, had given way to the budget, or was not yet kept when it happened.")];
     }
     const sampled = outline.mode === "sampled";
     const note = sampled
       ? "What Home Assistant was running was read every 10 ms while it was held, so each time is to within 10 ms. \u201cNot attributed\u201d is the time before the stall was first seen."
-      : "Every state saved, template rendered, automation set off and script step that held Home Assistant for 1 ms or more, in the order they ran, each under the step that called it. An automation's actions run on their own, so each script step is named with its automation, not drawn under it.";
+      : "Each state saved, template rendered, automation set off and script step that held Home Assistant for 1 ms or more, the 40 longest, in the order they ran, each under the step that called it. The rest are added up in the rows that say how many more. An automation's actions run on their own, so each script step is named with its automation, not drawn under it.";
     const rows = [{ depth: 0, kind: "root", label: [stall.cause], seconds: stall.seconds }];
     for (const step of outline.steps) {
       const id = step.id ? el("span", { class: "tag" }, step.id) : null;
@@ -2255,12 +2274,21 @@ class LatencySentinelPanel extends HTMLElement {
         template: [`Template rendered for ${name}`, id],
         automation: [`Automation set off: ${name}`, id],
         "script step": [`Script step: ${name}`],
+        "garbage collection": ["Python's garbage collection"],
         "not attributed": ["Not attributed"],
       }[step.kind] || [name, id];
-      rows.push({ depth: step.depth + 1, kind: step.kind, label, seconds: step.seconds });
+      // The steps not listed one by one, by number and kind.
+      const more = step.more ? [`${thousands(step.more)} more: ${{
+        state: "states saved",
+        template: "templates rendered",
+        automation: "automations set off",
+        "script step": "script steps",
+        "garbage collection": "garbage collections",
+      }[step.kind] || step.kind}`] : null;
+      rows.push({ depth: step.depth + 1, kind: step.kind, label: more || label, seconds: step.seconds });
     }
     if (outline.own_seconds >= 0.001) rows.push({ depth: 1, kind: "own", label: ["Its own code"], seconds: outline.own_seconds });
-    const part = { root: "root", state: "state", template: "template", automation: "automation", "script step": "automation", own: "own", "not attributed": "unseen" };
+    const part = { root: "root", state: "state", template: "template", automation: "automation", "script step": "automation", "garbage collection": "garbage", own: "own", "not attributed": "unseen" };
     const deepest = Math.max(...rows.map((row) => row.depth));
     const width = OUTLINE_LEFT + deepest * OUTLINE_INDENT + 8;
     const lines = svgEl("svg", { class: "lines", width: String(width), height: String(rows.length * OUTLINE_ROW), "aria-hidden": "true" });
@@ -2966,7 +2994,7 @@ class LatencySentinelPanel extends HTMLElement {
         ...GROUPS.filter((g) => present.has(g.key)).map((g) => el("span", { class: `g-${g.key}` }, g.label)))
       : null;
     const table = visible.length || !filtering
-      ? el("table", {},
+      ? el("table", { class: "stalls" },
         el("thead", {}, el("tr", {}, this._sortHeading("ended", "Ended", false),
           this._sortHeading("seconds", "Length", true), el("th", {}, "What Was Running"))),
         el("tbody", {}, body))
