@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.0.9 (2026-12-23)
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -947,17 +947,28 @@ TEMPLATED_ACTION = "templated action"
 def step_kind(config: dict[str, Any], path: str) -> str:
     """What a step in the trace was, read from the automation's own
     configuration: a wait on purpose, a command, a group of other steps,
-    a condition it looked at, or another step (rule AUTO-04)."""
+    a condition it looked at, or another step. Home Assistant's trace
+    counts the lists and sequences it puts around a step written without
+    them, so those are allowed for (rule AUTO-04)."""
     if path.split("/")[-2:-1] in (["condition"], ["conditions"]):
         return "condition"
     node: Any = config.get("actions", config.get("action", config.get("sequence")))
-    for part in path.split("/")[1:]:
+    parts = path.split("/")
+    for at, part in enumerate(parts[1:], 1):
+        if isinstance(node, dict) and part.isdigit():
+            # One step written without a list: Home Assistant makes the list.
+            node = [node]
         if isinstance(node, list):
             if not part.isdigit() or int(part) >= len(node):
                 return "step"
             node = node[int(part)]
         elif isinstance(node, dict):
-            node = node.get(part, node.get(f"{part}s"))
+            if part == "sequence" and part not in node and parts[at - 2] == "parallel":
+                # A branch of `parallel` written as a step on its own: Home
+                # Assistant puts it in a sequence.
+                node = [node]
+            else:
+                node = node.get(part, node.get(f"{part}s"))
         else:
             return "step"
     if isinstance(node, list):
