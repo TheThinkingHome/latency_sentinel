@@ -2,7 +2,7 @@
 
 Each Latest release of Latency Sentinel is listed here, newest first. Pre-releases are on the [releases page](https://github.com/TheThinkingHome/latency_sentinel/releases).
 
-## [0.0.9](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.9), December 22, 2026
+## [0.0.9](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.9), December 23, 2026
 
 Each stall now shows the steps that ran inside it. Details draws them as an outline, each step under the one that called it and joined to it by a line, with its time in milliseconds: each state saved, template rendered, automation set off and script step, Python's garbage collection, and the integration's own code. Causes splits each cause's time the same way. When Latency Sentinel needs to save processor time, it gives up what saves the most first; the steps can be sampled instead of timed, and "Stall outline" in Keep at Full Detail decides how long they are kept. Alert floors work at both ends, as Device Sentinel's freeze window does, from four new delta settings; time spent speaking is left out of an automation's own time; and Slow Updates says how slow. The Automations and Devices tabs gain Find and sortable headings, a command's line links to its device and its automation, the figures at the top of Stalls open what they count, each tab links to its wiki page, and a restart on a busy house reads today back far faster. A run counts as held up only when a stall held it for a hundredth of a second or more, the database is tidied once a week, and from this version on, going back to an older version keeps your history.
 
