@@ -13,9 +13,21 @@ These houses are wanted most:
 
 ## Report a Slow Moment
 
-When something in your house is slow, note the time it happened, as closely as you can. The time is how a slow moment is found in Latency Sentinel's record. Then open a [bug report](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose) with the time, what was slow, and what you expected.
+When something in your house is slow, note the time it happened, as closely as you can. The time is how a slow moment is found in Latency Sentinel's record. Then open a [bug report](https://github.com/TheThinkingHome/latency_sentinel/issues/new/choose) with the time, what was slow, and what you expected, and attach your diagnostics download:
 
-A diagnostics download names your devices and areas. Send it to the maintainer directly, never on a public issue.
+1. Go to **Settings > Devices and Services > Latency Sentinel**.
+2. Open the three dots and choose **Download diagnostics**. The file covers the current day, so download it before midnight.
+3. If you also run Device Sentinel, attach its download too. Together they show both sides of a slow command.
+
+Nothing leaves your system unless you attach it yourself. Latency Sentinel sends nothing anywhere.
+
+## What's in the File
+
+Before you attach the file, open it in a text editor and read it. Here is what to expect.
+
+**Never included:** passwords, tokens or other credentials, your home network addresses, the text of your templates, or the values an automation or a command carried.
+
+**Included:** the names of your devices, entities, automations, scripts and integrations, the times things ran and how long they took, the speakers you chose for alerts, your time zone, and Home Assistant's own list of the custom integrations you run. Names are included because a name is how a slow moment is traced to what caused it.
 
 ## Tell Me What You Think
 
