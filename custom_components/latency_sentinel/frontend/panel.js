@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.0.9 (2026-12-22)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.0 (2026-12-23)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -1384,7 +1384,8 @@ class LatencySentinelPanel extends HTMLElement {
       return;
     }
     const summary = el("p", { class: "summary" },
-      `${thousands(reply.runs_total)} runs, ${thousands(reply.stalled_runs)} held up by a stall or holding others up.`);
+      `${thousands(reply.runs_total)} runs, ${thousands(reply.stalled_runs)} held up by a stall or holding others up${
+        reply.queued_runs ? `, ${thousands(reply.queued_runs)} held up by ${reply.queued_runs === 1 ? "its" : "their"} own previous run` : ""}.`);
     const notes = untimed ? [untimed] : [];
     if (reply.automation_timing === "paused" || reply.automation_timing === "stalled runs only") {
       notes.push(el("p", { class: "note" }, reply.automation_timing === "paused"
@@ -1444,6 +1445,7 @@ class LatencySentinelPanel extends HTMLElement {
       const what = [
         run.delayed_by.length ? `held up by ${run.delayed_by.map((by) => (by === "Many sources" ? "many sources" : by)).join(", ")}` : "",
         run.delaying.length ? `holding up ${run.delaying.join(", ")}` : "",
+        run.queued_seconds ? `waited ${fmtRun(run.queued_seconds)} for its own previous run` : "",
       ].filter(Boolean).join("; ");
       rows.push(el("tr", { class: open ? "run open" : "run" },
         el("td", { class: "time" }, el("button", { class: "opener", type: "button", "aria-expanded": String(open), onclick: () => {
@@ -1490,7 +1492,9 @@ class LatencySentinelPanel extends HTMLElement {
     const steps = (list, depth) => list.flatMap((step) => [
       el("div", { class: "step", style: `margin-left:${depth * 24}px` },
         el("span", { class: "steptime" }, `${step.at_most ? "at most " : ""}${fmtRun(step.seconds)}`),
-        el("span", {}, step.kind === "step" ? "A step" : step.kind === "condition" ? "A condition" : step.kind), el("span", { class: "tag" }, step.path)),
+        el("span", {}, step.kind === "step" ? "A step" : step.kind === "condition" ? "A condition"
+          : step.kind === "queued" ? "Waiting for its own previous run" : step.kind),
+        step.path ? el("span", { class: "tag" }, step.path) : null),
       ...(step.inside ? steps([step.inside], depth + 1) : []),
     ]);
     return el("div", { class: "parts" },
@@ -1499,7 +1503,8 @@ class LatencySentinelPanel extends HTMLElement {
         // not be read (rule AUTO-10).
         stage("Trigger to start", run.stages.trigger_to_start, run.stages.trigger_to_start_at_most),
         stage("Conditions", run.stages.conditions),
-        stage("Actions", run.stages.actions), stage("Waiting on purpose", run.stages.waiting_on_purpose)),
+        stage("Actions", run.stages.actions), stage("Waiting on purpose", run.stages.waiting_on_purpose),
+        run.stages.waiting_for_its_previous_run ? stage("Waiting for its own previous run", run.stages.waiting_for_its_previous_run) : null),
       run.slowest_steps.length ? el("div", { class: "steps" }, el("div", { class: "label" }, "Slowest Steps"), ...steps(run.slowest_steps, 0)) : null,
       // What set it off, and each stall that held it: at which step,
       // whose, on what and why (rule AUTO-11).
