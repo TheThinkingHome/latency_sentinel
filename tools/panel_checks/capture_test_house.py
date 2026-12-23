@@ -172,7 +172,8 @@ def _fill(hass: HomeAssistant, watch) -> None:
     sampled = [(0, "not attributed", None, 0.1), (0, "state", "geo_location.quake_1", 0.6),
                (1, "template", "a template trigger", 0.5), (0, "automation", "automation.quake_alert", 0.05),
                (0, "script step", "Quake alert, step 2: notify.mobile_app_phone", 0.1),
-               (1, "state", "sensor.quakes_nearby", 0.0022)]
+               (1, "state", "sensor.quakes_nearby", 0.0022), (0, "garbage collection", None, 0.05),
+               (0, "more: state", "1204", 0.03)]
     outlines = {1.42: (timed, "timed"), 0.996: (sampled, "sampled")}
     for seconds, cause in (
         (0.21, _cause("hue", "aiohue")),

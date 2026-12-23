@@ -386,12 +386,36 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   check("A trigger's template by its kind", text(orows[3].querySelector(".olabel")) === "Template rendered for a template trigger");
   check("A step of a few milliseconds to a tenth of one", text(orows[6].querySelector(".num")) === "2.2 ms", text(orows[6]));
   const partCss = [...root.querySelectorAll("style")].map((node) => node.textContent).join("\n");
-  const partColours = ["template", "state", "automation", "own", "unseen"].map((part) => (partCss.match(new RegExp(`--ls-${part}: (#[0-9a-f]{6})`)) || [])[1]);
-  check("The parts' own colours, none from the theme and no two the same", partColours.every(Boolean) && new Set(partColours).size === 5
+  const partColours = ["template", "state", "automation", "garbage", "own", "unseen"].map((part) => (partCss.match(new RegExp(`--ls-${part}: (#[0-9a-f]{6})`)) || [])[1]);
+  check("The parts' own colours, none from the theme and no two the same", partColours.every(Boolean) && new Set(partColours).size === 6
     && !/\.part-(template|state) \{ background: var\(--(primary|accent)-color/.test(partCss), partColours);
   check("An automation by its name, a script step with its automation", text(orows[4].querySelector(".olabel")) === "Automation set off: Quake alertautomation.quake_alert"
     && text(orows[5].querySelector(".olabel")) === "Script step: Quake alert, step 2: notify.mobile_app_phone"
     && orows[5].querySelector(".obar > div").className === "part-automation", [4, 5].map((i) => text(orows[i])));
+  check("Python's garbage collection a row of its own", text(orows[7].querySelector(".olabel")) === "Python's garbage collection"
+    && orows[7].querySelector(".obar > div").className === "part-garbage", text(orows[7]));
+  check("The steps not listed in one row: how many, of what", text(orows[8].querySelector(".olabel")) === "1,204 more: states saved"
+    && text(orows[8].querySelector(".num")) === "30 ms" && orows[8].querySelector(".obar > div").className === "part-state", text(orows[8]));
+  console.log("How it looks");
+  check("Back and Forward are not laid out as a run's steps are", !/^\s*\.step \{/m.test(partCss) && partCss.includes(".steps .step {"));
+  check("A menu is never see-through", (partCss.match(/background: var\(--ls-solid\)/g) || []).length === 2 && partCss.includes("var(--primary-background-color, #fff); }"));
+  check("Words in a table's cell sit where its numbers do", partCss.includes("td .muted { padding: 0; }"));
+  check("Details' facts end with no half a line", partCss.includes("table.kv tr:last-child th { border-bottom: 0; }"));
+  check("On a phone what was running goes under its time", /max-width: 600px[\s\S]*table\.stalls tr > :nth-child\(3\) \{ grid-column: 1 \/ -1/.test(partCss));
+  ({ root } = await open("full"));
+  check("The stalls' own table", root.querySelector("table.stalls tbody td.num") !== null);
+  ({ root } = await open("full", { route: at("/causes"), change: { today: (r) => { r.stalls = 3239; } } }));
+  check("Thousands with their comma on Causes, as on Stalls", text(root.querySelector(".causes .summary")).startsWith("Today: 3,239 stalls,"), text(root.querySelector(".causes .summary")));
+  ({ root } = await open("full", { route: at("/automations"), change: { automations: (r) => {
+    r.runs[0].delayed_by = ["Many sources"];
+    r.runs[0].slowest_steps[1] = { ...r.runs[0].slowest_steps[1], kind: "condition", path: "action/0/if/condition/0" };
+  } } }));
+  await settle();
+  const manyRun = root.querySelector(".autos tr.run");
+  check("Held up by many sources, no capital in mid-sentence", text(manyRun).includes("held up by many sources"), text(manyRun));
+  manyRun.querySelector("button.opener").click();
+  await settle();
+  check("A condition called one", text(root.querySelector(".autos tr.runparts")).includes("A condition"), text(root.querySelector(".autos tr.runparts")));
   root = await stallOf("0.49 s");
   check("A stall with no steps recorded: said", root.querySelector(".details .outline") === null
     && text(root.querySelector(".details")).includes("No steps were recorded for this stall."));

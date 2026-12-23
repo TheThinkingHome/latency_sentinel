@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_causes.js, Version: 0.0.9 (2026-12-21)
+// File: tools/panel_checks/check_causes.js, Version: 0.0.9 (2026-12-22)
 // Panel checks: Causes (rule DASH-13). Each cause in the
 // period with its stalls, those while starting, its time held up and its
 // share of it, its longest and typical stall, largest share first. The
@@ -60,14 +60,15 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
     const pieces = [...cell.querySelectorAll(".splitbar > div")];
     const widths = pieces.map((p) => parseFloat(p.style.width));
     check("Its time split into parts that make the whole", pieces.length >= 3 && Math.abs(widths.reduce((a, b) => a + b, 0) - 100) < 0.5, widths);
+    check("Python's garbage collection a part of its own", pieces.some((p) => p.className === "part-garbage"), pieces.map((p) => p.className));
     check("Templates first, as the legend lists them", pieces[0].className === "part-template", pieces.map((p) => p.className));
     const row = today.by_cause[splitAt];
-    check("In words, with how many of its stalls when not all", /^Templates \d+%, states saved \d+%, automations and scripts \d+%, its own code \d+%(, not attributed \d+%)?; from 2 of \d+ stalls$/.test(text(cell.querySelector(".words")))
+    check("In words, with how many of its stalls when not all", /^Templates \d+%, states saved \d+%, automations and scripts \d+%, (garbage collection \d+%, )?its own code \d+%(, not attributed \d+%)?; from 2 of \d+ stalls$/.test(text(cell.querySelector(".words")))
       && row.split.stalls < row.stalls, text(cell.querySelector(".words")));
   }
   const without = today.by_cause.findIndex((row) => !row.split && row.stalls);
   check("A cause with no steps recorded: said", without >= 0 && text(list[without].querySelector("td.split")) === "No steps recorded");
-  check("A legend for the parts", text(root.querySelector(".causes .legend")) === "Where the time went:TemplatesStates savedAutomations and scriptsIts own codeNot attributed", text(root.querySelector(".causes .legend")));
+  check("A legend for the parts", text(root.querySelector(".causes .legend")) === "Where the time went:TemplatesStates savedAutomations and scriptsGarbage collectionIts own codeNot attributed", text(root.querySelector(".causes .legend")));
   check("Nothing raised", opened.errors.length === 0, opened.errors);
 
   console.log("The period");

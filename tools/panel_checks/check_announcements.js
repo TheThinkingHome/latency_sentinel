@@ -40,6 +40,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   check("Separate thresholds for event and voice", eventOver.value === "1" && voiceOver.value === "3", [eventOver.value, voiceOver.value]);
   check("Yesterday's counts beside each, out of the times judged", /^1 of \d[\d,]* as events0 of \d[\d,]* spoken$/.test(text(stalled.children[3])), text(stalled.children[3]));
   const failing = rows.find((r) => text(r.children[0]).startsWith("Slow Updates"));
+  check("Slow Updates: what makes one slow", text(failing.children[0]).includes("takes longer than the time between its updates"), text(failing.children[0]));
   check("A kind with no threshold counts in the same words, with no total", /^\d+ as events\d+ spoken$/.test(text(rows[rows.length - 1].children[3])), text(rows[rows.length - 1].children[3]));
   check("A kind with no threshold says when", text(failing.children[1]).includes("when it starts and ends") && !failing.querySelector('input[type="number"]'));
   // Back to the usual pace is an event, never said aloud (rule NOTE-08).
