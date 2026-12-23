@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_outline.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_outline.py, Version: 0.0.9 (2026-12-22)
 
 """The stall outline, timed: the state saved and the template rendered
 inside a stall, each named and timed, names only, kept with the stall
@@ -25,7 +25,18 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.latency_sentinel.const import DOMAIN, NAME
 from custom_components.latency_sentinel.database import FILE, FOLDER, LAYOUT_VERSION
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
-from custom_components.latency_sentinel.outline import AUTOMATION, SCRIPT_STEP, STATE, TEMPLATE
+from custom_components.latency_sentinel.outline import (
+    AUTOMATION,
+    GARBAGE,
+    MORE,
+    SCRIPT_STEP,
+    STATE,
+    STEPS_KEPT,
+    TEMPLATE,
+    UNSEEN,
+    Steps,
+    sampled_outline,
+)
 
 HOLD_SECONDS = 0.15
 
@@ -380,3 +391,131 @@ async def test_a_sampled_stack_names_the_script_step_it_is_in(hass: HomeAssistan
     hass.bus.async_fire("porch")
     await hass.async_block_till_done()
     assert seen and (SCRIPT_STEP, "Porch look, step 1: ls_test.look") in seen[0], seen
+
+
+# ------------------------------------------- many steps, counted and quick
+
+
+def _burst(steps, number: int, seconds: float) -> float:
+    """Many states saved one after another; when the last one ended."""
+    at = 1000.0
+    for index in range(number):
+        steps._hold(at, at + seconds, 0, STATE, f"sensor.meter_{index}")
+        at += seconds
+    return at
+
+
+def test_the_steps_past_the_longest_listed_are_counted_and_timed_in_one_row() -> None:
+    """150 states of 2 ms: 40 listed by name, the rest in one row, so
+    none of their time is called the integration's own code (rule
+    CAUSE-11)."""
+    steps = Steps()
+    ended = _burst(steps, 150, 0.002)
+    outline = steps.outline(999.8, ended, 0.3, 0.1)
+    assert outline is not None
+    assert len(outline) == 41
+    assert outline[-1] == (0, MORE + STATE, "110", 0.22)
+    assert abs(sum(row[3] for row in outline) - 0.3) < 0.002
+
+
+async def test_steps_under_a_millisecond_are_counted_together(hass: HomeAssistant, loaded_entry) -> None:
+    """Hundreds of states saved in a third of a millisecond each hold
+    Home Assistant together: one row says how many and how long."""
+    watch = loaded_entry.runtime_data
+
+    @callback
+    def listen(_event) -> None:
+        until = time.perf_counter() + 0.0003
+        while time.perf_counter() < until:
+            pass
+
+    await asyncio.sleep(0.3)
+    hass.bus.async_listen("state_changed", listen)
+    began = time.monotonic()
+    for index in range(300):
+        hass.states.async_set(f"sensor.meter_{index}", "1")
+    seconds = time.monotonic() - began
+    outline = watch.steps.outline(time.monotonic() - seconds - 0.2, time.monotonic(), seconds, 0.1)
+    assert outline is not None
+    more = {row[1]: row for row in outline if row[1].startswith(MORE)}
+    listed = sum(1 for row in outline if row[1] == STATE)
+    assert int(more[MORE + STATE][2]) + listed >= 300
+    assert sum(row[3] for row in outline) > seconds * 0.9
+    assert sum(row[3] for row in outline) <= seconds + 0.001
+
+
+def test_a_long_stall_of_many_steps_is_worked_out_at_once() -> None:
+    """Working out an outline runs on the event loop, so it must never be
+    a stall of its own: a minute of samples, each different, and more
+    timed steps than are kept."""
+    steps = Steps()
+    ended = _burst(steps, STEPS_KEPT + 2000, 0.0012)
+    began = time.thread_time()
+    outline = steps.outline(999.8, ended, ended - 1000.0, 0.1)
+    timed = time.thread_time() - began
+    samples = [(0.01, ((STATE, f"sensor.a{i}"), (TEMPLATE, f"sensor.b{i}"))) for i in range(6000)]
+    began = time.thread_time()
+    sampled = sampled_outline(samples, 60.0)
+    assert timed < 0.05
+    assert time.thread_time() - began < 0.1
+    # Those let go, for want of room, are still counted.
+    assert outline is not None and sampled is not None
+    assert outline[-1][:3] == (0, MORE + STATE, str(STEPS_KEPT + 2000 - 40))
+    assert abs(sum(row[3] for row in outline) - (ended - 1000.0)) < 0.01
+    assert sampled[-1][:3] == (0, MORE + STATE, str(6000 - 20))
+
+
+def test_a_step_listed_has_the_step_it_ran_in_listed_too() -> None:
+    steps = Steps()
+    at = 1000.0
+    for index in range(60):
+        taken = 0.002 + index * 0.001
+        steps._hold(at + 0.0001, at + taken - 0.0001, 1, TEMPLATE, f"sensor.t{index}")
+        steps._hold(at, at + taken, 0, STATE, f"sensor.s{index}")
+        at += taken
+    outline = steps.outline(999.8, at, at - 1000.0, 0.1)
+    assert outline is not None
+    assert [row[0] for row in outline[:-1]] == [0, 1] * 20
+    assert outline[0][2] == "sensor.s40"
+    assert outline[-1][:3] == (0, MORE + STATE, "40")
+
+
+async def test_garbage_collection_on_the_loop_is_a_step_of_its_own(hass: HomeAssistant, loaded_entry) -> None:
+    """Python's garbage collection inside a stall is no integration's own
+    work: it is a step where it ran, under the state being saved; one on
+    another thread is not the loop's (rule CAUSE-11)."""
+    watch = loaded_entry.runtime_data
+    clock = watch.watchdog.cleanups
+
+    @callback
+    def collect(_event) -> None:
+        clock("start", {"generation": 2})
+        time.sleep(0.03)
+        clock("stop", {"generation": 2})
+
+    hass.bus.async_listen("state_changed", collect)
+    watch.steps.kept.clear()
+    began = time.monotonic()
+    hass.states.async_set("sensor.meter", "1")
+    seconds = time.monotonic() - began
+    outline = watch.steps.outline(began - 0.2, time.monotonic(), seconds, 0.1)
+    assert [row[:3] for row in outline if row[3] >= 0.02] == [(0, STATE, "sensor.meter"), (1, GARBAGE, None)]
+    watch.steps.kept.clear()
+    await hass.async_add_executor_job(collect, None)
+    assert not [step for step in watch.steps.kept if step[3] == GARBAGE]
+
+
+def test_a_sampled_outline_says_garbage_collection_apart_from_what_was_not_seen() -> None:
+    """No sample is taken while Python collects garbage, so its time is
+    known only from Python's own report."""
+    samples = [(0.01, ((STATE, "sensor.boiler_tank"),))] * 5
+    assert sampled_outline(samples, 0.4, 0.25) == [
+        (0, UNSEEN, None, 0.1), (0, GARBAGE, None, 0.25), (0, STATE, "sensor.boiler_tank", 0.05)]
+
+
+def test_a_damaged_outline_in_the_file_is_left_out() -> None:
+    from custom_components.latency_sentinel.database import _outline_from  # noqa: PLC0415
+
+    assert _outline_from('[[0, "state", 5, 0.1], [0, "state", "a.b", "x"], [0, "state", "a.b", 0.1]]') == (
+        [[0, "state", "a.b", 0.1]], "timed")
+    assert _outline_from('[[0, "state", "a.b", "x"]]') == (None, None)

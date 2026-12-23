@@ -1348,7 +1348,10 @@ async def test_causes_say_where_each_causes_time_went(hass: HomeAssistant, loade
     client = await hass_ws_client(hass)
     today = (await _period(client))["result"]
     split = {today["causes"][row["cause"]]["name"]: row["split"] for row in today["by_cause"]}
-    assert split["Philips Hue"] == {"stalls": 2, "template": 0.6, "state": 0.2, "automation": 0.0, "not attributed": 0.1, "own": 0.6}
+    assert split["Philips Hue"] == {
+        "stalls": 2, "template": 0.6, "state": 0.2, "automation": 0.0, "garbage collection": 0.0,
+        "not attributed": 0.1, "own": 0.6,
+    }
     assert split["Not known"] is None
     # The same once the stalls are written to the file: a written stall
     # keeps its steps.
@@ -1400,3 +1403,27 @@ async def test_the_figures_name_the_longest_stall_and_the_stalls_that_held_what_
     assert today["longest_at"] == ms(newest) != ms(first)
     assert ms(newest) in today["felt"]["stalls"] and ms(first) in today["felt"]["stalls"]
     assert ms(other) not in today["felt"]["stalls"], "held by another cause"
+
+
+def test_garbage_collection_and_the_steps_not_listed_are_never_the_causes_own_code(hass: HomeAssistant) -> None:
+    """Garbage collection is a part of its own wherever it ran, and the
+    rows that add up the steps not listed count with their kind (rules
+    CAUSE-11, DASH-13)."""
+    from custom_components.latency_sentinel.figures import outline_shown, outline_split
+
+    outline = [(0, "state", "light.porch", 0.3), (1, "garbage collection", None, 0.2),
+               (0, "garbage collection", None, 0.1), (0, "more: state", "110", 0.22)]
+    split = outline_split(outline, 0.77)
+    assert {part: round(seconds, 4) for part, seconds in split.items() if seconds} == {
+        "state": 0.32, "garbage collection": 0.3, "own": 0.15}
+    shown = outline_shown(hass, outline, "timed", 0.77)
+    assert shown["steps"][-1] == {
+        "depth": 0, "kind": "state", "name": None, "id": None, "seconds": 0.22, "more": 110}
+    assert shown["own_seconds"] == 0.15
+
+
+def test_a_commands_time_too_short_to_show_is_said_in_the_same_words_as_elsewhere() -> None:
+    from custom_components.latency_sentinel.figures import fmt_part
+
+    assert [fmt_part(seconds) for seconds in (0.0, 0.0049, 0.005, 2.19)] == [
+        "under 0.01 s", "under 0.01 s", "0.01 s", "2.19 s"]

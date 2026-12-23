@@ -2,11 +2,11 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_database.py, Version: 0.0.9 (2026-12-22)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
-(rules STOR-03 to STOR-12)."""
+(rules STOR-03 to STOR-13)."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from custom_components.latency_sentinel.database import (
     FILE,
     FOLDER,
     LAYOUT_VERSION,
+    READABLE_FROM_KEY,
+    READABLE_FROM_LAYOUT,
     Batch,
     DayRecord,
     StallDatabase,
@@ -835,3 +837,113 @@ async def test_finding_one_stall_reads_only_that_stall(hass: HomeAssistant, monk
     assert found.seconds == 123.0
     assert missing is None
     assert len(decoded) <= 2
+
+
+# ------------------------------------------------ going back a version
+
+
+def _as_a_newer_version_left_it(hass: HomeAssistant, readable_from: int | None) -> None:
+    """The file as a later version might leave it: a newer layout, with a
+    column and a table this one does not know."""
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("ALTER TABLE stalls ADD COLUMN mood TEXT NOT NULL DEFAULT 'unknown'")
+        connection.execute("ALTER TABLE automation_runs ADD COLUMN mood TEXT")
+        connection.execute("CREATE TABLE moods (id INTEGER PRIMARY KEY)")
+        connection.execute("UPDATE stalls SET mood = 'calm'")
+        connection.execute("UPDATE meta SET value = ? WHERE key = 'layout'", (str(LAYOUT_VERSION + 3),))
+        connection.execute("DELETE FROM meta WHERE key = ?", (READABLE_FROM_KEY,))
+        if readable_from is not None:
+            connection.execute("INSERT INTO meta VALUES (?, ?)", (READABLE_FROM_KEY, str(readable_from)))
+    connection.close()
+
+
+async def test_going_back_a_version_keeps_the_history(hass: HomeAssistant, loaded_entry) -> None:
+    """A newer version's file that says this one can use it is used as it
+    is: the history is there, new stalls go beside it, and its own layout
+    stays for the newer version to find again (rule STOR-10)."""
+    loaded_entry.runtime_data.record_stall(0.3, SLOW)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _as_a_newer_version_left_it(hass, LAYOUT_VERSION)
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    watch = loaded_entry.runtime_data
+    assert [stall.seconds for stall in watch.today_stalls] == [0.3]
+    watch.record_stall(0.4, SLOW)
+    await watch.async_write()
+    assert list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*")) == []
+    assert _rows(hass, "SELECT seconds, mood FROM stalls ORDER BY id") == [(0.3, "calm"), (0.4, "unknown")]
+    assert _rows(hass, "SELECT value FROM meta WHERE key = 'layout'") == [(str(LAYOUT_VERSION + 3),)]
+    assert _rows(hass, f"SELECT value FROM meta WHERE key = '{READABLE_FROM_KEY}'") == [(str(LAYOUT_VERSION),)]
+
+
+async def test_a_newer_file_this_version_cannot_use_is_still_set_aside(hass: HomeAssistant, loaded_entry) -> None:
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _as_a_newer_version_left_it(hass, LAYOUT_VERSION + 1)
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))) == 1
+
+
+async def test_the_file_says_which_versions_can_use_it(hass: HomeAssistant, loaded_entry) -> None:
+    kept = _rows(hass, f"SELECT value FROM meta WHERE key = '{READABLE_FROM_KEY}'")
+    assert kept == [(str(READABLE_FROM_LAYOUT),)] and READABLE_FROM_LAYOUT <= LAYOUT_VERSION
+
+
+# ------------------------------------------------ put in order each week
+
+
+def _fill_and_empty(hass: HomeAssistant, number: int) -> None:
+    """A busy spell whose records have since been deleted."""
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.executemany(
+            "INSERT INTO events (local_date, at_utc, kind, subject, detail) VALUES (?, ?, ?, ?, ?)",
+            [("2026-01-01", "2026-01-01T00:00:00+00:00", "x", "y", "z" * 200)] * number,
+        )
+        connection.execute("DELETE FROM events WHERE kind = 'x'")
+    connection.close()
+
+
+async def test_a_file_left_mostly_empty_is_made_smaller_once_a_week(hass: HomeAssistant, loaded_entry) -> None:
+    """After a busy spell has aged out its space is given back, and not
+    again until a week has passed (rule STOR-13)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.3, SLOW)
+    await watch.async_write()
+    _fill_and_empty(hass, 5000)
+    big = _file(hass).stat().st_size
+    await watch.database.async_optimise_if_due()
+    assert watch.database.last_optimised["rewritten"] is True
+    assert _file(hass).stat().st_size < big / 3
+    assert _rows(hass, "SELECT seconds FROM stalls") == [(0.3,)]
+    _fill_and_empty(hass, 5000)
+    again = _file(hass).stat().st_size
+    await watch.database.async_optimise_if_due()
+    assert _file(hass).stat().st_size == again
+    week_ago = (dt_util.now().date() - timedelta(days=7)).isoformat()
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("UPDATE meta SET value = ? WHERE key = 'optimised_on'", (week_ago,))
+    connection.close()
+    await watch.database.async_optimise_if_due()
+    assert _file(hass).stat().st_size < again / 3
+    data = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert data["database"]["last_put_in_order"]["bytes_before"] == again
+
+
+async def test_a_file_with_little_empty_is_not_rewritten(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    await watch.database.async_optimise_if_due()
+    assert watch.database.last_optimised["rewritten"] is False
+
+
+async def test_the_file_is_not_put_in_order_during_a_backup(hass: HomeAssistant, loaded_entry) -> None:
+    await backup.async_pre_backup(hass)
+    await loaded_entry.runtime_data.database.async_optimise_if_due()
+    assert loaded_entry.runtime_data.database.last_optimised is None
+    await backup.async_post_backup(hass)
+
+
+async def test_it_is_put_in_order_after_midnight(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    watch._midnight(dt_util.now())
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert watch.database.last_optimised is not None and watch.alerts.normals_from is not None

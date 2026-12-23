@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_budget.py, Version: 0.0.9 (2026-12-21)
+# File: tests/test_budget.py, Version: 0.0.9 (2026-12-22)
 
 """The budget: the cost measured over 15 minutes, the ladder the
 checklist orders, stepping down and back, what each step changes, and
@@ -459,3 +459,68 @@ async def test_a_start_at_full_detail_records_no_step(hass: HomeAssistant, loade
     await hass.async_block_till_done()
     assert loaded_entry.runtime_data.budget.steps_today == []
 
+
+# ---------------------------------------------- what saves the most first
+
+
+def _with_costs(budget: Budget, **per_hour: float) -> None:
+    """Give each kind a cost of so many seconds an hour, on the clock."""
+    watch = budget.watch
+    watch.processor_seconds_by_kind = lambda: {
+        kind: rate * budget.clock.now / 3600 for kind, rate in per_hour.items()
+    }
+    budget.stop()
+    budget.start()
+
+
+def _taken(budget: Budget) -> list[Rung]:
+    return budget.rungs[: budget.level]
+
+
+async def test_automation_timing_goes_before_an_outline_that_costs_almost_nothing(hass: HomeAssistant, budget) -> None:
+    """A busy house: reading runs 20 seconds an hour, the outline half a
+    second. Though the outline is not ticked and automation timing is, the
+    outline waits until the rest have gone (rule BUD-03)."""
+    _with_costs(budget, automations=20.0, outline=0.5, stalls=4.0)
+    _minutes(budget, 15 * 7 + 1, OVER)
+    assert _taken(budget) == [
+        Rung("watching", WATCHING_QUIETER),
+        Rung("automations", AUTOMATIONS_STALLED_ONLY),
+        Rung("automations", AUTOMATIONS_PAUSED),
+        Rung("stalls", 0.15),
+        Rung("stalls", 0.2),
+        Rung("outline", "sampled"),
+        Rung("outline", "off"),
+    ]
+
+
+async def test_an_unticked_kind_worth_giving_up_still_goes_before_a_ticked_one(hass: HomeAssistant, budget) -> None:
+    _with_costs(budget, automations=20.0, outline=3.0, stalls=4.0)
+    _minutes(budget, 15 * 2 + 1, OVER)
+    assert _taken(budget)[1] == Rung("outline", "sampled")
+
+
+async def test_between_two_alike_the_one_that_saves_the_most_goes_first(hass: HomeAssistant, budget) -> None:
+    """Both ticked: looking for stalls less often saves only the looks not
+    made, a third of them, so it goes first only when that is more than
+    automation timing uses."""
+    _with_costs(budget, automations=2.0, outline=0.0, stalls=15.0)
+    _minutes(budget, 15 * 2 + 1, OVER)
+    assert _taken(budget)[1] == Rung("stalls", 0.15)
+    _with_costs(budget, automations=6.0, outline=0.0, stalls=15.0)
+    budget.change(20, ["stalls", "automations", "outline"])
+    _minutes(budget, 15 * 2 + 1, OVER)
+    assert _taken(budget)[1] == Rung("automations", AUTOMATIONS_STALLED_ONLY)
+
+
+async def test_each_step_is_taken_once_and_given_back_in_turn(hass: HomeAssistant, budget) -> None:
+    """Whatever the order, all seven are there, a kind's own steps stay in
+    order, and the last taken is the first given back."""
+    _with_costs(budget, automations=20.0, outline=0.5, stalls=4.0)
+    _minutes(budget, 15 * 8, OVER)
+    taken = _taken(budget)
+    assert budget.level == 7 and sorted(map(str, taken)) == sorted(map(str, ladder(DEFAULT_FULL_DETAIL)))
+    assert [r.setting for r in taken if r.kind == "stalls"] == [0.15, 0.2]
+    assert [r.setting for r in taken if r.kind == "outline"] == ["sampled", "off"]
+    _minutes(budget, 80, UNDER)
+    assert budget.level == 6 and _taken(budget) == taken[:6]

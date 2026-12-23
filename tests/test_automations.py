@@ -795,3 +795,30 @@ async def test_speaking_is_waited_for_and_left_out_of_a_runs_own_time(
     assert [step.kind for step in run.slowest_steps][:1] == ["tts.speak"], "still listed among its steps"
     assert speaks("tts.cloud_say") and speaks("assist_satellite.announce") and speaks("assist_satellite.start_conversation")
     assert not speaks("light.turn_on") and not speaks("notify.mobile_app_phone") and not speaks("media_player.play_media")
+
+
+def test_a_stall_that_only_touched_a_run_did_not_hold_it_up() -> None:
+    """A stall that shared less than a hundredth of a second with a run
+    held it up by nothing anyone could measure, so the run is not one
+    held up (rules AUTO-08, AUTO-11)."""
+    from custom_components.latency_sentinel.automations import AutomationRun, held_during, stalls_during
+    from custom_components.latency_sentinel.cause import Cause
+    from custom_components.latency_sentinel.loop_watch import Stall
+
+    now = dt_util.utcnow()
+    cause = Cause("hue", "aiohue", ("hue/light.py:12 update",), 2)
+    run = AutomationRun("automation.closet", "Closet", now, 0.001, 0.0, 0.006, 0.0, 0.007, None)
+    touching = Stall(now + timedelta(seconds=0.002), 0.62, False, cause)
+    assert stalls_during([touching], run) == ([], []) and held_during([touching], run) == []
+    late = AutomationRun("automation.closet", "Closet", now, 0.3, 0.0, 0.006, 0.0, 0.306, None)
+    assert stalls_during([touching], late) == (["hue"], []) and len(held_during([touching], late)) == 1
+
+
+def test_a_condition_looked_at_is_called_one() -> None:
+    from custom_components.latency_sentinel.automations import step_kind
+
+    config = {"actions": [{"choose": [{"conditions": [{"condition": "state"}], "sequence": [{"delay": 1}]}]}]}
+    assert step_kind(config, "action/0/choose/0/conditions/0") == "condition"
+    assert step_kind(config, "action/1/if/condition/0") == "condition"
+    assert step_kind(config, "condition/0") == "condition"
+    assert step_kind(config, "action/0/choose/0/sequence/0") == "wait"
