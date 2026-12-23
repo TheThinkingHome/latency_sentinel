@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 22 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 23 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
@@ -14,7 +14,7 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 
 **The diagnostics download answers any question about a running Latency Sentinel. Latency Sentinel's own part carries nothing that identifies a household.** It holds: Latency Sentinel's version; the Home Assistant version, install type, processor architecture and Python version; whether monitoring is on and since when; the check interval, the heartbeat and the stall floor; the counts of lateness since monitoring started and for today; today's stalls, each with when it ended, its length, whether Home Assistant was starting, and what it was running; and Latency Sentinel's own cost.
 - **Latency Sentinel's own times are in UTC.**
-- **Home Assistant wraps every diagnostics download with its own details,** including the household's time zone, the host and the custom integrations installed. Latency Sentinel cannot leave them out, so the download is sent to James directly, never attached to a public issue.
+- **Home Assistant wraps every diagnostics download with its own details,** including the household's time zone, the host and the custom integrations installed. Latency Sentinel cannot leave them out. A person reporting a problem attaches the download to their GitHub issue, and is told what it holds first (James, 23 December 2026: "The proper way to send diagnostics is in the github issue.").
 - **What Home Assistant was running is given as file, line and function names,** never the values the code was working on (rule [CAUSE-04](Rulebook__05_CAUSE_Causes.md#cause-04-names-never-values)).
 - **The download does not hold the event loop:** building it only copies numbers already held.
 - **The database:** its size, how many stalls and days it holds, when it was last saved, its version, and how many damaged files were set aside.

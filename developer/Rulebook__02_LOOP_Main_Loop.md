@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 23 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates, commands Home Assistant held and every command kept, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -169,6 +169,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **Never in the way:** the stopwatch changes nothing a command does; errors and a cancelled command pass through unchanged, and its own bookkeeping never raises. It is put in place when monitoring starts and taken away when monitoring stops or Latency Sentinel unloads.
 - **Exact, with a safe fallback:** if the place is not as expected, it is left alone, one message in the log asks the user to report it at the issues page, and everything else is still recorded.
 - **Its own cost, measured on the build machine:** about 2 millionths of a second for each command (1.0 to 2.2 measured on the three Home Assistant versions), nothing between commands; 1,000 commands an hour cost about 0.002 s an hour. Seeing whether a command's own update is running adds nothing measurable to an update. Too small to take a place on the budget's ladder (rule [BUD-03](Rulebook__12_BUD_Budget.md#bud-03-what-is-kept-at-full-detail)).
+- **A run already written still names its command:** the last 50 runs are kept in memory after they go to the file, so a command counted a moment after its run was written keeps its sender.
 
 *Proof:* [`test_commands.py`](../tests/test_commands.py), [`check_views.js`](../tools/panel_checks/check_views.js).
 
