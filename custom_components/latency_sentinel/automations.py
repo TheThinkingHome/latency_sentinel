@@ -947,7 +947,9 @@ TEMPLATED_ACTION = "templated action"
 def step_kind(config: dict[str, Any], path: str) -> str:
     """What a step in the trace was, read from the automation's own
     configuration: a wait on purpose, a command, a group of other steps,
-    or another step (rule AUTO-04)."""
+    a condition it looked at, or another step (rule AUTO-04)."""
+    if path.split("/")[-2:-1] in (["condition"], ["conditions"]):
+        return "condition"
     node: Any = config.get("actions", config.get("action", config.get("sequence")))
     for part in path.split("/")[1:]:
         if isinstance(node, list):
@@ -974,8 +976,8 @@ def step_kind(config: dict[str, Any], path: str) -> str:
     return "step"
 
 
-# A stall that held a run less than this is not named: too short for
-# anyone to notice (rule AUTO-11).
+# A stall that held a run less than this did not hold it up: too short
+# for anyone to notice (rules AUTO-08, AUTO-11).
 HELD_NAMED_SECONDS = 0.01
 
 
@@ -1035,9 +1037,9 @@ def someone_waiting(source: str) -> bool:
 
 def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str], list[str]]:
     """The integrations whose stalls fell in the run's own time, not
-    while it only waited on purpose: those that delayed it, and those the
-    run caused, its own machinery or the integration of a step it was
-    running then (rule AUTO-08)."""
+    while it only waited on purpose: those that delayed it, by a hundredth
+    of a second or more, and those the run caused, its own machinery or
+    the integration of a step it was running then (rule AUTO-08)."""
     began = run.started - timedelta(seconds=run.trigger_seconds or 0.0)
     ended = run.started + timedelta(seconds=run.conditions_seconds + run.actions_seconds)
     delayed_by: list[str] = []
@@ -1057,6 +1059,9 @@ def stalls_during(stalls: Iterable[Stall], run: AutomationRun) -> tuple[list[str
         caused = own_code or any(
             name in domains and start <= stall.ended and end >= stall_began for start, end, domains in run.working
         )
+        # A stall that only touched the run's edge did not hold it up.
+        if not caused and (min(stall.ended, ended) - max(stall_began, began)).total_seconds() < HELD_NAMED_SECONDS:
+            continue
         names = delaying if caused else delayed_by
         if name not in names:
             names.append(name)

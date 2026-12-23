@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.9 (2026-12-22)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -171,6 +171,10 @@ class CleanupClock:
         self._began = 0.0
         self.running: tuple[float, int] | None = None
         self._installed = False
+        # Told of each clearing on the event loop's own thread, for the
+        # stall outline (rule CAUSE-11).
+        self.loop_thread_id = 0
+        self.on_loop: Callable[[float, float], None] | None = None
 
     def __call__(self, phase: str, info: dict) -> None:
         """Python's report: the start or the stop of one clearing. The
@@ -185,6 +189,8 @@ class CleanupClock:
         if ended - self._began >= CLEANUP_KEPT_SECONDS:
             self.long.append((ended, ended - self._began, int(info.get("generation", -1))))
         self.running = None
+        if self.on_loop is not None and threading.get_ident() == self.loop_thread_id:
+            self.on_loop(self._began, ended)
 
     def start(self) -> None:
         """Ask Python for its reports."""
@@ -309,6 +315,7 @@ class Watchdog:
         if self.running:
             return
         self._loop_thread_id = threading.get_ident()
+        self.cleanups.loop_thread_id = self._loop_thread_id
         try:
             self._loop_cpu_clock = time.pthread_getcpuclockid(self._loop_thread_id)
         except (AttributeError, OSError):

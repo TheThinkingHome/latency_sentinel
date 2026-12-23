@@ -56,6 +56,8 @@ from .const import (
     AUTOMATION_REFERENCES,
     CHANGE_COALESCE_SECONDS,
     AUTOMATIONS_PAUSED,
+    DETECTION_AUTOMATIONS,
+    DETECTION_STALLS,
     CONF_AUTOMATION_DELTA_HIGH,
     CONF_AUTOMATION_DELTA_LOW,
     CONF_DEVICE_DELTA_HIGH,
@@ -71,6 +73,7 @@ from .const import (
     LATENESS_RANGE_EDGES,
     LATENESS_RANGE_NAMES,
     LOGGER,
+    OUTLINE_KIND,
     OUTLINE_SAMPLED,
     OUTLINE_TIMED,
     RECORDER_DOCS_URL,
@@ -269,6 +272,7 @@ class LoopWatch:
         # stall's outline (rule CAUSE-11).
         self.steps = Steps()
         self._steps_unreadable_said = False
+        self.watchdog.cleanups.on_loop = self.steps.garbage_collected
         # How the stall outline is kept now: timed, sampled or off, set by
         # the budget and the setting (rules BUD-11, CFG-07).
         self.outline_mode = OUTLINE_TIMED
@@ -658,7 +662,7 @@ class LoopWatch:
             outline = self.steps.outline(now - seconds - 2 * self.watchdog.look, now, seconds, self.watchdog.look)
             mode = OUTLINE_TIMED
         elif self.outline_mode == OUTLINE_SAMPLED and sampled is not None:
-            outline = sampled_outline(sampled, seconds)
+            outline = sampled_outline(sampled, seconds, cleared or 0.0)
             mode = OUTLINE_SAMPLED
         self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline, outline_mode=mode)
 
@@ -761,7 +765,14 @@ class LoopWatch:
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
         self._write_soon()
         # Yesterday's normals once yesterday is written (rule NOTE-04).
-        self.hass.async_create_background_task(self.async_learn_normals(), f"{DOMAIN} normals")
+        self.hass.async_create_background_task(self._async_after_midnight(), f"{DOMAIN} after midnight")
+
+    async def _async_after_midnight(self) -> None:
+        """Yesterday's normals, then the file put in order when a week has
+        passed (rules NOTE-04, STOR-13)."""
+        await self.async_learn_normals()
+        if self.database is not None:
+            await self.database.async_optimise_if_due()
 
     async def async_learn_normals(self, write_first: bool = True) -> None:
         """Work out each device's and automation's normal from yesterday,
@@ -829,6 +840,15 @@ class LoopWatch:
             self._hour_mark = (used, at)
             self._write_soon()
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    def processor_seconds_by_kind(self) -> dict[str, float]:
+        """The processor time each kind of detection the budget can cut
+        back has used, for choosing what to give up (rule BUD-03)."""
+        return {
+            DETECTION_STALLS: self.watchdog.thread_cpu_seconds,
+            DETECTION_AUTOMATIONS: self.automations.processor_seconds,
+            OUTLINE_KIND: self.steps.processor_seconds,
+        }
 
     def check_delay_microseconds(self) -> tuple[float, float]:
         """The mean and the longest time one check held the event loop."""

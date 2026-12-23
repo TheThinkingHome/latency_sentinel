@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shutil
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -63,6 +64,20 @@ DAMAGED_PREFIX = f"{FILE}.damaged-"
 # command sent to an entity; layout 17 keeps the step that sent each
 # command and what Device Sentinel said of its device then.
 LAYOUT_VERSION = 19
+# The oldest layout whose version of Latency Sentinel can read and write a
+# file this one has written: from layout 19 on, a new layout only adds
+# columns, tables and keys, each with a default, so going back to an
+# older version keeps the history (rule STOR-10). Kept in the file, for
+# the older version to read.
+READABLE_FROM_LAYOUT = 19
+READABLE_FROM_KEY = "readable_from_layout"
+
+# The file is put in order this often, and rewritten smaller only when
+# this share of it is empty and the disk has room for a second copy
+# twice over (rule STOR-13).
+OPTIMISE_EVERY_DAYS = 7
+OPTIMISE_EMPTY_SHARE = 0.2
+OPTIMISED_KEY = "optimised_on"
 
 T = TypeVar("T")
 
@@ -432,6 +447,8 @@ class StallDatabase:
         self.path = self.folder / FILE
         self.last_saved: datetime | None = None
         self.damaged_set_aside = 0
+        # The last time the file was put in order since loaded.
+        self.last_optimised: dict[str, Any] | None = None
         self.write_processor_seconds = 0.0
         # Seconds waiting for a worker thread, seconds working there, and
         # the processor time that work used.
@@ -468,7 +485,11 @@ class StallDatabase:
             if row is None:
                 connection.execute("INSERT INTO meta (key, value) VALUES ('layout', ?)", (str(LAYOUT_VERSION),))
             elif int(row[0]) > LAYOUT_VERSION:
-                raise LayoutTooNew(f"layout {row[0]} is newer than {LAYOUT_VERSION}")
+                # A newer version's file, kept as it is when it says this
+                # one can use it (rule STOR-10).
+                readable = connection.execute("SELECT value FROM meta WHERE key = ?", (READABLE_FROM_KEY,)).fetchone()
+                if readable is None or not readable[0].isdigit() or int(readable[0]) > LAYOUT_VERSION:
+                    raise LayoutTooNew(f"layout {row[0]} is newer than {LAYOUT_VERSION}")
             elif int(row[0]) < LAYOUT_VERSION:
                 # The tables an older layout lacked were made above.
                 connection.execute("BEGIN")
@@ -479,12 +500,46 @@ class StallDatabase:
                 _bring_commands_up_to_date(connection)
                 connection.execute("UPDATE meta SET value = ? WHERE key = 'layout'", (str(LAYOUT_VERSION),))
                 connection.execute("COMMIT")
+            if row is None or int(row[0]) <= LAYOUT_VERSION:
+                self._keep_meta(connection, READABLE_FROM_KEY, str(READABLE_FROM_LAYOUT))
             saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
             self.last_saved = datetime.fromisoformat(saved[0]) if saved else None
         except Exception:
             connection.close()
             raise
         return connection
+
+    @staticmethod
+    def _keep_meta(connection: sqlite3.Connection, key: str, value: str) -> None:
+        connection.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def _optimise_sync(self, today: date) -> dict[str, Any] | None:
+        """Put the file in order when a week has passed (rule STOR-13).
+        Space freed by old records is used again by new ones, so a file is
+        rewritten only when a busy spell has left much of it empty."""
+        connection = self._open_connection()
+        row = connection.execute("SELECT value FROM meta WHERE key = ?", (OPTIMISED_KEY,)).fetchone()
+        with contextlib.suppress(ValueError):
+            if row is not None and 0 <= (today - date.fromisoformat(row[0])).days < OPTIMISE_EVERY_DAYS:
+                return None
+        started, processor = time.monotonic(), time.thread_time()
+        before = self.path.stat().st_size
+        pages = connection.execute("PRAGMA page_count").fetchone()[0]
+        empty = connection.execute("PRAGMA freelist_count").fetchone()[0] / max(pages, 1)
+        connection.execute("PRAGMA optimize")
+        rewritten = empty >= OPTIMISE_EMPTY_SHARE and shutil.disk_usage(self.folder).free > 2 * before
+        if rewritten:
+            connection.execute("VACUUM")
+        self._keep_meta(connection, OPTIMISED_KEY, today.isoformat())
+        self.write_processor_seconds += time.thread_time() - processor
+        return {
+            "on": today.isoformat(), "empty_percent": round(empty * 100, 1), "rewritten": rewritten,
+            "bytes_before": before, "bytes_after": self.path.stat().st_size,
+            "seconds": round(time.monotonic() - started, 3),
+        }
 
     def _set_aside(self, error: Exception) -> None:
         stamp = dt_util.utcnow().strftime("%Y%m%dT%H%M%SZ")
@@ -1244,6 +1299,21 @@ class StallDatabase:
             self.write_waiting = False
             return True
 
+    async def async_optimise_if_due(self) -> None:
+        """Put the file in order once a week, in a worker thread; never
+        during a backup, when it waits for the next night (rule STOR-13)."""
+        async with self._lock:
+            if self._backup_running or self._connection is None:
+                return
+            try:
+                done = await self._job(self._optimise_sync, dt_util.now().date())
+            except (sqlite3.Error, OSError) as error:
+                # A full disk or a busy file: the records are untouched.
+                LOGGER.debug("The database could not be put in order: %s", error)
+                return
+            if done is not None:
+                self.last_optimised = done
+
     async def async_summary(self) -> dict[str, Any]:
         """The file's size and contents, for the diagnostics."""
         async with self._lock:
@@ -1255,6 +1325,7 @@ class StallDatabase:
             "last_saved_utc": self.last_saved.isoformat() if self.last_saved else None,
             "writes_since_loaded": self.writes,
             "damaged_files_set_aside": self.damaged_set_aside,
+            "last_put_in_order": self.last_optimised,
             "backup_running": self._backup_running,
         }
 
@@ -1290,8 +1361,16 @@ def _outline_from(kept: str | None) -> tuple[list[list[Any]] | None, str | None]
         found = found.get("steps")
     if not isinstance(found, list):
         return None, None
-    steps = [step for step in found if isinstance(step, list) and len(step) == 4]
+    steps = [step for step in found if _is_step(step)]
     return (steps, mode) if steps else (None, None)
+
+
+def _is_step(step: Any) -> bool:
+    """Whether a kept step can be read: its depth, kind, name and time."""
+    return (
+        isinstance(step, list) and len(step) == 4 and isinstance(step[0], int) and isinstance(step[1], str)
+        and (step[2] is None or isinstance(step[2], str)) and isinstance(step[3], (int, float))
+    )
 
 
 def remove_files(folder: Path) -> None:

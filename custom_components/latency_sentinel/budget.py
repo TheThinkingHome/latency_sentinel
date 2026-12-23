@@ -2,16 +2,17 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/budget.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/budget.py, Version: 0.0.9 (2026-12-22)
 
 """The budget: the processor time Latency Sentinel may use.
 
 Each minute Latency Sentinel notes its own processor time. Over the
 last 15 minutes that gives its cost in seconds an hour, and the share of
 the budget it is using. Over the budget, one kind of detection gives
-way, one step at a time, along a ladder the settings checklist orders;
-well under it for an hour, the last step is taken back (rules BUD-01 to
-BUD-07).
+way, one step at a time: the step that saves the most first, those not
+kept at full detail before those kept. A step that would save almost
+nothing waits until the rest are taken. Well under the budget for an
+hour, the last step is taken back (rules BUD-01 to BUD-07).
 """
 
 from __future__ import annotations
@@ -57,6 +58,10 @@ HOLD_AFTER_STEP_SECONDS = MEASURE_SECONDS
 STEP_BACK_SHARE_PERCENT = 70.0
 STEP_BACK_AFTER_SECONDS = 3600
 
+# A step that would save less than this share of the budget is taken only
+# when no other is left: it gives up detail for nothing (rule BUD-03).
+SMALL_SAVING_PERCENT = 5.0
+
 # The looks stall watching gives way to, in order; it never stops
 # (rule BUD-04).
 COARSER_LOOKS = (0.15, 0.2)
@@ -89,9 +94,10 @@ class Rung:
 
 
 def ladder(full_detail: list[str], outline: bool = True) -> list[Rung]:
-    """The steps in the order they are taken: the lighter watch on the
-    recorder and the workers first (rule BUD-09); then the kinds not kept
-    at full detail, then those kept; within each, the built-in order:
+    """The steps in the order they are taken when nothing is known of what
+    each would save: the lighter watch on the recorder and the workers
+    first (rule BUD-09); then the kinds not kept at full detail, then
+    those kept; within each, the built-in order:
     automation timing, the stall outline (sampled, then none, and only
     when it is kept), then stalls (rules BUD-03, BUD-11)."""
     kinds = [kind for kind in DETECTION_KINDS if outline or kind != OUTLINE_KIND]
@@ -164,7 +170,8 @@ class Budget:
         self.rungs = ladder(self.full_detail, outline)
         self.level = 0
         self._clock = clock
-        self._notes: deque[tuple[float, float]] = deque()
+        # When, the processor time used by then, and each kind's part of it.
+        self._notes: deque[tuple[float, float, dict[str, float]]] = deque()
         self.running = False
         self._last_change: float | None = None
         self._last_over_noted: float | None = None
@@ -318,11 +325,11 @@ class Budget:
         """Note the cost, work out the measure and step if it calls for
         it (rules BUD-02, BUD-06)."""
         now = self._clock()
-        self._notes.append((now, self.watch.own_processor_seconds()))
+        self._notes.append((now, self.watch.own_processor_seconds(), self.watch.processor_seconds_by_kind()))
         while len(self._notes) > 2 and now - self._notes[1][0] >= MEASURE_SECONDS:
             self._notes.popleft()
-        first_at, first_used = self._notes[0]
-        last_at, last_used = self._notes[-1]
+        first_at, first_used, _ = self._notes[0]
+        last_at, last_used, _ = self._notes[-1]
         self.measured_seconds = last_at - first_at
         if self.measured_seconds <= 0:
             return
@@ -341,6 +348,7 @@ class Budget:
             self._under_since = None
             if self.level < len(self.rungs):
                 if since_change >= HOLD_AFTER_STEP_SECONDS:
+                    self._put_next_first()
                     self._step(self.level + 1, "down", now)
             elif since_change >= HOLD_AFTER_STEP_SECONDS and (
                 self._last_over_noted is None or now - self._last_over_noted >= HOLD_AFTER_STEP_SECONDS
@@ -362,6 +370,39 @@ class Budget:
         ):
             self._step(self.level - 1, "up", now)
             self._under_since = now
+
+    def _saving_percent(self, rung: Rung) -> float:
+        """The share of the budget one step would save, from what its kind
+        used over the last 15 minutes (rule BUD-03)."""
+        if len(self._notes) < 2 or self.measured_seconds <= 0:
+            return 0.0
+        first, last = self._notes[0][2], self._notes[-1][2]
+        used = last.get(rung.kind, 0.0) - first.get(rung.kind, 0.0)
+        if rung.kind == DETECTION_STALLS:
+            # Looking less often saves only the looks not made.
+            used *= 1 - self.look_seconds / float(rung.setting)
+        return max(used, 0.0) / self.measured_seconds * 3600 / self.seconds_per_hour_allowed * 100
+
+    def _put_next_first(self) -> None:
+        """Choose the next step down (rule BUD-03): of each kind's next
+        step, one worth taking before one that saves almost nothing, one
+        not kept at full detail before one that is, then the one that
+        saves the most."""
+        left = self.rungs[self.level:]
+        nexts: dict[str, int] = {}
+        for index, rung in enumerate(left):
+            nexts.setdefault(rung.kind, index)
+        if WATCHING_KIND in nexts:
+            return
+
+        def order(index: int) -> tuple[bool, bool, float, int]:
+            saving = self._saving_percent(left[index])
+            small = saving < SMALL_SAVING_PERCENT
+            # Between two that save almost nothing, the built-in order.
+            return small, not small and left[index].kind in self.full_detail, 0.0 if small else -saving, index
+
+        chosen = min(nexts.values(), key=order)
+        self.rungs = [*self.rungs[: self.level], left[chosen], *left[:chosen], *left[chosen + 1:]]
 
     @callback
     def _step(self, level: int, happened: str, now: float) -> None:

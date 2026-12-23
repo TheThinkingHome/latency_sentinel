@@ -39,6 +39,8 @@ from .const import AUTOMATIONS_FULL, DOMAIN, OUTLINE_TIMED
 from .database import StoredRunSpan, StoredStall
 from .events import STARTED, Happening
 from .outline import AUTOMATION as OUTLINE_AUTOMATION
+from .outline import GARBAGE as OUTLINE_GARBAGE
+from .outline import MORE as OUTLINE_MORE
 from .outline import SCRIPT_STEP as OUTLINE_SCRIPT_STEP
 from .outline import STATE as OUTLINE_STATE
 from .outline import TEMPLATE as OUTLINE_TEMPLATE
@@ -171,6 +173,12 @@ def fmt_length(seconds: float) -> str:
         return f"{seconds:.1f} s"
     minutes, rest = divmod(round(seconds), 60)
     return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+
+
+def fmt_part(seconds: float) -> str:
+    """A part of a command's time, in the dashboard's words: one that
+    rounds to nothing is "under 0.01 s" (rule DASH-05)."""
+    return "under 0.01 s" if seconds < 0.005 else fmt_length(seconds)
 
 
 # What the recorder was doing, in words, by the key kept (rule LOOP-14).
@@ -375,7 +383,7 @@ def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
         words += " from a person"
     elif who:
         words += f" from {who}"
-    words += f": {fmt_length(home)} in Home Assistant, "
+    words += f": {fmt_part(home)} in Home Assistant, "
     if outcome == responses.NO_RESPONSE:
         words += "no answer from the device" + (f" after {fmt_length(waited)}" if waited is not None else "")
     elif outcome == responses.FAILED:
@@ -384,7 +392,7 @@ def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
         seen = "on" if service.endswith("turn_on") else "off" if service.endswith("turn_off") else "to change"
         words += f"seen {seen} after {fmt_length(device or 0.0)}"
     else:
-        words += f"{fmt_length(device or 0.0)} for the device to answer"
+        words += f"{fmt_part(device or 0.0)} for the device to answer"
     if usual is not None and outcome not in (responses.NO_RESPONSE, responses.FAILED):
         words += f" (usually {fmt_length(usual)})"
     if late and outcome not in (responses.NO_RESPONSE, responses.FAILED):
@@ -1267,12 +1275,19 @@ def outline_shown(
 ) -> dict[str, Any] | None:
     """A stall's outline as Details draws it (rule CAUSE-11): each step
     by the name Home Assistant shows, its entity ID beside it, its depth
-    and its time; then the stall's own code, the time inside the stall
-    that no step holds."""
+    and its time; how many of each kind are not listed; then the stall's
+    own code, the time inside the stall that no step holds."""
     if not outline:
         return None
     steps = []
     for depth, kind, name, step_seconds in outline:
+        if kind.startswith(OUTLINE_MORE):
+            # The steps of one kind not listed, by number and time.
+            steps.append({
+                "depth": depth, "kind": kind.removeprefix(OUTLINE_MORE), "name": None, "id": None,
+                "seconds": step_seconds, "more": int(name) if str(name).isdigit() else 0,
+            })
+            continue
         state = hass.states.get(name) if isinstance(name, str) and "." in name and " " not in name else None
         steps.append({
             "depth": depth,
@@ -1296,8 +1311,12 @@ def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
     if not outline:
         return None
     steps = list(outline)
-    split = {OUTLINE_TEMPLATE: 0.0, OUTLINE_STATE: 0.0, SPLIT_AUTOMATIONS: 0.0, OUTLINE_UNSEEN: 0.0, "own": 0.0}
-    for index, (depth, kind, _name, step_seconds) in enumerate(steps):
+    split = {
+        OUTLINE_TEMPLATE: 0.0, OUTLINE_STATE: 0.0, SPLIT_AUTOMATIONS: 0.0, OUTLINE_GARBAGE: 0.0,
+        OUTLINE_UNSEEN: 0.0, "own": 0.0,
+    }
+    for index, (depth, kept_kind, _name, step_seconds) in enumerate(steps):
+        kind = kept_kind.removeprefix(OUTLINE_MORE)
         inner = 0.0
         for later_depth, _kind, _later_name, later_seconds in steps[index + 1:]:
             if later_depth <= depth:

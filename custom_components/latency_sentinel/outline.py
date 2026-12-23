@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/outline.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/outline.py, Version: 0.0.9 (2026-12-22)
 
 """The stall outline, timed or sampled (rule CAUSE-11).
 
@@ -18,10 +18,15 @@ template a tracker renders, named for the entity or automation the
 template belongs to, each automation set off, and each step of a script
 or an automation's actions. An automation and a script step are
 coroutines: each stretch of one between two waits is timed, since that
-is when it holds the loop; its waits are not. Each step's start, end and depth are kept for a
-few seconds, and when a stall ends the steps inside it become its
-outline. Steps shorter than a millisecond are not kept: they cannot
-explain a stall, and keeping them would cost more than they tell.
+is when it holds the loop; its waits are not. Each step's start, end
+and depth are kept for a few seconds, and when a stall ends the steps
+inside it become its outline. Python's garbage collection is a step
+too, where it ran: it is no integration's own work.
+
+A step shorter than a millisecond is not kept by name: it explains
+nothing alone. Hundreds of them can hold the loop together, so their
+number and time are added up, and the outline says them in one row for
+each kind, with the steps past the longest it lists.
 
 When the stopwatch costs more than the budget allows, the outline is
 sampled instead: once the watchdog has seen a callback running, it reads
@@ -37,6 +42,7 @@ A place that is not as expected is left alone and said once in the log.
 from __future__ import annotations
 
 import functools
+import heapq
 import sys
 import time
 from collections import deque
@@ -57,6 +63,10 @@ TEMPLATE = "template"
 AUTOMATION = "automation"
 SCRIPT_STEP = "script step"
 UNSEEN = "not attributed"
+GARBAGE = "garbage collection"
+# A row for the steps of one kind an outline does not list: this before
+# the kind, and how many there were where a step has its name.
+MORE = "more: "
 # Where each place's function lives, as a stack shows it.
 STATE_FUNCTION = ("async_set_internal", "homeassistant/core.py")
 TEMPLATE_FUNCTION = ("async_render_to_info", "homeassistant/helpers/template")
@@ -73,7 +83,11 @@ SHORTEST_KEPT_SECONDS = 0.001
 # The steps kept, newest last: enough for the longest stall's steps
 # while the stall is being reported.
 STEPS_KEPT = 4096
-# An outline holds at most this many steps, the longest kept.
+# The outermost steps kept by number and time alone are added up over
+# stretches this long, and this many stretches are kept.
+ADDED_UP_SECONDS = 0.05
+STRETCHES_KEPT = 1200
+# An outline lists at most this many steps, the longest.
 OUTLINE_STEPS_MOST = 40
 # The modules a template's owner may come from when it is no entity.
 OWNER_WORDS = {
@@ -147,37 +161,63 @@ def hand_offs(frame: Any) -> tuple[tuple[str, str | None], ...]:
     return tuple(found)
 
 
+type Step = tuple[int, str, str | None, float]
+
+
+def more_rows(left_out: dict[str, list[float]]) -> list[Step]:
+    """One row for each kind of step an outline leaves out: how many
+    there were and how long they took together, longest first."""
+    rows: list[Step] = [
+        (0, MORE + kind, str(int(number)), round(seconds, 4))
+        for kind, (number, seconds) in left_out.items() if seconds >= SHORTEST_KEPT_SECONDS
+    ]
+    return sorted(rows, key=lambda row: row[3], reverse=True)
+
+
 def sampled_outline(
-    samples: list[tuple[float, tuple[tuple[str, str | None], ...]]], seconds: float
-) -> list[tuple[int, str, str | None, float]] | None:
+    samples: list[tuple[float, tuple[tuple[str, str | None], ...]]], seconds: float, garbage: float = 0.0
+) -> list[Step] | None:
     """A sampled stall's outline: first the time before it was first seen,
-    then each hand-off point seen, in the order first seen, with the time
-    it was seen, inner points under outer ones (rule CAUSE-11)."""
+    then Python's garbage collection, which no sample can see, then each
+    hand-off point seen, in the order first seen, with the time it was
+    seen, inner points under outer ones (rule CAUSE-11). A stall as long
+    as a minute is worked out in a few thousandths of a second."""
     if not samples:
         return None
     totals: dict[tuple[tuple[str, str | None], ...], float] = {}
+    inner: dict[tuple[tuple[str, str | None], ...], list[tuple[tuple[str, str | None], ...]]] = {}
     for weight, path in samples:
         for depth in range(1, len(path) + 1):
             prefix = path[:depth]
-            totals[prefix] = totals.get(prefix, 0.0) + weight
-    seen = sum(weight for weight, _ in samples)
-    outline: list[tuple[int, str, str | None, float]] = [(0, UNSEEN, None, round(max(seconds - seen, 0.0), 4))]
-    # Each point once, in the order first seen, its own inner points
-    # straight after it.
-    emitted: set[tuple[tuple[str, str | None], ...]] = set()
+            if prefix not in totals:
+                totals[prefix] = 0.0
+                inner.setdefault(path[: depth - 1], []).append(prefix)
+            totals[prefix] += weight
+    unseen = max(seconds - sum(weight for weight, _ in samples), 0.0)
+    garbage = min(garbage, unseen)
+    outline: list[Step] = [(0, UNSEEN, None, round(unseen - garbage, 4))]
+    if garbage >= SHORTEST_KEPT_SECONDS:
+        outline.append((0, GARBAGE, None, round(garbage, 4)))
+    # The longest points: one is never shorter than what is inside it, and
+    # was seen first, so a point listed has what it is under listed too.
+    listed = set(heapq.nlargest(OUTLINE_STEPS_MOST, totals, key=totals.__getitem__))
+    left_out: dict[str, list[float]] = {}
 
     def emit(prefix: tuple[tuple[str, str | None], ...]) -> None:
-        emitted.add(prefix)
         kind, name = prefix[-1]
         outline.append((len(prefix) - 1, kind, name, round(totals[prefix], 4)))
-        for inner in totals:
-            if len(inner) == len(prefix) + 1 and inner[:-1] == prefix and inner not in emitted:
-                emit(inner)
+        for further in inner.get(prefix, ()):
+            if further in listed:
+                emit(further)
 
-    for prefix in totals:
-        if len(prefix) == 1 and prefix not in emitted:
+    for prefix in inner.get((), ()):
+        if prefix in listed:
             emit(prefix)
-    return outline[:OUTLINE_STEPS_MOST + 1]
+        else:
+            added = left_out.setdefault(prefix[0][0], [0, 0.0])
+            added[0] += 1
+            added[1] += totals[prefix]
+    return outline + more_rows(left_out)
 
 
 class Steps:
@@ -186,7 +226,12 @@ class Steps:
 
     def __init__(self) -> None:
         """Nothing is timed until installed."""
-        self.kept: deque[tuple[float, float, int, str, str | None]] = deque(maxlen=STEPS_KEPT)
+        self.kept: deque[tuple[float, float, int, str, str | None]] = deque()
+        # The outermost steps too short to keep, and those let go when
+        # more came than are kept: over each twentieth of a second, when it
+        # began, and each kind's number and time.
+        self.short: deque[tuple[float, dict[str, list[float]]]] = deque(maxlen=STRETCHES_KEPT)
+        self.let_go: deque[tuple[float, dict[str, list[float]]]] = deque(maxlen=STRETCHES_KEPT)
         self.depth = 0
         self.calls = 0
         self.unreadable: list[str] = []
@@ -237,7 +282,7 @@ class Steps:
             return None
 
         timed = self._state_timed(bare)
-        calls, depth, kept = self.calls, self.depth, len(self.kept)
+        calls, depth, kept, short = self.calls, self.depth, len(self.kept), list(self.short)
         rounds = 2000
         began = time.thread_time()
         for _ in range(rounds):
@@ -250,6 +295,8 @@ class Steps:
         self.calls, self.depth = calls, depth
         while len(self.kept) > kept:
             self.kept.pop()
+        self.short.clear()
+        self.short.extend(short)
         return max(with_watch - plain, 0.0) / rounds
 
     @property
@@ -266,12 +313,39 @@ class Steps:
         self._originals = []
         self.installed = False
         self.kept.clear()
+        self.short.clear()
+        self.let_go.clear()
         self.depth = 0
 
-    def _keep(self, began: float, kind: str, name: str | None, depth: int) -> None:
-        ended = time.monotonic()
-        if ended - began >= SHORTEST_KEPT_SECONDS:
-            self.kept.append((began, ended, depth, kind, name))
+    @staticmethod
+    def _add_up(
+        stretches: deque[tuple[float, dict[str, list[float]]]], began: float, kind: str, seconds: float
+    ) -> None:
+        """Add one step to its stretch by number and time."""
+        if not stretches or began - stretches[-1][0] > ADDED_UP_SECONDS:
+            stretches.append((began, {kind: [1, seconds]}))
+            return
+        added = stretches[-1][1].get(kind)
+        if added is None:
+            stretches[-1][1][kind] = [1, seconds]
+        else:
+            added[0] += 1
+            added[1] += seconds
+
+    def _hold(self, began: float, ended: float, depth: int, kind: str, name: str | None) -> None:
+        """Keep one step by name. The oldest is let go when there are too
+        many, an outermost one by number and time."""
+        if len(self.kept) >= STEPS_KEPT:
+            old = self.kept.popleft()
+            if old[2] == 0:
+                self._add_up(self.let_go, old[0], old[3], old[1] - old[0])
+        self.kept.append((began, ended, depth, kind, name))
+
+    def garbage_collected(self, began: float, ended: float) -> None:
+        """Python's garbage collection on the loop's thread, a step where
+        it ran: under the step it interrupted, if one was running."""
+        if self.installed and ended - began >= SHORTEST_KEPT_SECONDS:
+            self._hold(began, ended, self.depth, GARBAGE, None)
 
     def _state_timed(self, original: Callable[..., Any]) -> Callable[..., Any]:
         steps = self
@@ -285,7 +359,11 @@ class Steps:
                 return original(machine, entity_id, *args, **kwargs)
             finally:
                 steps.depth = depth
-                steps._keep(began, STATE, entity_id if isinstance(entity_id, str) else None, depth)
+                ended = time.monotonic()
+                if ended - began >= SHORTEST_KEPT_SECONDS:
+                    steps._hold(began, ended, depth, STATE, entity_id if isinstance(entity_id, str) else None)
+                elif depth == 0:
+                    steps._add_up(steps.short, began, STATE, ended - began)
 
         return timed
 
@@ -321,45 +399,82 @@ class Steps:
                         owner = template_owner(sys._getframe(1))  # noqa: SLF001 - names only, read from the caller
                     except (AttributeError, ValueError):
                         owner = None
-                    steps.kept.append((began, ended, depth, TEMPLATE, owner))
+                    steps._hold(began, ended, depth, TEMPLATE, owner)
+                elif depth == 0:
+                    steps._add_up(steps.short, began, TEMPLATE, ended - began)
 
         return timed
 
     # ------------------------------------------------------- the outline
 
-    def outline(
-        self, since: float, until: float, seconds: float, look: float
-    ) -> list[tuple[int, str, str | None, float]] | None:
+    def outline(self, since: float, until: float, seconds: float, look: float) -> list[Step] | None:
         """The steps that ran inside a stall of `seconds`, seen at `look`,
-        reported between two times on the loop's clock, in the order they began, each with
-        its depth under the stall, its kind, its name and how long it
-        took; None when no step inside it was kept (rule CAUSE-11).
+        reported between two times on the loop's clock, in the order they
+        began, each with its depth under the stall, its kind, its name and
+        how long it took; then one row for each kind not listed, by number
+        and time. None when no step inside it was seen (rule CAUSE-11).
 
         The window reaches a look or two before the stall, so a step from
         the work just before it can fall inside: the newest outermost
         steps are taken, with all inside them, while together they fit
-        in the stall: its length is known to within one look."""
+        in the stall: its length is known to within one look. Each list is
+        copied before it is read, since Python may collect garbage, and so
+        add a step, while it is. A stall of many thousand steps is worked out in one pass over them."""
         inside = sorted(
-            (step for step in self.kept if step[0] >= since and step[1] <= until), key=lambda step: (step[0], step[2])
+            (step for step in list(self.kept) if step[0] >= since and step[1] <= until), key=lambda step: (step[0], step[2])
         )
-        if not inside:
-            return None
-        outer = [step for step in inside if step[2] == 0]
-        chosen: list[tuple[float, float, int, str, str | None]] = []
-        total = 0.0
-        for began, ended, *_ in reversed(outer):
-            total += ended - began
-            if total > seconds + look and chosen:
-                break
-            chosen.extend(step for step in inside if began <= step[0] and step[1] <= ended)
-        if not outer:
+        # Each outermost step with all inside it, in the order they began.
+        groups: list[list[tuple[float, float, int, str, str | None]]] = []
+        for step in inside:
+            if step[2] == 0:
+                groups.append([step])
+            elif groups and step[1] <= groups[-1][0][1]:
+                groups[-1].append(step)
+        if groups:
+            total = 0.0
+            first = len(groups)
+            while first > 0:
+                began, ended, *_ = groups[first - 1][0]
+                total += ended - began
+                if total > seconds + look and first < len(groups):
+                    break
+                first -= 1
+            chosen = [step for group in groups[first:] for step in group]
+        else:
             chosen = inside
-        chosen = sorted(set(chosen), key=lambda step: (step[0], step[2]))
+        listed = set(range(len(chosen)))
         if len(chosen) > OUTLINE_STEPS_MOST:
-            chosen = sorted(chosen, key=lambda step: step[1] - step[0], reverse=True)[:OUTLINE_STEPS_MOST]
-            chosen.sort(key=lambda step: (step[0], step[2]))
-        top = min(step[2] for step in chosen)
-        return [(depth - top, kind, name, round(ended - began, 4)) for began, ended, depth, kind, name in chosen]
+            listed = set(heapq.nlargest(
+                OUTLINE_STEPS_MOST, range(len(chosen)), key=lambda index: chosen[index][1] - chosen[index][0]
+            ))
+        # What is not listed, by number and time: the short, those let go
+        # and those past the longest; never more than the time that is left.
+        left_out: dict[str, list[float]] = {}
+        for index, (began, ended, depth, kind, _name) in enumerate(chosen):
+            if depth == 0 and index not in listed:
+                added = left_out.setdefault(kind, [0, 0.0])
+                added[0] += 1
+                added[1] += ended - began
+        for stretches in (self.short, self.let_go):
+            for began, kinds in reversed(list(stretches)):
+                if began < since + look:
+                    break
+                for kind, (number, taken) in kinds.items():
+                    added = left_out.setdefault(kind, [0, 0.0])
+                    added[0] += number
+                    added[1] += taken
+        top = min((step[2] for step in chosen), default=0)
+        rows: list[Step] = [
+            (step[2] - top, step[3], step[4], round(step[1] - step[0], 4))
+            for index, step in enumerate(chosen) if index in listed
+        ]
+        room = max(seconds - sum(row[3] for row in rows if row[0] == 0), 0.0)
+        for row in more_rows(left_out):
+            if room < SHORTEST_KEPT_SECONDS:
+                break
+            rows.append((*row[:3], round(min(row[3], room), 4)))
+            room -= row[3]
+        return rows or None
 
 
 def _automation_name(automation: Any) -> str | None:
@@ -391,7 +506,9 @@ class _Stretches:
                 name = self._namer(self._owner)
             except (AttributeError, TypeError, ValueError):
                 name = None
-            steps.kept.append((began, ended, depth, self._kind, name))
+            steps._hold(began, ended, depth, self._kind, name)
+        elif depth == 0:
+            steps._add_up(steps.short, began, self._kind, ended - began)
 
     def __await__(self) -> Any:
         inner = self._coroutine.__await__()
