@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.0.9 (2026-12-23)
+# File: tests/test_automations.py, Version: 0.1.0 (2026-12-23)
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -858,6 +858,137 @@ async def test_a_script_that_speaks_side_by_side_does_not_slow_its_automation(
     assert run.entity_id == "automation.test_door_ajar"
     assert run.waiting_seconds >= 0.29, run
     assert 0.04 <= run.own_seconds < 0.2, "the work beside the speaking is still counted"
+
+
+async def test_a_branch_that_stops_at_its_condition_is_not_at_work(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """Two speakers side by side, and only one is to speak: the trace
+    does not say when the other's branch ended, and it must not count as
+    work for as long as the first one speaks (rule AUTO-04)."""
+
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.4)
+
+    hass.services.async_register("assist_satellite", "announce", speak)
+
+    def speaker(wanted: str, last: str) -> dict:
+        return {
+            "if": [{"condition": "template", "value_template": wanted}, {"condition": "template", "value_template": last}],
+            "then": [SAYS],
+        }
+
+    assert await async_setup_component(
+        hass, "script", {"script": {"say": {"mode": "queued", "sequence": [
+            {"condition": "template", "value_template": "{{ true }}"},
+            {"parallel": [speaker("{{ true }}", "{{ true }}"), speaker("{{ true }}", "{{ false }}")]},
+        ]}}}
+    )
+    await _automations(hass, _automation("door_ajar", [{"action": "script.say"}]))
+    await _run(hass, 1.2)
+    watch = loaded_entry.runtime_data.automations
+    for run in (watch.slowest_today, *watch.unwritten):
+        assert run.waiting_seconds >= 0.39, run
+        assert run.own_seconds < 0.2, run
+        assert not [step for step in run.slowest_steps if step.kind == "condition" and step.seconds > 0.1]
+
+
+@pytest.mark.parametrize("template_if", [True, False], ids=["an if as a template", "an if as conditions"])
+async def test_only_one_of_two_branches_speaks(hass: HomeAssistant, loaded_entry, slow_service, template_if) -> None:
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.3)
+
+    hass.services.async_register("assist_satellite", "announce", speak)
+
+    def branch(wanted: str) -> dict:
+        return {"if": wanted if template_if else [{"condition": "template", "value_template": wanted}], "then": [SAYS]}
+
+    await _automations(hass, _automation("one_speaks", [{"parallel": [branch("{{ true }}"), branch("{{ false }}")]}]))
+    await _run(hass, 1.0)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.waiting_seconds >= 0.29 and run.own_seconds < 0.2, run
+
+
+async def test_a_quick_action_beside_an_announcement_is_not_slow(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """The trace says only that a branch's last step ended by the end of
+    the block, so it does not turn the speaking beside it into work; work
+    after the block still counts (rule AUTO-04)."""
+
+    async def speak(call: ServiceCall) -> None:
+        await asyncio.sleep(0.4)
+
+    hass.services.async_register("assist_satellite", "announce", speak)
+    await _automations(hass, _automation("flash_and_say", [
+        {"parallel": [{"action": "test.slow", "data": {"seconds": 0.01}}, SAYS]},
+        {"action": "test.slow", "data": {"seconds": 0.1}},
+    ]))
+    await _run(hass, 1.2)
+    run = loaded_entry.runtime_data.automations.slowest_today
+    assert run.waiting_seconds >= 0.39, run
+    assert 0.09 <= run.own_seconds < 0.3, run
+
+
+async def _twice(hass: HomeAssistant, wait: float) -> None:
+    hass.bus.async_fire("ls_test")
+    await asyncio.sleep(0.05)
+    await _run(hass, wait)
+
+
+async def test_a_queued_run_says_it_waited_for_its_previous_run(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """A second run of a queued automation waits in line while the first
+    one's delay runs. The trace has no step for it; it is not the run's
+    own time, and it is said (rule AUTO-12)."""
+    await _automations(
+        hass, _automation("in_line", [{"action": "test.slow", "data": {"seconds": 0.05}}, {"delay": {"milliseconds": 700}}],
+                          mode="queued", max=5)
+    )
+    await _twice(hass, 2.6)
+    first, second = sorted(loaded_entry.runtime_data.automations.unwritten, key=lambda run: run.started)
+    assert first.queued_seconds == 0 and not first.queued
+    assert 0.6 <= second.queued_seconds < 0.85 and second.queued, second
+    assert second.own_seconds < 0.25, second
+    assert second.slowest.kind == "queued"
+    stages = second.as_dict()["stages"]
+    assert 0.69 <= stages["waiting_on_purpose"] < 0.85
+    assert stages["waiting_for_its_previous_run"] == round(second.queued_seconds, 4)
+
+
+async def test_a_queued_run_held_by_a_stall_did_not_wait_in_line(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """With no run before it, time before a queued run's first step is
+    the run's own (rule AUTO-12)."""
+    await _automations(hass, _automation("alone", [{"action": "test.slow"}], mode="queued", max=5))
+    await _run(hass, 0.7)
+    await _run(hass, 0.7)
+    for run in loaded_entry.runtime_data.automations.unwritten:
+        assert run.queued_seconds == 0
+
+
+@pytest.mark.parametrize("mode", ["parallel", "restart", "single"])
+async def test_only_a_queued_run_waits_in_line(hass: HomeAssistant, loaded_entry, slow_service, mode) -> None:
+    await _automations(hass, _automation("not_queued", [{"delay": {"milliseconds": 300}}, {"action": "test.slow"}], mode=mode))
+    await _twice(hass, 1.4)
+    assert loaded_entry.runtime_data.automations.unwritten
+    for run in loaded_entry.runtime_data.automations.unwritten:
+        assert run.queued_seconds == 0
+
+
+async def test_a_command_counted_after_its_run_was_written_keeps_its_sender(
+    hass: HomeAssistant, loaded_entry, slow_service
+) -> None:
+    """The write that empties the waiting line may land between a run
+    being read and its command being counted (rule LOOP-16)."""
+    await _automations(hass, _automation("sender", [{"action": "test.slow", "data": {"seconds": 0.1}}]))
+    await _run(hass, 1.0)
+    watch = loaded_entry.runtime_data.automations
+    run = watch.unwritten[-1]
+    sent = run.started + timedelta(seconds=0.05)
+    watch.unwritten.clear()
+    assert watch.started_by(run.context_id, sent) == "automation.test_sender"
+    assert watch.source_of(run.context_id, "automation.test_sender") == run.trigger != ""
 
 
 def test_a_stall_that_only_touched_a_run_did_not_hold_it_up() -> None:

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-23)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -693,9 +693,40 @@ async def test_each_automation_with_its_runs(hass: HomeAssistant, loaded_entry, 
     assert [(r["name"], r["delayed_by"], r["delaying"]) for r in result["runs"]] == [
         ("Porch", [], ["Zigbee Home Automation"]), ("Porch", ["Philips Hue"], []),
     ]
-    assert set(result["runs"][0]["stages"]) == {"trigger_to_start", "trigger_to_start_at_most", "conditions", "actions", "waiting_on_purpose"}
-    assert (result["runs_total"], result["stalled_runs"]) == (5, 2)
+    assert set(result["runs"][0]["stages"]) == {"trigger_to_start", "trigger_to_start_at_most", "conditions", "actions", "waiting_on_purpose",
+                                                "waiting_for_its_previous_run"}
+    assert (result["runs_total"], result["stalled_runs"], result["queued_runs"]) == (5, 2, 0)
     assert result["day"] == dt_util.now().date().isoformat()
+
+
+async def test_a_run_that_waited_for_its_previous_run_is_listed(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A queued run that waited half a second or more for its own
+    previous run is listed as held up, with how long, written or not
+    yet; a shorter wait is not (rule AUTO-12)."""
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.automations import Step
+
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+
+    def waited(minutes: int, seconds: float):
+        run = _run("Bath", now - timedelta(minutes=minutes), 0.01, [])
+        run.actions_seconds, run.waiting_seconds = seconds + 0.01, seconds
+        run.slowest = Step("", "queued", seconds)
+        run.slowest_steps = [run.slowest, Step("action/0", "light.turn_on", 0.01)]
+        return run
+
+    watch.automations.unwritten.extend([waited(9, 4.08), waited(6, 0.2)])
+    await watch.async_write()
+    watch.automations.unwritten.append(waited(3, 1.5))
+    result = (await _automations(await hass_ws_client(hass)))["result"]
+    assert [r["queued_seconds"] for r in result["runs"]] == [1.5, 4.08]
+    assert result["runs"][1]["stages"]["waiting_for_its_previous_run"] == 4.08
+    assert result["runs"][1]["stages"]["waiting_on_purpose"] == 0
+    (bath,) = result["automations"]
+    assert (bath["runs"], bath["delayed"], bath["slowest_seconds"]) == (3, 2, 0.01)
+    assert (result["runs_total"], result["stalled_runs"], result["queued_runs"]) == (3, 0, 2)
 
 
 async def test_a_script_another_run_called_has_its_own_line(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
