@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Budget (BUD)
 
-*Version: rulebook, 21 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 22 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the processor time Latency Sentinel allows itself, how it measures what it uses, and how it watches in less detail to stay within it (James, 6 December 2026).
 
@@ -21,10 +21,12 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-03 What Is Kept at Full Detail
 
-**"Keep at Full Detail" on the settings screen is a checklist of the kinds of detection: "Stalls", "Automation and script timing" and "Stall outline". Stalls and automation timing are ticked at first; the stall outline is not. A kind not ticked gives way first.**
-- **Within the ticked, and within the unticked,** automation timing gives way first, then the stall outline, then stalls, since a stall is what Latency Sentinel is for and the outline describes stalls.
-- **The ladder:** first the recorder and the worker threads are watched more lightly (rule [BUD-09](#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), whatever is ticked; then each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often), [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps) and [BUD-11](#bud-11-the-stall-outline-gives-way-in-two-steps)), the unticked before the ticked, each group in the order above. The ladder has seven steps, or five with the outline switched off.
-- **The stall outline, unticked as it starts,** gives way right after the first step; ticked, it keeps every step timed until the unticked kinds have given way. James, 21 December 2026: "the budget is what decides to use the more accurate but proccessor heavy method, or the less accurate and lighter method."
+**"Keep at Full Detail" on the settings screen is a checklist of the kinds of detection: "Stalls", "Automation and script timing" and "Stall outline". Stalls and automation timing are ticked at first; the stall outline is not. What saves the most gives way first, a kind not ticked before one that is.** James, 22 December 2026, to "Should the budget give up what costs the most first?": "yes."
+- **Each step down is chosen when it is taken,** from what each kind used over the last 15 minutes: of each kind's next step, one not ticked before one that is, then the one that saves the most. Looking for stalls less often saves only the looks not made.
+- **A step that would save under 5% of the budget waits until no other is left:** it gives up detail for nothing. In a simulated busy house reading automation runs used 16 to 23 seconds an hour and the outline half a second, yet the outline went first.
+- **Between steps that save almost nothing,** the built-in order: the unticked before the ticked; within each, automation timing, then the stall outline, then stalls, since a stall is what Latency Sentinel is for and the outline describes stalls.
+- **The ladder:** first the recorder and the worker threads are watched more lightly (rule [BUD-09](#bud-09-the-first-step-a-lighter-watch-on-the-recorder-and-the-workers)), whatever is ticked; then each kind gives way in two steps (rules [BUD-04](#bud-04-stall-watching-gives-way-by-looking-less-often), [BUD-05](#bud-05-automation-timing-gives-way-in-two-steps) and [BUD-11](#bud-11-the-stall-outline-gives-way-in-two-steps)), in the order chosen above; a kind's own two steps stay in order, and the last step taken is the first given back. The ladder has seven steps, or five with the outline switched off.
+- **The stall outline, unticked as it starts,** gives way before the ticked kinds when it costs enough to matter, and after them when it does not; ticked, it keeps every step timed until the unticked kinds worth giving up have given way. James, 21 December 2026: "the budget is what decides to use the more accurate but proccessor heavy method, or the less accurate and lighter method."
 - **A kind added in a later release arrives unticked.**
 
 *Proof:* [`test_budget.py`](../tests/test_budget.py), [`test_settings.py`](../tests/test_settings.py).
@@ -87,7 +89,7 @@ This section covers the processor time Latency Sentinel allows itself, how it me
 
 ### BUD-11 The Stall Outline Gives Way in Two Steps
 
-**The stall outline gives way in two steps: from each step timed to the stall's stack sampled, then to none. Unticked in Keep at Full Detail, as it starts, these come right after the first step** (rule [BUD-03](#bud-03-what-is-kept-at-full-detail)). Timing costs a little on every state saved and template rendered, all day; sampling costs only while a stall lasts; none costs nothing. James, 21 December 2026: "we can do both depending on the budget that is set."
+**The stall outline gives way in two steps: from each step timed to the stall's stack sampled, then to none. When they come is chosen by what they save** (rule [BUD-03](#bud-03-what-is-kept-at-full-detail)). Timing costs a little on every state saved and template rendered, all day; sampling costs only while a stall lasts; none costs nothing. James, 21 December 2026: "we can do both depending on the budget that is set."
 - **Sampled:** the stopwatch is taken away (rule [CAUSE-11](Rulebook__05_CAUSE_Causes.md#cause-11-the-steps-inside-a-stall-timed-or-sampled)), and once the watchdog has seen a callback running, it waits out each look in pieces of a hundredth of a second, reading the loop's stack at each while that callback still runs. At most 6,000 samples a stall. Its cost is in the watchdog's own processor time: about 75 µs a sample on the build machine, 15 ms over a 2-second stall.
 - **None:** neither.
 - **With Stall Outline switched off** (rule [CFG-07](Rulebook__08_CFG_Settings.md#cfg-07-stall-outline)), the ladder has no outline steps and nothing is timed or sampled.

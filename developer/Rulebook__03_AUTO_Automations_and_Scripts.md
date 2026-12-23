@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Automations and Scripts (AUTO)
 
-*Version: rulebook, 17 December 2026, on Latency Sentinel 0.0.8. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 22 December 2026, on Latency Sentinel 0.0.9. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel times each automation and script run, and names the stalls that delayed it and those it caused. How a stall of the whole of Home Assistant is seen is under [LOOP](Rulebook__02_LOOP_Main_Loop.md); time a command spends on a device is under CMD, not yet written.
 
@@ -73,6 +73,7 @@ This section covers how Latency Sentinel times each automation and script run, a
 - **Delaying:** the stall was the run's own doing: in the automation's or a script's own code, such as a template, or in the integration of a step the run was running then, such as `llmvision` during an `llmvision.image_analyzer` step. A step's integrations are its action's and the integration behind each entity it names, so `switch.turn_on` on a template switch is Template's as well as Switch's (found on the developer's house, 12 December 2026: the test package's own turn-on was told as delayed by Template).
 - **Delayed by:** any other stall. The run was waiting on Home Assistant, not working slowly.
 - **Waiting to start is not the run's own time for its own code:** a stall in automation or script code that began before the run started, such as another script's template while the run waited behind it, delayed the run. Found by the test package at 14:00 on 12 December 2026: 300 runs that waited 1.72 s to start behind a script's stall were told as delaying it; ruled for a fix by James at 14:10 ("build the fix.").
+- **By a hundredth of a second or more:** a stall that shared less than that with a run did not hold it up, and the run is not counted as held (found on James's house, 22 December 2026: 53 of the 114 runs called held up since the 17th had no hold anyone could measure).
 - **Not while it only waits:** a stall wholly inside time the run spent only waiting on purpose delayed nothing, and is left out.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
