@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.0.9 (2026-12-22)
+// File: tools/panel_checks/check_views.js, Version: 0.1.0 (2026-12-23)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -416,6 +416,25 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   manyRun.querySelector("button.opener").click();
   await settle();
   check("A condition called one", text(root.querySelector(".autos tr.runparts")).includes("A condition"), text(root.querySelector(".autos tr.runparts")));
+  for (const [runs, words] of [[1, "1 held up by its own previous run."], [2, "2 held up by their own previous run."]]) {
+    ({ root } = await open("full", { route: at("/automations"), change: { automations: (r) => {
+      r.queued_runs = runs;
+      r.runs[0].delayed_by = [];
+      r.runs[0].delaying = [];
+      r.runs[0].queued_seconds = 4.08;
+      r.runs[0].stages.waiting_for_its_previous_run = 4.08;
+      r.runs[0].slowest_steps[0] = { path: "", kind: "queued", seconds: 4.08, at_most: false };
+    } } }));
+    await settle();
+    check(`Runs held up by their own previous run counted: ${runs}`, text(root.querySelector(".autos .summary")).endsWith(`, ${words}`), text(root.querySelector(".autos .summary")));
+  }
+  const inLine = root.querySelector(".autos tr.run");
+  check("A run that waited in line says so", text(inLine).includes("waited 4.08 s for its own previous run"), text(inLine));
+  inLine.querySelector("button.opener").click();
+  await settle();
+  const inLineParts = root.querySelector(".autos tr.runparts");
+  check("The wait among its steps, with no path", [...inLineParts.querySelectorAll(".step")].some((s) => text(s) === "4.08 s Waiting for its own previous run" || text(s) === "4.08 sWaiting for its own previous run"), text(inLineParts));
+  check("The wait among its stages", [...inLineParts.querySelectorAll(".stage")].some((s) => text(s).startsWith("Waiting for its own previous run") && text(s).endsWith("4.08 s")), text(inLineParts));
   root = await stallOf("0.49 s");
   check("A stall with no steps recorded: said", root.querySelector(".details .outline") === null
     && text(root.querySelector(".details")).includes("No steps were recorded for this stall."));
