@@ -4,7 +4,9 @@ Each Latest release of Latency Sentinel is listed here, newest first. Pre-releas
 
 ## [0.1.0](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.0), December 2026
 
-An automation that talks or waits is no longer told as slow. Announcements and delays are left out of an automation's own time however the steps are written, including side by side in a `parallel` where only one of the speakers is to talk. When a `queued` automation or script has to wait for its own previous run to finish, the Automations tab says so and for how long, where it used to look like a slow run. Commands keep the name of the automation that sent them in one rare case where it was lost. Bug reports take the diagnostics download on the GitHub issue, and the README says what is in it.
+The steps inside a stall are only its own: work Home Assistant ran just before or just after it is no longer drawn under it, on Details or in Where the Time Went on Causes. Each stall is stamped with when it ended, so an automation is listed under the stall that held it when two come close together. A template on a dashboard card is named as an open dashboard's. An automation that talks or waits is no longer told as slow. Announcements and delays are left out of an automation's own time however the steps are written, including side by side in a `parallel` where only one of the speakers is to talk. When a `queued` automation or script has to wait for its own previous run to finish, the Automations tab says so and for how long, where it used to look like a slow run. Commands keep the name of the automation that sent them in one rare case where it was lost. Bug reports take the diagnostics download on the GitHub issue, and the README says what is in it.
+
+Co-authored with @Masterz69, [Masterz69](https://github.com/Masterz69), who found the steps that didn't belong to a stall.
 
 ## [0.0.9](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.9), December 23, 2026
 
