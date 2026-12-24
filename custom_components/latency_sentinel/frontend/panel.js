@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.0 (2026-12-24), build 2
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.0 (2026-12-24), build 3
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -172,6 +172,7 @@ const KINDS = [
   { key: "python", label: "Python, Garbage Collection", test: (s) => s.kind === "python" },
   { key: "homeassistant", label: "Home Assistant", test: (s) => s.kind === "homeassistant" },
   { key: "another_thread", label: "Code Outside the Event Loop", test: (s) => s.kind === "another_thread" },
+  { key: "paused", label: "Home Assistant Paused", test: (s) => s.kind === "paused" },
   { key: "piled_up", label: "Work Piling Up", test: (s) => s.waiting > 0 && !s.workers },
   { key: "workers", label: "Workers Busy", test: (s) => s.workers },
   { key: "unknown", label: "Not Known", test: (s) => s.kind === "unknown" },
