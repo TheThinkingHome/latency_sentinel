@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_settings.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_settings.py, Version: 0.1.0 (2026-12-24)
 
 """The settings screen: the Storage Write Interval, the Processor Time
 Budget and Keep at Full Detail, their defaults, their ranges, and that a
@@ -26,6 +26,9 @@ from custom_components.latency_sentinel.const import (
     CONF_FULL_DETAIL,
     CONF_STORAGE_WRITE_MINUTES,
 )
+
+# These tests say which stalls there were; the machine adds none of its own.
+pytestmark = pytest.mark.usefixtures("only_told_stalls")
 
 
 async def test_it_starts_at_five_minutes(hass: HomeAssistant, loaded_entry) -> None:

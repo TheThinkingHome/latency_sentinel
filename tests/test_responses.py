@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_responses.py, Version: 0.0.7 (2026-12-14)
+# File: tests/test_responses.py, Version: 0.1.0 (2026-12-24)
 
 """Device Sentinel's measure of a device's answer: each event paired with
 the command it is about, Home Assistant's part taken out, the rest told
@@ -25,6 +25,9 @@ from custom_components.latency_sentinel.figures import _response_words
 from custom_components.latency_sentinel.loop_watch import SEEN_BY_WORKERS, Stall
 
 from .test_commands import HUE, _Device
+
+# These tests say which stalls there were; the machine adds none of its own.
+pytestmark = pytest.mark.usefixtures("only_told_stalls")
 
 
 @pytest.fixture

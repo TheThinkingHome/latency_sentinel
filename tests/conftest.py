@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/conftest.py, Version: 0.0.9 (2026-12-22)
+# File: tests/conftest.py, Version: 0.1.0 (2026-12-24)
 
 """Shared test fixtures: a failure on any deprecation Home Assistant
 reports, and Latency Sentinel loaded with quick checks
@@ -18,7 +18,7 @@ import threading
 
 from custom_components.latency_sentinel import loop_watch
 from custom_components.latency_sentinel.const import DOMAIN, NAME
-from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, THREAD_NAME
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, THREAD_NAME, Watchdog
 
 # Checks twenty times a second in tests, so a test about the schedule
 # runs in a fraction of a second; the code under test is the same.
@@ -116,6 +116,17 @@ def nothing_written(loaded_entry, monkeypatch) -> None:
         """Written another time."""
 
     monkeypatch.setattr(loaded_entry.runtime_data, "async_write", _nothing)
+
+
+@pytest.fixture
+def only_told_stalls(monkeypatch) -> None:
+    """Only the stalls a test tells Latency Sentinel of: the watchdog
+    keeps looking, but reports none. A busy machine holds the loop now
+    and then for a tenth of a second or more, a stall of its own that
+    would be counted beside the test's. A test about the watchdog must
+    not use this (rule CODE-08)."""
+    for report in ("_report", "_report_held", "_report_piled", "_report_workers"):
+        monkeypatch.setattr(Watchdog, report, lambda *_args, **_kwargs: True)
 
 
 def watchdog_threads() -> list[threading.Thread]:

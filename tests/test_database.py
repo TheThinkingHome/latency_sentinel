@@ -15,6 +15,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -36,6 +37,9 @@ from custom_components.latency_sentinel.database import (
     StoredStall,
 )
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+# These tests say which stalls there were; the machine adds none of its own.
+pytestmark = pytest.mark.usefixtures("only_told_stalls")
 
 SLOW = Cause("slow_one", "slowlib", ("slow_one/__init__.py:12 crunch",), 3)
 WORST = "sensor.latency_sentinel_worst_stall_today"

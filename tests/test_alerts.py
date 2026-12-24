@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_alerts.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_alerts.py, Version: 0.1.0 (2026-12-24)
 
 """Each one's own alert floor, the events, speaking them and the test
 alert (rules NOTE-04 to NOTE-07)."""
@@ -21,6 +21,9 @@ from custom_components.latency_sentinel import announcements, normals
 from custom_components.latency_sentinel.alerts import Alerts, event_type, quiet
 from custom_components.latency_sentinel.cause import Cause
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+
+# These tests say which stalls there were; the machine adds none of its own.
+pytestmark = pytest.mark.usefixtures("only_told_stalls")
 
 # A light's answers over a day, in seconds, with two odd ones, as on a
 # tester's master bath sink light.

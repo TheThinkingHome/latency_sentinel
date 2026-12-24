@@ -11,12 +11,14 @@ and given back when monitoring stops (rule CAUSE-11)."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import sqlite3
 import time
 import weakref
 from pathlib import Path
 
+import pytest
 from homeassistant.core import HomeAssistant, ServiceCall, StateMachine, callback
 from homeassistant.helpers.condition import async_template
 from homeassistant.helpers.event import TrackTemplate, async_track_template_result
@@ -91,6 +93,7 @@ async def _stall_now(hass: HomeAssistant, watch, seconds: float) -> None:
     await hass.async_block_till_done()
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_a_template_rendered_inside_a_state_saved_is_in_the_outline(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     _track_slow_template(hass)
@@ -107,6 +110,7 @@ async def test_a_template_rendered_inside_a_state_saved_is_in_the_outline(hass: 
     assert saved_seconds >= seconds
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_steps_under_a_millisecond_are_not_kept(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     watch.steps.kept.clear()
@@ -119,6 +123,7 @@ async def test_steps_under_a_millisecond_are_not_kept(hass: HomeAssistant, loade
     assert watch.today_stalls[-1].outline is None
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_the_outline_holds_names_only(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     _track_slow_template(hass)
@@ -143,6 +148,7 @@ async def test_monitoring_off_gives_each_place_back(hass: HomeAssistant, loaded_
     assert watch.steps.installed
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_the_outline_survives_a_restart(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     _track_slow_template(hass)
@@ -191,6 +197,7 @@ async def test_a_file_of_the_seventeenth_layout_is_brought_up_to_date(hass: Home
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_the_diagnostics_show_the_outline_and_its_cost(hass: HomeAssistant, loaded_entry) -> None:
     watch = loaded_entry.runtime_data
     _track_slow_template(hass)
@@ -456,6 +463,7 @@ async def test_an_automation_and_its_steps_are_timed_without_their_waits(hass: H
     assert all(ended - began < 0.25 for began, ended, *_ in script_steps + automations), "the wait is not counted"
 
 
+@pytest.mark.usefixtures("only_told_stalls")
 async def test_a_stall_inside_an_automation_names_it_and_its_step(hass: HomeAssistant, loaded_entry) -> None:
     """The outline of a stall an automation's step held names the step,
     with the automation it belongs to (rule CAUSE-11)."""
@@ -557,11 +565,15 @@ def test_the_steps_past_the_longest_listed_are_counted_and_timed_in_one_row() ->
 
 async def test_steps_under_a_millisecond_are_counted_together(hass: HomeAssistant, loaded_entry) -> None:
     """Hundreds of states saved in a third of a millisecond each hold
-    Home Assistant together: one row says how many and how long."""
+    Home Assistant together: one row says how many and how long. Python
+    collects its garbage inside one of them, as it may at any time: that
+    row is part of the state's, so only the outermost rows are added up."""
     watch = loaded_entry.runtime_data
 
     @callback
-    def listen(_event) -> None:
+    def listen(event) -> None:
+        if event.data["entity_id"] == "sensor.meter_150":
+            gc.collect()
         until = time.perf_counter() + 0.0003
         while time.perf_counter() < until:
             pass
@@ -577,8 +589,8 @@ async def test_steps_under_a_millisecond_are_counted_together(hass: HomeAssistan
     more = {row[1]: row for row in outline if row[1].startswith(MORE)}
     listed = sum(1 for row in outline if row[1] == STATE)
     assert int(more[MORE + STATE][2]) + listed >= 300
-    assert sum(row[3] for row in outline) > seconds * 0.9
-    assert sum(row[3] for row in outline) <= seconds + 0.001
+    outermost = sum(row[3] for row in outline if row[0] == 0)
+    assert seconds * 0.9 < outermost <= seconds + 0.001
 
 
 def test_a_long_stall_of_many_steps_is_worked_out_at_once() -> None:

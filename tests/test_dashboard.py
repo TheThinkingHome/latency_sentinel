@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-23)
+# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-24)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -21,6 +21,9 @@ import pytest
 from homeassistant.core import CoreState, HomeAssistant
 
 from custom_components.latency_sentinel.cause import UNKNOWN, Cause, memory_cleared
+
+# These tests say which stalls there were; the machine adds none of its own.
+pytestmark = pytest.mark.usefixtures("only_told_stalls")
 
 MODULE = Path(__file__).parent.parent / "custom_components" / "latency_sentinel" / "frontend" / "panel.js"
 MANIFEST_VERSION = json.loads((MODULE.parent.parent / "manifest.json").read_text())["version"]
