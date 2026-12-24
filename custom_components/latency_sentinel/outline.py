@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/outline.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/outline.py, Version: 0.1.0 (2026-12-24)
 
 """The stall outline, timed or sampled (rule CAUSE-11).
 
@@ -19,8 +19,9 @@ template belongs to, each automation set off, and each step of a script
 or an automation's actions. An automation and a script step are
 coroutines: each stretch of one between two waits is timed, since that
 is when it holds the loop; its waits are not. Each step's start, end
-and depth are kept for a few seconds, and when a stall ends the steps
-inside it become its outline. Python's garbage collection is a step
+and depth are kept for a few seconds, with the piece of work it ran in,
+and when a stall ends the steps of that piece of work become its
+outline; whatever else the loop ran just before or after is left out. Python's garbage collection is a step
 too, where it ran: it is no integration's own work.
 
 A step shorter than a millisecond is not kept by name: it explains
@@ -45,9 +46,14 @@ import functools
 import heapq
 import sys
 import time
+import weakref
 from collections import deque
 from collections.abc import Callable
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .watchdog import Sighting
 
 # The places a step is timed, as Home Assistant names them: a state
 # saved, with every listener it calls, and a template a tracker renders.
@@ -85,29 +91,63 @@ SHORTEST_KEPT_SECONDS = 0.001
 STEPS_KEPT = 4096
 # The outermost steps kept by number and time alone are added up over
 # stretches this long, and this many stretches are kept.
-ADDED_UP_SECONDS = 0.05
-STRETCHES_KEPT = 1200
+ADDED_UP_SECONDS = 0.02
+STRETCHES_KEPT = 3000
+# The short steps in one stretch before whose work they are is read.
+MANY_SHORT = 8
 # An outline lists at most this many steps, the longest.
 OUTLINE_STEPS_MOST = 40
 # The modules a template's owner may come from when it is no entity.
 OWNER_WORDS = {
     "homeassistant.components.template.trigger": "a template trigger",
     "homeassistant.helpers.condition": "a template condition",
+    "homeassistant.helpers.event": "a script's wait",
+    "homeassistant.components.websocket_api": "an open dashboard",
 }
+# Where the packages of integrations live, by the module's name.
+INTEGRATION_PACKAGES = ("homeassistant.components.", "custom_components.")
+# The frame of the piece of work the loop is running, as a stack shows it.
+WORK_FUNCTION = ("_run", "asyncio/events.py")
+
+
+def work_of(frame: Any) -> weakref.ref[Any] | None:
+    """The piece of work a frame is running in: asyncio's own handle for
+    the callback, held weakly so it is let go as asyncio lets it go. None
+    outside the loop's callbacks, or when it cannot be read."""
+    while frame is not None:
+        code = frame.f_code
+        if code.co_name == WORK_FUNCTION[0] and code.co_filename.replace("\\", "/").endswith(WORK_FUNCTION[1]):
+            handle = frame.f_locals.get("self")
+            try:
+                return None if handle is None else weakref.ref(handle)
+            except TypeError:
+                return None
+        frame = frame.f_back
+    return None
 
 
 def template_owner(frame: Any) -> str | None:
     """The name of what a tracked template belongs to, read from the
     tracker that is rendering it: the entity whose action it will call,
-    or the kind of trigger. Names only (rule CAUSE-11)."""
-    tracker = frame.f_locals.get("self") if frame is not None else None
-    target = getattr(getattr(tracker, "_job", None), "target", None)
-    if target is None:
+    the kind of trigger, an open dashboard whose card holds it, or the
+    integration that tracks it. Names only (rule CAUSE-11)."""
+    if frame is None:
         return None
+    target = getattr(getattr(frame.f_locals.get("self"), "_job", None), "target", None)
     entity_id = getattr(getattr(target, "__self__", None), "entity_id", None)
     if isinstance(entity_id, str):
         return entity_id
-    return OWNER_WORDS.get(getattr(target, "__module__", ""), None)
+    # Not tracked for an entity: named by the code that asked for it.
+    module = frame.f_globals.get("__name__") if target is None else getattr(target, "__module__", None)
+    if not isinstance(module, str):
+        return None
+    for place, words in OWNER_WORDS.items():
+        if module == place or module.startswith(f"{place}."):
+            return words
+    for package in INTEGRATION_PACKAGES:
+        if module.startswith(package):
+            return f"a template of {module.removeprefix(package).split('.')[0]}"
+    return None
 
 
 def script_step_name(run: Any) -> str | None:
@@ -162,6 +202,22 @@ def hand_offs(frame: Any) -> tuple[tuple[str, str | None], ...]:
 
 
 type Step = tuple[int, str, str | None, float]
+# A step as it is kept: when it began and ended, its depth, its kind, its
+# name, and for an outermost one the piece of work it ran in.
+type KeptStep = tuple[float, float, int, str, str | None, weakref.ref[Any] | None]
+
+
+@dataclass(slots=True)
+class Stretch:
+    """Steps kept by number and time alone, over a fiftieth of a second:
+    when it began, each kind's number and time, the work they ran in once
+    read, and how many there are."""
+
+    began: float
+    kinds: dict[str, list[float]]
+    work: weakref.ref[Any] | None = None
+    steps: int = 1
+
 
 
 def more_rows(left_out: dict[str, list[float]]) -> list[Step]:
@@ -226,12 +282,13 @@ class Steps:
 
     def __init__(self) -> None:
         """Nothing is timed until installed."""
-        self.kept: deque[tuple[float, float, int, str, str | None]] = deque()
+        self.kept: deque[KeptStep] = deque()
         # The outermost steps too short to keep, and those let go when
-        # more came than are kept: over each twentieth of a second, when it
-        # began, and each kind's number and time.
-        self.short: deque[tuple[float, dict[str, list[float]]]] = deque(maxlen=STRETCHES_KEPT)
-        self.let_go: deque[tuple[float, dict[str, list[float]]]] = deque(maxlen=STRETCHES_KEPT)
+        # more came than are kept: over each fiftieth of a second, when it
+        # began, each kind's number and time, and for those let go the
+        # work they ran in.
+        self.short: deque[Stretch] = deque(maxlen=STRETCHES_KEPT)
+        self.let_go: deque[Stretch] = deque(maxlen=STRETCHES_KEPT)
         self.depth = 0
         self.calls = 0
         self.unreadable: list[str] = []
@@ -319,15 +376,23 @@ class Steps:
 
     @staticmethod
     def _add_up(
-        stretches: deque[tuple[float, dict[str, list[float]]]], began: float, kind: str, seconds: float
+        stretches: deque[Stretch], began: float, kind: str, seconds: float,
+        work: weakref.ref[Any] | None = None,
     ) -> None:
-        """Add one step to its stretch by number and time."""
-        if not stretches or began - stretches[-1][0] > ADDED_UP_SECONDS:
-            stretches.append((began, {kind: [1, seconds]}))
+        """Add one step to its stretch by number and time. Whose work a
+        short step is, is read from the stack only when many come at once,
+        and once a stretch: alone it explains nothing, and there are too
+        many to read each."""
+        last = stretches[-1] if stretches else None
+        if last is None or began - last.began > ADDED_UP_SECONDS or (work is not None and last.work is not work):
+            stretches.append(Stretch(began, {kind: [1, seconds]}, work))
             return
-        added = stretches[-1][1].get(kind)
+        last.steps += 1
+        if last.steps == MANY_SHORT and work is None:
+            last.work = work_of(sys._getframe(2))  # noqa: SLF001 - whose work, read from the caller
+        added = last.kinds.get(kind)
         if added is None:
-            stretches[-1][1][kind] = [1, seconds]
+            last.kinds[kind] = [1, seconds]
         else:
             added[0] += 1
             added[1] += seconds
@@ -338,8 +403,9 @@ class Steps:
         if len(self.kept) >= STEPS_KEPT:
             old = self.kept.popleft()
             if old[2] == 0:
-                self._add_up(self.let_go, old[0], old[3], old[1] - old[0])
-        self.kept.append((began, ended, depth, kind, name))
+                self._add_up(self.let_go, old[0], old[3], old[1] - old[0], old[5])
+        work = work_of(sys._getframe(2)) if depth == 0 else None  # noqa: SLF001 - whose work, read from the caller
+        self.kept.append((began, ended, depth, kind, name, work))
 
     def garbage_collected(self, began: float, ended: float) -> None:
         """Python's garbage collection on the loop's thread, a step where
@@ -407,41 +473,53 @@ class Steps:
 
     # ------------------------------------------------------- the outline
 
-    def outline(self, since: float, until: float, seconds: float, look: float) -> list[Step] | None:
-        """The steps that ran inside a stall of `seconds`, seen at `look`,
-        reported between two times on the loop's clock, in the order they
-        began, each with its depth under the stall, its kind, its name and
-        how long it took; then one row for each kind not listed, by number
-        and time. None when no step inside it was seen (rule CAUSE-11).
-
-        The window reaches a look or two before the stall, so a step from
-        the work just before it can fall inside: the newest outermost
-        steps are taken, with all inside them, while together they fit
-        in the stall: its length is known to within one look. Each list is
-        copied before it is read, since Python may collect garbage, and so
-        add a step, while it is. A stall of many thousand steps is worked out in one pass over them."""
-        inside = sorted(
-            (step for step in list(self.kept) if step[0] >= since and step[1] <= until), key=lambda step: (step[0], step[2])
+    def _own(self, sighting: Sighting, work: Any) -> list[KeptStep]:
+        """The steps kept by name that ran in the piece of work that held
+        the loop, outermost first, in the order they began."""
+        near = sorted(
+            (step for step in list(self.kept) if step[1] >= sighting.before and step[0] <= sighting.after),
+            key=lambda step: (step[0], step[2]),
         )
-        # Each outermost step with all inside it, in the order they began.
-        groups: list[list[tuple[float, float, int, str, str | None]]] = []
-        for step in inside:
+        chosen: list[KeptStep] = []
+        until: float | None = None
+        for step in near:
             if step[2] == 0:
-                groups.append([step])
-            elif groups and step[1] <= groups[-1][0][1]:
-                groups[-1].append(step)
-        if groups:
-            total = 0.0
-            first = len(groups)
-            while first > 0:
-                began, ended, *_ = groups[first - 1][0]
-                total += ended - began
-                if total > seconds + look and first < len(groups):
-                    break
-                first -= 1
-            chosen = [step for group in groups[first:] for step in group]
-        else:
-            chosen = inside
+                if work is not None:
+                    own = step[5] is not None and step[5]() is work
+                else:
+                    own = step[0] < sighting.last and step[1] > sighting.first
+                until = step[1] if own else None
+                if own:
+                    chosen.append(step)
+            elif until is not None and step[1] <= until:
+                chosen.append(step)
+        return chosen
+
+    def span(self, sighting: Sighting, work: Any) -> tuple[float, float]:
+        """When the stall began and ended, from its sightings, widened to
+        hold its own steps, whose times are exact (rule LOOP-09)."""
+        own = self._own(sighting, work) if work is not None else []
+        if not own:
+            return sighting.began, sighting.ended
+        return min(sighting.began, own[0][0]), max(sighting.ended, *(step[1] for step in own))
+
+    def outline(self, seconds: float, sighting: Sighting, work: Any = None) -> list[Step] | None:
+        """The steps that ran inside a stall of `seconds`, in the order
+        they began, each with its depth under the stall, its kind, its
+        name and how long it took; then one row for each kind not listed,
+        by number and time. None when no step inside it was seen (rule
+        CAUSE-11).
+
+        The looks that bound the stall are up to a look away from it on
+        either side, and its report can come later still, so steps of
+        other work lie close by. Only those that ran in `work`, the piece
+        of work that held the loop, are taken. When that could not be read,
+        those running between its first and last sighting are: they can
+        be no other's. So are the few short steps whose work was not read.
+        Each list is copied before it is read, since Python may collect
+        garbage, and so add a step, while it is. A stall of many thousand
+        steps is worked out in one pass over them."""
+        chosen = self._own(sighting, work)
         listed = set(range(len(chosen)))
         if len(chosen) > OUTLINE_STEPS_MOST:
             listed = set(heapq.nlargest(
@@ -450,16 +528,24 @@ class Steps:
         # What is not listed, by number and time: the short, those let go
         # and those past the longest; never more than the time that is left.
         left_out: dict[str, list[float]] = {}
-        for index, (began, ended, depth, kind, _name) in enumerate(chosen):
+        for index, (began, ended, depth, kind, _name, _work) in enumerate(chosen):
             if depth == 0 and index not in listed:
                 added = left_out.setdefault(kind, [0, 0.0])
                 added[0] += 1
                 added[1] += ended - began
+        first, last = sighting.first, sighting.last
+        if chosen:
+            first, last = min(first, chosen[0][0]), max(last, *(step[1] for step in chosen))
         for stretches in (self.short, self.let_go):
-            for began, kinds in reversed(list(stretches)):
-                if began < since + look:
+            for stretch in reversed(list(stretches)):
+                if stretch.began < sighting.before - ADDED_UP_SECONDS:
                     break
-                for kind, (number, taken) in kinds.items():
+                if work is not None and stretch.work is not None:
+                    if stretch.work() is not work:
+                        continue
+                elif not first <= stretch.began <= last:
+                    continue
+                for kind, (number, taken) in stretch.kinds.items():
                     added = left_out.setdefault(kind, [0, 0.0])
                     added[0] += number
                     added[1] += taken

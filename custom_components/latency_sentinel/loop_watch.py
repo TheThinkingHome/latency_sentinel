@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.0 (2026-12-24)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -91,7 +91,7 @@ from .outline import Steps, sampled_outline
 from .responses import Answer, ResponseDay, ResponseWatch
 from .device_states import DeviceStates
 from .updates import OWN_TIMER_INTEGRATION, SLOW, USUAL_PACE, UpdateWatch
-from .watchdog import LOOK_SECONDS, Watchdog
+from .watchdog import LOOK_SECONDS, Watchdog, Sighting
 
 T = TypeVar("T")
 
@@ -644,6 +644,7 @@ class LoopWatch:
     def _stall_ended(
         self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
         sampled: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
+        work: Any = None, sighting: Sighting | None = None,
     ) -> None:
         """Take a stall from the watchdog, at or past the floor
         (rule LOOP-03), with how long Python cleared memory inside it,
@@ -653,22 +654,28 @@ class LoopWatch:
             return
         now = self.hass.loop.time()
         self._watchdog_stalls_at.append(now)
-        # The steps that ran inside it: timed, from two looks before it
-        # was first seen to now; or sampled by the watchdog while it
+        # The steps that ran inside it: timed, those of the piece of work
+        # that held the loop and of no other; or sampled by the watchdog while it
         # lasted (rule CAUSE-11).
         mode: str | None = None
         outline = None
-        if self.outline_mode == OUTLINE_TIMED and self.steps.installed:
-            outline = self.steps.outline(now - seconds - 2 * self.watchdog.look, now, seconds, self.watchdog.look)
+        ended = sighting.ended if sighting is not None else None
+        if self.outline_mode == OUTLINE_TIMED and self.steps.installed and sighting is not None:
+            began, ended = self.steps.span(sighting, work)
+            seconds = ended - began
+            outline = self.steps.outline(seconds, sighting, work)
             mode = OUTLINE_TIMED
         elif self.outline_mode == OUTLINE_SAMPLED and sampled is not None:
             outline = sampled_outline(sampled, seconds, cleared or 0.0)
             mode = OUTLINE_SAMPLED
-        self.record_stall(seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline, outline_mode=mode)
+        self.record_stall(
+            seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline, outline_mode=mode, ended_at=ended,
+        )
 
     @callback
     def _python_held(
-        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None
+        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None,
+        ended: float | None = None,
     ) -> None:
         """Take a stall that held the whole of Python, from the watchdog's
         late look (rule LOOP-10). Python's garbage collection meanwhile is
@@ -684,10 +691,12 @@ class LoopWatch:
             cause = ANOTHER_THREAD
         else:
             cause = name_cause([snapshot])
-        self.record_stall(seconds, cause, seen_by="held")
+        self.record_stall(seconds, cause, seen_by="held", ended_at=ended)
 
     @callback
-    def _piled_up(self, seconds: float, peak: int, owners: list[tuple[str, int]]) -> None:
+    def _piled_up(
+        self, seconds: float, peak: int, owners: list[tuple[str, int]], ended: float | None = None
+    ) -> None:
         """Take a pile-up from the watchdog: a piece of work that waited
         its turn at two looks or more while no one piece held the loop,
         named for whose work was waiting (rule LOOP-12)."""
@@ -696,17 +705,19 @@ class LoopWatch:
         now = self.hass.loop.time()
         self._watchdog_stalls_at.append(now)
         self._piled_spans.append((now - seconds - 2 * self.watchdog.look - CHECK_STALL_SETTLE_SECONDS, now))
-        self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak)
+        self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak, ended_at=ended)
 
     @callback
-    def _workers_busy(self, seconds: float, peak: int, owners: list[tuple[str, int]]) -> None:
+    def _workers_busy(
+        self, seconds: float, peak: int, owners: list[tuple[str, int]], ended: float | None = None
+    ) -> None:
         """Take a wait for the worker threads from the watchdog: jobs
         waiting with every worker busy, named for whose jobs held the
         workers (rule LOOP-13). Home Assistant still responded, so it is
         listed but not counted as a stall."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self.record_stall(seconds, workers_busy(owners), seen_by=SEEN_BY_WORKERS, waiting_peak=peak)
+        self.record_stall(seconds, workers_busy(owners), seen_by=SEEN_BY_WORKERS, waiting_peak=peak, ended_at=ended)
 
     @callback
     def stalls_since(self, since: datetime) -> list[Stall]:
@@ -725,13 +736,15 @@ class LoopWatch:
     def record_stall(
         self, seconds: float, cause: Cause, seen_by: str = "watchdog", cleared_seconds: float | None = None,
         waiting_peak: int | None = None, outline: list[tuple[int, str, str | None, float]] | None = None,
-        outline_mode: str | None = None,
+        outline_mode: str | None = None, ended_at: float | None = None,
     ) -> None:
         """Record one stall, kept apart while starting, and listed up to
-        the day's limit (rules LOOP-04, LOOP-07)."""
+        the day's limit (rules LOOP-04, LOOP-07). `ended_at` is when it
+        ended on the loop's clock: its report waits its turn behind other
+        work, and can come much later (rule LOOP-09)."""
         during_start_up = self.hass.state is not CoreState.running
         stall = Stall(
-            dt_util.utcnow(), seconds, during_start_up, cause, seen_by, self.watchdog.look,
+            self._ended_utc(ended_at), seconds, during_start_up, cause, seen_by, self.watchdog.look,
             round(cleared_seconds, 4) if cleared_seconds else None, waiting_peak,
             tuple(outline) if outline else None, outline_mode if outline else None,
         )
@@ -744,7 +757,12 @@ class LoopWatch:
             else:
                 tally.stalls += 1
                 tally.worst_seconds = max(tally.worst_seconds, seconds)
-        self.today_stalls.append(stall)
+        # Kept in the order they ended, which is nearly always the order
+        # they are reported in.
+        place = len(self.today_stalls)
+        while place and self.today_stalls[place - 1].ended > stall.ended:
+            place -= 1
+        self.today_stalls.insert(place, stall)
         if len(self.today_stalls) > STALLS_HELD_PER_DAY:
             del self.today_stalls[0]
         self._unwritten_stalls.append(stall)
@@ -752,8 +770,19 @@ class LoopWatch:
             self.alerts.stall(stall)
         self.mark_changed()
         if not during_start_up and counted:
-            self.last_stall = stall
+            if self.last_stall is None or self.last_stall.ended <= stall.ended:
+                self.last_stall = stall
             async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    def _ended_utc(self, ended_at: float | None) -> datetime:
+        """A time on the loop's clock as a time of day; now when there is
+        none, or when it fell before the midnight that began today, whose
+        record this is."""
+        now = dt_util.utcnow()
+        if ended_at is None:
+            return now
+        ended = now - timedelta(seconds=max(self.hass.loop.time() - ended_at, 0.0))
+        return ended if dt_util.as_local(ended).date() == dt_util.as_local(now).date() else now
 
     @callback
     def _midnight(self, now: datetime) -> None:

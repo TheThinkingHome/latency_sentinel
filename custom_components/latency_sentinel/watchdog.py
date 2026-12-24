@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.0 (2026-12-24)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -126,6 +126,28 @@ QUEUE_ATTRIBUTE = "_ready"
 type PileUp = tuple[float, int, list[tuple[str, int]]]
 
 
+@dataclass(frozen=True, slots=True)
+class Sighting:
+    """When a stall was seen, on the loop's clock: the last look before
+    it, the first and last looks that saw it, and the look that found it
+    gone. Between the first and the last it certainly held the loop."""
+
+    before: float
+    first: float
+    last: float
+    after: float
+
+    @property
+    def began(self) -> float:
+        """Its start, to within half a look."""
+        return (self.before + self.first) / 2
+
+    @property
+    def ended(self) -> float:
+        """Its end, to within half a look."""
+        return (self.last + self.after) / 2
+
+
 def running_callback(frame: FrameType | None) -> FrameType | None:
     """Return the frame of the callback the loop is running, or None
     when the loop is idle or cannot be read.
@@ -243,9 +265,9 @@ class Watchdog:
         self,
         loop: asyncio.AbstractEventLoop,
         on_stall: Callable[..., None],
-        on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None], None] | None = None,
-        on_piled: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
-        on_workers: Callable[[float, int, list[tuple[str, int]]], None] | None = None,
+        on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None, float], None] | None = None,
+        on_piled: Callable[[float, int, list[tuple[str, int]], float], None] | None = None,
+        on_workers: Callable[[float, int, list[tuple[str, int]], float], None] | None = None,
     ) -> None:
         """Hold the loop and what to call on it when a stall has ended:
         the stall's length and the snapshots taken while it lasted. And
@@ -381,6 +403,9 @@ class Watchdog:
         each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
+        # asyncio's own handle for the callback held, so its steps can be
+        # told from other work's (rule CAUSE-11).
+        work: Any = None
         loop_clock = self._loop_cpu_clock
         loop_cpu = _thread_cpu(loop_clock)
         first_seen = last_seen = previous_look = before_first = time.monotonic()
@@ -388,7 +413,7 @@ class Watchdog:
         snapshots: list[list[Frame]] = []
         first_snapshot: list[Frame] = []
         next_snapshot = 0.0
-        pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, FrameType | None] | None = None
+        pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, float, FrameType | None] | None = None
         parts = self.look_parts
         clock = time.perf_counter_ns
         since_full = 0
@@ -433,8 +458,8 @@ class Watchdog:
             if pending_hold is not None:
                 # Reported a look later: if the same callback is still
                 # running, it is an ordinary stall and is reported as one.
-                if pending_hold[4] is None or callback is not pending_hold[4]:
-                    if not self._report_held(*pending_hold[:4]):
+                if pending_hold[5] is None or callback is not pending_hold[5]:
+                    if not self._report_held(*pending_hold[:5]):
                         return
                 pending_hold = None
             # A hold inside a callback still running, or inside one
@@ -454,7 +479,7 @@ class Watchdog:
                 else:
                     elsewhere = loop_frame is not None and is_waiting(loop_frame)
                 cleanup = self.cleanups.during(previous_look, now)
-                pending_hold = (gap - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, callback)
+                pending_hold = (gap - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
             if callback is not None and callback is held:
                 sightings += 1
                 last_seen = now
@@ -468,16 +493,17 @@ class Watchdog:
                     # Started between the look before the first sighting
                     # and the first; ended between the last sighting and
                     # this look. The middle of both is within one look.
-                    shortest = last_seen - first_seen
-                    longest = now - before_first
+                    sighting = Sighting(before_first, first_seen, last_seen, now)
                     # Garbage collection inside the stall is said
                     # beside it (rule CAUSE-08).
                     cleared = self.cleanups.during(before_first, now)
                     if not self._report(
-                        (shortest + longest) / 2, snapshots, cleared[0] if cleared else None, samples or None
+                        sighting.ended - sighting.began, snapshots, cleared[0] if cleared else None,
+                        samples or None, work, sighting,
                     ):
                         return
                 held = callback
+                work = None if held is None else held.f_locals.get("self")
                 # A callback first seen after looks that skipped the read,
                 # holding a loop that did no work, may have begun at any
                 # of them (rule LOOP-09).
@@ -508,7 +534,7 @@ class Watchdog:
                 # as itself (rule LOOP-12).
                 covered = sightings >= 2 or gap >= held_after
                 piled = queue.look(now, previous_look, covered)
-                if piled is not None and not self._report_piled(piled):
+                if piled is not None and not self._report_piled(piled, now):
                     return
             workers_from = clock()
             # On the budget's first step, a quiet look leaves the workers
@@ -522,7 +548,7 @@ class Watchdog:
             elif every or workers.sightings:
                 busy = workers.look(now, workers_looked, gap >= held_after)
                 workers_looked = now
-                if busy is not None and not self._report_workers(busy):
+                if busy is not None and not self._report_workers(busy, now):
                     return
             recorder_from = clock()
             recorder = self.recorder
@@ -553,23 +579,25 @@ class Watchdog:
         LOGGER.debug("Watchdog thread ended")
 
     def _report_held(
-        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None
+        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None,
+        ended: float,
     ) -> bool:
-        """Hand a hold of the whole of Python to the loop."""
+        """Hand a hold of the whole of Python to the loop, with when it
+        ended."""
         if self._on_held is None:
             return True
         try:
-            self._loop.call_soon_threadsafe(self._on_held, seconds, snapshot, elsewhere, cleanup)
+            self._loop.call_soon_threadsafe(self._on_held, seconds, snapshot, elsewhere, cleanup, ended)
         except RuntimeError:
             return False
         return True
 
-    def _report_piled(self, piled: PileUp) -> bool:
+    def _report_piled(self, piled: PileUp, ended: float) -> bool:
         """Hand a pile-up to the loop; False once the loop has closed."""
         if self._on_piled is None:
             return True
         try:
-            self._loop.call_soon_threadsafe(self._on_piled, *piled)
+            self._loop.call_soon_threadsafe(self._on_piled, *piled, ended)
         except RuntimeError:
             return False
         return True
@@ -592,13 +620,13 @@ class Watchdog:
             return False
         return True
 
-    def _report_workers(self, busy: WorkersBusy) -> bool:
+    def _report_workers(self, busy: WorkersBusy, ended: float) -> bool:
         """Hand a wait for the workers to the loop; False once the loop
         has closed."""
         if self._on_workers is None:
             return True
         try:
-            self._loop.call_soon_threadsafe(self._on_workers, *busy)
+            self._loop.call_soon_threadsafe(self._on_workers, *busy, ended)
         except RuntimeError:
             return False
         return True
@@ -606,14 +634,12 @@ class Watchdog:
     def _report(
         self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
         samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
+        work: Any = None, sighting: Sighting | None = None,
     ) -> bool:
-        """Hand a stall to the loop, with its samples when it was sampled;
-        False once the loop has closed."""
+        """Hand a stall to the loop, with its samples when it was sampled,
+        the piece of work that held the loop, and when it was seen; False once the loop has closed."""
         try:
-            if samples:
-                self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared, samples)
-            else:
-                self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared)
+            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared, samples, work, sighting)
         except RuntimeError:
             return False
         return True

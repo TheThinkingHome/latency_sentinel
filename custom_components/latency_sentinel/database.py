@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/database.py, Version: 0.1.0 (2026-12-24)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -839,8 +839,10 @@ class StallDatabase:
         size = self.path.stat().st_size if self.path.exists() else 0
         if connection is None:
             return {"bytes": size}
+        optimised = connection.execute("SELECT value FROM meta WHERE key = ?", (OPTIMISED_KEY,)).fetchone()
         return {
             "bytes": size,
+            "put_in_order_on": optimised[0] if optimised else None,
             "stalls_kept": connection.execute("SELECT COUNT(*) FROM stalls").fetchone()[0],
             "days_kept": connection.execute("SELECT COUNT(*) FROM days").fetchone()[0],
             "automation_runs_kept": connection.execute("SELECT COUNT(*) FROM automation_runs").fetchone()[0],
