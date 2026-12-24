@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_database.py, Version: 0.1.0 (2026-12-24)
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
@@ -927,6 +927,7 @@ async def test_a_file_left_mostly_empty_is_made_smaller_once_a_week(hass: HomeAs
     assert _file(hass).stat().st_size < again / 3
     data = await async_get_config_entry_diagnostics(hass, loaded_entry)
     assert data["database"]["last_put_in_order"]["bytes_before"] == again
+    assert data["database"]["put_in_order_on"] == data["database"]["last_put_in_order"]["on"]
 
 
 async def test_a_file_with_little_empty_is_not_rewritten(hass: HomeAssistant, loaded_entry) -> None:

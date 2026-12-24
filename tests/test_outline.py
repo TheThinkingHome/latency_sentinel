@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_outline.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_outline.py, Version: 0.1.0 (2026-12-24)
 
 """The stall outline, timed: the state saved and the template rendered
 inside a stall, each named and timed, names only, kept with the stall
@@ -14,9 +14,11 @@ import asyncio
 import json
 import sqlite3
 import time
+import weakref
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant, ServiceCall, StateMachine, callback
+from homeassistant.helpers.condition import async_template
 from homeassistant.helpers.event import TrackTemplate, async_track_template_result
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
@@ -25,6 +27,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.latency_sentinel.const import DOMAIN, NAME
 from custom_components.latency_sentinel.database import FILE, FOLDER, LAYOUT_VERSION
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+from custom_components.latency_sentinel.watchdog import Sighting
 from custom_components.latency_sentinel.outline import (
     AUTOMATION,
     GARBAGE,
@@ -62,6 +65,18 @@ class Average:
         self.results.append(updates)
 
 
+def _seen(began: float, ended: float) -> Sighting:
+    """A stall seen from its start to its end."""
+    return Sighting(began - 0.1, began, ended, ended + 0.1)
+
+
+def _hold(seconds: float) -> None:
+    """Hold the loop, as an integration's own code does."""
+    until = time.perf_counter() + seconds
+    while time.perf_counter() < until:
+        pass
+
+
 def _track_slow_template(hass: HomeAssistant) -> Average:
     owner = Average()
     template = Template("{{ states('sensor.boiler_tank') }} {{ slow }}", hass)
@@ -71,7 +86,8 @@ def _track_slow_template(hass: HomeAssistant) -> Average:
 
 async def _stall_now(hass: HomeAssistant, watch, seconds: float) -> None:
     """Report the stall the watchdog would have seen."""
-    watch._stall_ended(seconds, [])
+    now = time.monotonic()
+    watch._stall_ended(seconds, [], sighting=Sighting(now - seconds - 0.2, now - seconds, now, now))
     await hass.async_block_till_done()
 
 
@@ -192,20 +208,141 @@ async def test_the_diagnostics_show_the_outline_and_its_cost(hass: HomeAssistant
     assert "reading_processor" in found["set_up"]["opening_and_reading_today_back_seconds"]
 
 
-async def test_a_step_from_the_work_before_the_stall_is_left_out(hass: HomeAssistant, loaded_entry) -> None:
-    """The window reaches a look before the stall, so a step from the
-    work before it can fall inside: only the newest outermost steps that
-    fit in the stall are taken (rule CAUSE-11)."""
-    steps = loaded_entry.runtime_data.steps
-    steps.kept.clear()
+async def _amid_other_work(hass: HomeAssistant, watch, held, wait: float = 0.6) -> list:
+    """Run a piece of work that holds the loop, with other work saving
+    states of its own just before it and just after."""
+
+    @callback
+    def listen(event) -> None:
+        if event.data["entity_id"].startswith(("sensor.other", "sensor.own")):
+            _hold(0.004)
+
+    hass.bus.async_listen("state_changed", listen)
+    await asyncio.sleep(0.35)
+    seen = len(watch.today_stalls)
+    for index in range(6):
+        hass.loop.call_soon(hass.states.async_set, f"sensor.other_{index}", "1")
+    hass.loop.call_soon(held)
+    for index in range(6, 12):
+        hass.loop.call_soon(hass.states.async_set, f"sensor.other_{index}", "1")
+    await asyncio.sleep(wait)
+    return watch.today_stalls[seen:]
+
+
+async def test_other_work_just_before_and_after_is_left_out(hass: HomeAssistant, loaded_entry) -> None:
+    """Chauffage, in issue 5: a stall that was all its own code was drawn
+    with the boiler, the UPS and the shed under it, which Home Assistant
+    had saved just before and just after (rule CAUSE-11)."""
+    (stall,) = await _amid_other_work(hass, loaded_entry.runtime_data, lambda: _hold(0.3))
+    assert stall.outline is None
+
+
+async def test_only_its_own_steps_are_drawn(hass: HomeAssistant, loaded_entry) -> None:
+    def held() -> None:
+        for index in range(4):
+            hass.states.async_set(f"sensor.own_{index}", "1")
+        _hold(0.28)
+
+    (stall,) = await _amid_other_work(hass, loaded_entry.runtime_data, held)
+    assert [row[2] for row in stall.outline if not row[1].startswith(MORE)] == [f"sensor.own_{index}" for index in range(4)]
+
+
+async def test_a_flood_of_short_steps_is_counted_with_its_own_work(hass: HomeAssistant, loaded_entry) -> None:
+    """Whose work the short steps are is read once many come at once, so
+    a flood just before the stall is not counted in it."""
+
+    @callback
+    def listen(event) -> None:
+        if event.data["entity_id"].startswith("sensor.tiny"):
+            _hold(0.0003)
+
+    hass.bus.async_listen("state_changed", listen)
+    for index in range(150):
+        hass.loop.call_soon(hass.states.async_set, f"sensor.tiny_before_{index}", "1")
+
+    def held() -> None:
+        for index in range(700):
+            hass.states.async_set(f"sensor.tiny_{index}", "1")
+
+    await asyncio.sleep(0.35)
+    watch = loaded_entry.runtime_data
+    seen = len(watch.today_stalls)
+    for index in range(150):
+        hass.loop.call_soon(hass.states.async_set, f"sensor.tiny_before_{index}", "2")
+    hass.loop.call_soon(held)
+    await asyncio.sleep(0.8)
+    stall = max(watch.today_stalls[seen:], key=lambda one: one.seconds)
+    counted = sum(int(row[2]) if row[1] == MORE + STATE else 1 for row in stall.outline if row[1].endswith(STATE))
+    assert 600 <= counted <= 790, stall.outline
+
+
+async def test_two_stalls_back_to_back_keep_their_own_steps_and_times(hass: HomeAssistant, loaded_entry) -> None:
+    """The first stall's report waits behind the second: it is stamped
+    with when it ended, not when its report was heard (rule LOOP-09)."""
+    times: dict[str, tuple[float, float]] = {}
+
+    def work(name: str) -> None:
+        began = time.time()
+        hass.states.async_set(f"sensor.own_{name}", "1")
+        _hold(0.3)
+        times[name] = began, time.time()
+
+    def both() -> None:
+        hass.loop.call_soon(work, "second")
+        work("first")
+
+    first, second = await _amid_other_work(hass, loaded_entry.runtime_data, both, 0.9)
+    for stall, name in ((first, "first"), (second, "second")):
+        assert [row[2] for row in stall.outline if row[1] == STATE] == [f"sensor.own_{name}"]
+        assert abs(stall.ended.timestamp() - times[name][1]) < 0.09
+        assert abs(stall.seconds - (times[name][1] - times[name][0])) < 0.12
+
+
+def test_a_stall_is_never_shorter_than_its_own_steps() -> None:
+    """Its looks bound it to within half a look; its steps say exactly."""
+    steps = Steps()
+    steps.kept.append((10.02, 10.38, 0, STATE, "sensor.boiler", None))
+    sighting = Sighting(10.0, 10.1, 10.3, 10.4)
+    assert steps.span(sighting, None) == (sighting.began, sighting.ended)
+
+    class Work:
+        pass
+
+    work = Work()
+    steps.kept.append((10.02, 10.38, 0, STATE, "sensor.boiler", weakref.ref(work)))
+    assert steps.span(sighting, work) == (10.02, 10.38)
+
+
+def test_with_its_work_unread_only_what_ran_while_it_was_seen_is_taken() -> None:
+    steps = Steps()
     steps.kept.extend([
-        (10.00, 10.15, 0, TEMPLATE, "sensor.earlier"),
-        (10.20, 10.36, 0, STATE, "sensor.boiler_tank"),
-        (10.21, 10.35, 1, TEMPLATE, "sensor.boiler_average"),
+        (10.00, 10.05, 0, TEMPLATE, "sensor.earlier", None),
+        (10.15, 10.31, 0, STATE, "sensor.boiler_tank", None),
+        (10.16, 10.30, 1, TEMPLATE, "sensor.boiler_average", None),
+        (10.36, 10.39, 0, STATE, "sensor.later", None),
     ])
-    outline = steps.outline(9.9, 10.40, 0.16, 0.1)
-    assert [name for _, _, name, _ in outline] == ["sensor.boiler_tank", "sensor.boiler_average"]
-    assert [depth for depth, *_ in outline] == [0, 1]
+    outline = steps.outline(0.2, Sighting(10.0, 10.1, 10.3, 10.4))
+    assert [row[:3] for row in outline] == [(0, STATE, "sensor.boiler_tank"), (1, TEMPLATE, "sensor.boiler_average")]
+
+
+async def test_a_dashboards_template_and_a_condition_are_named(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """A card's template belongs to no entity: it is an open dashboard's.
+    A condition's is a condition's, though nothing tracks it."""
+    watch = loaded_entry.runtime_data
+    hass.states.async_set("sensor.pump", "1")
+    client = await hass_ws_client(hass)
+    slow = "{% for i in range(90000) %}{% set x = i * i %}{% endfor %}"
+    await client.send_json_auto_id({"type": "render_template", "template": slow + "{{ states('sensor.pump') }}"})
+    await asyncio.sleep(0.4)
+    watch.steps.kept.clear()
+    hass.states.async_set("sensor.pump", "2")
+    await asyncio.sleep(0.3)
+    assert (TEMPLATE, "an open dashboard") in [(step[3], step[4]) for step in watch.steps.kept]
+    watch.steps.kept.clear()
+    async_template(hass, Template(slow + "{{ is_state('sensor.pump', '2') }}", hass))
+    assert (TEMPLATE, "a template condition") in [(step[3], step[4]) for step in watch.steps.kept]
 
 
 # ------------------------------------------------------------ sampled
@@ -411,7 +548,7 @@ def test_the_steps_past_the_longest_listed_are_counted_and_timed_in_one_row() ->
     CAUSE-11)."""
     steps = Steps()
     ended = _burst(steps, 150, 0.002)
-    outline = steps.outline(999.8, ended, 0.3, 0.1)
+    outline = steps.outline(0.3, _seen(1000.0, ended))
     assert outline is not None
     assert len(outline) == 41
     assert outline[-1] == (0, MORE + STATE, "110", 0.22)
@@ -435,7 +572,7 @@ async def test_steps_under_a_millisecond_are_counted_together(hass: HomeAssistan
     for index in range(300):
         hass.states.async_set(f"sensor.meter_{index}", "1")
     seconds = time.monotonic() - began
-    outline = watch.steps.outline(time.monotonic() - seconds - 0.2, time.monotonic(), seconds, 0.1)
+    outline = watch.steps.outline(seconds, _seen(began, time.monotonic()))
     assert outline is not None
     more = {row[1]: row for row in outline if row[1].startswith(MORE)}
     listed = sum(1 for row in outline if row[1] == STATE)
@@ -451,7 +588,7 @@ def test_a_long_stall_of_many_steps_is_worked_out_at_once() -> None:
     steps = Steps()
     ended = _burst(steps, STEPS_KEPT + 2000, 0.0012)
     began = time.thread_time()
-    outline = steps.outline(999.8, ended, ended - 1000.0, 0.1)
+    outline = steps.outline(ended - 1000.0, _seen(1000.0, ended))
     timed = time.thread_time() - began
     samples = [(0.01, ((STATE, f"sensor.a{i}"), (TEMPLATE, f"sensor.b{i}"))) for i in range(6000)]
     began = time.thread_time()
@@ -473,7 +610,7 @@ def test_a_step_listed_has_the_step_it_ran_in_listed_too() -> None:
         steps._hold(at + 0.0001, at + taken - 0.0001, 1, TEMPLATE, f"sensor.t{index}")
         steps._hold(at, at + taken, 0, STATE, f"sensor.s{index}")
         at += taken
-    outline = steps.outline(999.8, at, at - 1000.0, 0.1)
+    outline = steps.outline(at - 1000.0, _seen(1000.0, at))
     assert outline is not None
     assert [row[0] for row in outline[:-1]] == [0, 1] * 20
     assert outline[0][2] == "sensor.s40"
@@ -498,7 +635,7 @@ async def test_garbage_collection_on_the_loop_is_a_step_of_its_own(hass: HomeAss
     began = time.monotonic()
     hass.states.async_set("sensor.meter", "1")
     seconds = time.monotonic() - began
-    outline = watch.steps.outline(began - 0.2, time.monotonic(), seconds, 0.1)
+    outline = watch.steps.outline(seconds, _seen(began, time.monotonic()))
     assert [row[:3] for row in outline if row[3] >= 0.02] == [(0, STATE, "sensor.meter"), (1, GARBAGE, None)]
     watch.steps.kept.clear()
     await hass.async_add_executor_job(collect, None)
