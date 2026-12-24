@@ -2,11 +2,11 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_database.py, Version: 0.1.0 (2026-12-24)
+# File: tests/test_database.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The database: where it lives, what it keeps, when it writes, how long
 it keeps it, and what happens to a damaged file, a backup and a removal
-(rules STOR-03 to STOR-13)."""
+(rules STOR-03 to STOR-14)."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from custom_components.latency_sentinel.database import (
     StoredStall,
 )
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
+from custom_components.latency_sentinel.events import Happening
 
 # These tests say which stalls there were; the machine adds none of its own.
 pytestmark = pytest.mark.usefixtures("only_told_stalls")
@@ -891,6 +892,87 @@ async def test_a_newer_file_this_version_cannot_use_is_still_set_aside(hass: Hom
 async def test_the_file_says_which_versions_can_use_it(hass: HomeAssistant, loaded_entry) -> None:
     kept = _rows(hass, f"SELECT value FROM meta WHERE key = '{READABLE_FROM_KEY}'")
     assert kept == [(str(READABLE_FROM_LAYOUT),)] and READABLE_FROM_LAYOUT <= LAYOUT_VERSION
+
+
+# ------------------------------------------- a record that cannot be read
+
+
+async def test_one_wrong_value_takes_out_its_own_record_alone(
+    hass: HomeAssistant, loaded_entry, hass_ws_client, caplog
+) -> None:
+    """A record with a value of the wrong kind once stopped the set-up,
+    a view or the diagnostics. It is taken out, and said; the rest is
+    kept and everything opens (rule STOR-14)."""
+    watch = loaded_entry.runtime_data
+    client = await hass_ws_client(hass)
+    for place, (table, column, wrong) in enumerate((
+        ("stalls", "where_lines", "0"), ("stalls", "seconds", "x"), ("stalls", "ended_utc", "9999-99-99T00:00:00"),
+        ("stalls", "integration", b"\xff"), ("stalls", "local_date", ""), ("stalls", "seconds", float("inf")),
+    )):
+        caplog.clear()
+        watch.record_stall(0.3, SLOW)
+        watch.record_stall(0.4, SLOW)
+        assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+        before = _rows(hass, "SELECT COUNT(*) FROM stalls")[0][0]
+        with sqlite3.connect(_file(hass)) as connection:
+            connection.execute(f"UPDATE {table} SET {column} = ? WHERE id = (SELECT MAX(id) FROM {table})", (wrong,))
+        assert await hass.config_entries.async_setup(loaded_entry.entry_id), (column, wrong)
+        await hass.async_block_till_done()
+        watch = loaded_entry.runtime_data
+        assert _rows(hass, "SELECT COUNT(*) FROM stalls")[0][0] == before - 1, (column, wrong)
+        assert watch.database.unreadable_dropped == 1 and "1 record(s)" in caplog.text
+        await client.send_json({"id": place + 1, "type": "latency_sentinel/period", "period": "today"})
+        assert (await client.receive_json())["success"], (column, wrong)
+    assert list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*")) == []
+
+
+async def test_a_set_up_time_that_is_no_number_is_left_out(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """One such stopped every tab; the start is told without it (rule
+    STOR-14)."""
+    watch = loaded_entry.runtime_data
+    now = dt_util.utcnow()
+    watch.happenings.unwritten.extend([
+        Happening(now, "home_assistant_started"), Happening(now, "slow_set_up", "hue", " "),
+        Happening(now, "slow_set_up", "zha", "5.6"),
+    ])
+    await watch.async_write()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "latency_sentinel/period", "period": "today"})
+    reply = await client.receive_json()
+    assert reply["success"], reply
+    (started,) = [event["words"] for event in reply["result"]["events"] if event["kind"] == "home_assistant_started"]
+    assert started.startswith("Home Assistant started. Slowest to set up: ") and "5.6 s" in started
+    assert "hue" not in started.lower()
+
+
+async def test_a_sound_file_loses_nothing_when_opened(hass: HomeAssistant, loaded_entry) -> None:
+    """Every record and key a house writes passes, the empty and the odd
+    ones too, and a later version's columns are not judged."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.3, SLOW)
+    watch.record_stall(61.0, Cause(None, None, (), 0), seen_by="held")
+    watch.record_stall(0.5, SLOW, cleared_seconds=0.2, waiting_peak=4,
+                       outline=[(0, "state", "sensor.a", 0.1)], outline_mode="timed")
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _as_a_newer_version_left_it(hass, LAYOUT_VERSION)
+    tables = [name for (name,) in _rows(hass, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+    before = {table: _rows(hass, f"SELECT COUNT(*) FROM {table}") for table in tables}
+    assert before["stalls"] == [(3,)] and before["meta"][0][0] >= 4 and before["days"] == [(1,)]
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert loaded_entry.runtime_data.database.unreadable_dropped == 0
+    assert {table: _rows(hass, f"SELECT COUNT(*) FROM {table}") for table in tables} == before
+
+
+async def test_a_file_that_does_not_say_its_layout_is_set_aside(hass: HomeAssistant, loaded_entry) -> None:
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    with sqlite3.connect(_file(hass)) as connection:
+        connection.execute("UPDATE meta SET value = '' WHERE key = 'layout'")
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(list(_file(hass).parent.glob(f"{DAMAGED_PREFIX}*"))) == 1
 
 
 # ------------------------------------------------ put in order each week

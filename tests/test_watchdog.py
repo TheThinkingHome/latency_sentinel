@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_watchdog.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.latency_sentinel.const import DOMAIN, NAME
+from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
 from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, running_callback
 
 from .conftest import QUICK_INTERVAL_SECONDS, watchdog_threads
@@ -366,6 +367,42 @@ async def test_a_hold_from_another_thread_is_not_blamed_on_the_loop(hass: HomeAs
     assert stall.cause.integration == "another_thread"
 
 
+async def test_a_hold_with_the_whole_program_still_is_no_codes(
+    hass: HomeAssistant, loaded_entry, monkeypatch
+) -> None:
+    """A machine that gives the program no time stops every thread, so
+    no code is blamed (rule CAUSE-06)."""
+    from custom_components.latency_sentinel import watchdog
+
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    monkeypatch.setattr(watchdog.time, "process_time", lambda: 5.0)
+    # A few looks by the stopped clock before the hold.
+    await asyncio.sleep(0.3)
+    await hass.async_add_executor_job(_slow_one().hold_all_of_python, 0.4)
+    await asyncio.sleep(0.8)
+    (stall,) = watch.today_stalls
+    assert (stall.seen_by, stall.cause.integration) == ("held", "paused")
+
+
+def test_whose_hold_it_was_is_read_from_the_processor_time() -> None:
+    from custom_components.latency_sentinel.cause import ANOTHER_THREAD, PAUSED
+    from custom_components.latency_sentinel.watchdog import held_elsewhere
+
+    for loop_worked, program_worked, waiting, whose in (
+        (0.95, 1.0, False, None),
+        (0.01, 1.0, False, ANOTHER_THREAD),
+        (0.0, 0.002, False, PAUSED),
+        # A machine so busy that the program got a quarter of its time.
+        (0.24, 0.25, False, None),
+        (0.01, 0.25, False, ANOTHER_THREAD),
+        # A system that cannot give one thread's time.
+        (None, 1.0, True, ANOTHER_THREAD),
+        (None, 1.0, False, None),
+    ):
+        assert held_elsewhere(1.0, loop_worked, program_worked, waiting) is whose, (loop_worked, program_worked)
+
+
 def test_python_reports_each_clearing_of_memory(monkeypatch) -> None:
     import gc
 
@@ -448,6 +485,8 @@ async def test_memory_cleared_inside_a_stall_is_kept_with_it(hass: HomeAssistant
     watch._stall_ended(0.4, [], None)
     stalls = watch.today_stalls[-2:]
     assert [s.cleared_seconds for s in stalls] == [0.58, None]
+    said = (await async_get_config_entry_diagnostics(hass, loaded_entry))["today_stalls"]["stalls"][-2:]
+    assert [entry.get("garbage_collection_seconds") for entry in said] == [0.58, None]
     await watch.async_write()
     # Kept by the local day, which is not the UTC one for part of each day.
     _, stored = await watch.database.async_load_day(dt_util.as_local(stalls[0].ended).date())

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-24)
+# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from homeassistant.core import CoreState, HomeAssistant
 
+from custom_components.latency_sentinel import alerts, figures
 from custom_components.latency_sentinel.cause import UNKNOWN, Cause, memory_cleared
 
 # These tests say which stalls there were; the machine adds none of its own.
@@ -1461,3 +1462,13 @@ def test_a_commands_time_too_short_to_show_is_said_in_the_same_words_as_elsewher
 
     assert [fmt_part(seconds) for seconds in (0.0, 0.0049, 0.005, 2.19)] == [
         "under 0.01 s", "under 0.01 s", "0.01 s", "2.19 s"]
+
+
+def test_each_cause_that_is_no_integration_has_its_own_kind_on_the_dashboard() -> None:
+    """A cause the server names a kind of its own can be chosen under
+    Kind, and is named in plain words and aloud (rules DASH-04, DASH-06)."""
+    panel = MODULE.read_text(encoding="utf-8")
+    for cause in ("python", "homeassistant", "another_thread", "paused"):
+        assert figures.stall_kind(cause) == cause
+        assert f's.kind === "{cause}"' in panel
+        assert cause in figures.NAMES_NOT_INTEGRATIONS and cause in alerts.SAID_NOT_INTEGRATIONS

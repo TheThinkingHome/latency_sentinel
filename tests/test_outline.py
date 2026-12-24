@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_outline.py, Version: 0.1.0 (2026-12-24)
+# File: tests/test_outline.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The stall outline, timed: the state saved and the template rendered
 inside a stall, each named and timed, names only, kept with the stall
@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import socket
 import sqlite3
+import threading
 import time
 import weakref
 from pathlib import Path
@@ -316,8 +318,91 @@ def test_a_stall_is_never_shorter_than_its_own_steps() -> None:
         pass
 
     work = Work()
-    steps.kept.append((10.02, 10.38, 0, STATE, "sensor.boiler", weakref.ref(work)))
-    assert steps.span(sighting, work) == (10.02, 10.38)
+    steps.kept.append((10.02, 10.38, 0, STATE, "sensor.boiler", (weakref.ref(work), 9.9)))
+    assert steps.span(sighting, (work, 9.9)) == (10.02, 10.38)
+
+
+def test_the_same_work_in_another_turn_of_the_loop_is_other_work() -> None:
+    """One handle runs each message a connection reads, a turn apart."""
+    class Work:
+        pass
+
+    steps, work = Steps(), Work()
+    steps.kept.extend([
+        (10.02, 10.05, 0, STATE, "sensor.earlier", (weakref.ref(work), 10.01)),
+        (10.08, 10.38, 0, STATE, "sensor.slow", (weakref.ref(work), 10.07)),
+    ])
+    sighting = Sighting(10.0, 10.1, 10.3, 10.4)
+    assert steps.span(sighting, (work, 10.07)) == (sighting.began, 10.38)
+    assert steps.span(sighting, (work, 10.01)) == (10.02, sighting.ended)
+    assert [row[2] for row in steps.outline(0.3, sighting, (work, 10.07))] == ["sensor.slow"]
+
+
+def test_a_state_saved_from_another_thread_is_not_timed() -> None:
+    """Some integrations save states from a worker thread. One that began
+    before the loop's own step and ended inside it left every later step
+    under a step that was not there, so no stall had any (rule CAUSE-11)."""
+    steps = Steps()
+    steps.loop_thread_id = threading.get_ident()
+    inside, go_on = threading.Event(), threading.Event()
+
+    def save(_machine, entity_id: str) -> None:
+        if entity_id == "sensor.from_a_thread":
+            inside.set()
+            go_on.wait(5)
+        else:
+            go_on.set()
+            thread.join(5)
+
+    timed = steps._state_timed(save)
+    thread = threading.Thread(target=timed, args=(None, "sensor.from_a_thread"))
+    thread.start()
+    assert inside.wait(5)
+    timed(None, "sensor.from_the_loop")
+    assert (steps.depth, steps.calls) == (0, 1)
+
+
+async def test_a_connections_earlier_messages_are_not_in_its_stall(hass: HomeAssistant, loaded_entry) -> None:
+    """Two messages read a moment apart from one connection, the second
+    slow: the stall is the second's alone (rule CAUSE-11)."""
+    watch = loaded_entry.runtime_data
+    ours, theirs = socket.socketpair()
+    for end in (ours, theirs):
+        end.setblocking(False)
+    held: list[float] = []
+
+    @callback
+    def listen(event) -> None:
+        until = time.perf_counter() + {"sensor.earlier": 0.03, "sensor.slow": 0.35}.get(event.data["entity_id"], 0.0)
+        while time.perf_counter() < until:
+            pass
+
+    def read() -> None:
+        name = "sensor.slow" if ours.recv(1) == b"s" else "sensor.earlier"
+        began = time.monotonic()
+        hass.states.async_set(name, str(began))
+        if name == "sensor.slow":
+            held.append(time.monotonic() - began)
+
+    hass.bus.async_listen("state_changed", listen)
+    hass.loop.add_reader(ours, read)
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0.4)
+            for message in (b"e", b"e", b"s"):
+                theirs.send(message)
+                await asyncio.sleep(0.035)
+            await asyncio.sleep(0.4)
+    finally:
+        hass.loop.remove_reader(ours)
+        ours.close()
+        theirs.close()
+    named = [
+        {row[2] for row in stall.outline} for stall in watch.today_stalls
+        if stall.outline and any(row[2] == "sensor.slow" for row in stall.outline)
+    ]
+    assert len(held) == 3 and len(named) == 3
+    assert not any("sensor.earlier" in names for names in named), named
 
 
 def test_with_its_work_unread_only_what_ran_while_it_was_seen_is_taken() -> None:

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_automations.py, Version: 0.1.0 (2026-12-23)
+# File: tests/test_automations.py, Version: 0.1.0 (2026-12-24), build 3
 
 """Late automations: each run timed in stages from Home Assistant's own
 trace, waiting on purpose left out, judged against its own normal, kept,
@@ -438,10 +438,80 @@ async def test_a_trace_already_let_go_is_counted_never_guessed(hass: HomeAssista
     watch = loaded_entry.runtime_data.automations
     hass.bus.async_fire("ls_test")
     await hass.async_block_till_done()
+    for waiting in watch._waiting.values():
+        waiting.trace = None
     hass.data[DATA_TRACE].clear()
     await asyncio.sleep(0.5)
     assert watch.runs_today == 0
     assert watch.runs_let_go == 1
+
+
+async def test_a_burst_outlasting_the_traces_kept_is_read_whole(hass: HomeAssistant, loaded_entry, slow_service) -> None:
+    """Home Assistant keeps an item's last five traces; twelve runs at
+    once are all read (rule AUTO-02)."""
+    await _automations(hass, _automation("burst", [{"action": "test.slow"}], mode="parallel", max=20))
+    watch = loaded_entry.runtime_data.automations
+    for _ in range(12):
+        hass.bus.async_fire("ls_test")
+    await asyncio.sleep(1.2)
+    assert (watch.runs_today, watch.runs_let_go) == (12, 0)
+
+
+async def test_a_queue_longer_than_the_traces_kept_names_every_wait(
+    hass: HomeAssistant, loaded_entry, nothing_written, slow_service
+) -> None:
+    """Each of eight runs in line has the time it waited taken out of its
+    own, the ones whose previous run's trace is gone too (rule AUTO-12)."""
+    slow_service["seconds"] = 0.1
+    await _automations(hass, _automation("line", [{"action": "test.slow"}], mode="queued", max=20))
+    watch = loaded_entry.runtime_data.automations
+    for _ in range(8):
+        hass.bus.async_fire("ls_test")
+    await asyncio.sleep(2.2)
+    runs = sorted(watch.unwritten, key=lambda run: run.finished)
+    assert len(runs) == 8 and watch.runs_let_go == 0
+    waits = [run.queued_seconds for run in runs]
+    assert waits == sorted(waits) and waits[0] == 0 and waits[-1] > 0.5
+    longest = max(run.own_seconds for run in runs)
+    assert longest < waits[-1] / 2, [(run.own_seconds, run.queued_seconds) for run in runs]
+
+
+async def test_a_script_called_again_and_again_by_one_run_is_read_each_time(
+    hass: HomeAssistant, loaded_entry, nothing_written, slow_service
+) -> None:
+    """The calls share the run's context (rule AUTO-09)."""
+    assert await async_setup_component(hass, "script", {"script": {"say": {"sequence": [{"action": "test.slow"}]}}})
+    await _automations(hass, _automation("thrice", [{"action": "script.say"}] * 3))
+    watch = loaded_entry.runtime_data.automations
+    await _run(hass, 1.2)
+    assert len([run for run in watch.unwritten if run.kind == "script"]) == 3
+    (run,) = [run for run in watch.unwritten if run.kind == "automation"]
+    assert all(step.inside is not None for step in run.slowest_steps)
+
+
+@pytest.mark.parametrize("moved", [3600.0, -3600.0])
+async def test_a_run_the_clock_was_moved_under_is_not_timed(
+    hass: HomeAssistant, loaded_entry, slow_service, monkeypatch, moved: float
+) -> None:
+    """A clock put right by an hour mid-run would make the run an hour
+    long, or none at all: neither is kept (rule AUTO-13)."""
+    await _automations(hass, _automation("clock", [{"action": "test.slow"}, {"action": "test.slow"}]))
+    watch = loaded_entry.runtime_data.automations
+    real = dt_util.utcnow
+    hass.bus.async_fire("ls_test")
+    await asyncio.sleep(0.05)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: real() + timedelta(seconds=moved))
+    await asyncio.sleep(1.0)
+    assert (watch.runs_today, watch.runs_let_go, watch.runs_clock_moved) == (0, 0, 1)
+    assert not watch._waiting
+
+
+def test_a_clock_only_drifting_is_not_moved(monkeypatch) -> None:
+    now = automations.time.monotonic()
+    waiting = automations._Waiting("automation", "automation.a", None, "c", "automation.a", "A", dt_util.utcnow(), now - 7200)
+    for ahead, moved in ((0.9, False), (-6.0, False), (9.5, True), (-9.5, True)):
+        monkeypatch.setattr(automations, "_clock_ahead", lambda ahead=ahead: ahead)
+        assert automations._clock_moved(waiting) is moved, ahead
 
 
 async def test_runs_and_normals_survive_a_restart(hass: HomeAssistant, loaded_entry, slow_service) -> None:
