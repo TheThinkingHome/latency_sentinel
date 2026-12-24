@@ -18,7 +18,8 @@ This section covers how Latency Sentinel times each automation and script run, a
 - **The run's trace is found by the run id the event carries,** or, before Home Assistant 2026.11 added it, by the context the run and its trace share.
 - **The timer runs only while a run is waiting to be read,** so a house where no automation runs gives it nothing to do.
 - **A run still going after 6 hours is let go;** at most 500 runs wait to be read at once.
-- **Home Assistant keeps the last few traces of each automation,** 5 unless set otherwise. A run whose trace was replaced before it was read is let go and counted.
+- **The trace is held from the run's start,** since Home Assistant keeps the last few traces of each automation, 5 unless set otherwise, and a burst replaces them before they are read: of 20 runs of a restarted motion light in 8 seconds, 6 were read without it, and all 20 with it. It is let go as soon as the run is read. A run whose trace cannot be found at all is let go and counted.
+- **Each run is its own,** even when one run calls the same script again and again: the calls share a context, and are told apart by when they were heard.
 - **While monitoring is off,** runs are not heard.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py).
@@ -119,8 +120,16 @@ This section covers how Latency Sentinel times each automation and script run, a
 ### AUTO-12 Waiting for Its Own Previous Run
 
 **A run of an automation or script in `queued` mode that starts while its previous run is still going waits in line until that run finishes. The wait is not the run's own time, and it is said: "Waiting for its own previous run".** James, 23 December 2026.
-- **Where it is read:** Home Assistant holds the run after its actions have begun and before its first step, so the trace has no step for it. It is the time from the run's start to the finish of the last run that had started before it, or to its own first step if that comes first, both read from the traces Home Assistant keeps. Without such a run, that time is the run's own.
+- **Where it is read:** Home Assistant holds the run after its actions have begun and before its first step, so the trace has no step for it. It is the time from the run's start to the finish of the last run that had started before it, or to its own first step if that comes first. The finishes come from the runs heard, the last 50 of each queued automation or script, and from the traces Home Assistant keeps. Without such a run, that time is the run's own.
 - **From 0.01 s it is kept,** among the run's slowest steps. From half a second the run is listed on Automations with the held-up runs, and counted under Held Up (rule [DASH-17](Rulebook__13_DASH_Dashboard.md#dash-17-automations)). The sensors and the day's counts stay for stalls alone.
 - **It does not alert:** it is how the automation was written, not a slowdown.
 
 *Proof:* [`test_automations.py`](../tests/test_automations.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
+
+### AUTO-13 A Clock Moved During a Run
+
+**A run is not timed when Home Assistant's clock was moved while it went on; it is counted as `runs_the_clock_moved_under` in the diagnostics.** A trace's times are by that clock. A clock put right by an hour made a run of 1.2 seconds one of 3,601 seconds, which could alert, or one of no time at all. It is likeliest on a small computer with no clock of its own, which starts after a power cut with the wrong time.
+- **How it is told:** the difference between Home Assistant's clock and the machine's own, which nothing sets, is taken when the run is heard and again when it is read. More than a second apart, and a thousandth of the time between for a clock being kept to time, it was moved.
+- **Nothing else changes:** stalls and commands are timed by the machine's own clock.
+
+*Proof:* [`test_automations.py`](../tests/test_automations.py).

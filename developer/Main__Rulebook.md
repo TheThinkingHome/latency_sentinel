@@ -16,19 +16,19 @@
 
 ## Sections
 
-140 rules in all.
+142 rules in all.
 
 | # | Code | Section | Rules | File |
 |---|---|---|---|---|
 | 01 | GEN | General | not yet written | |
 | 02 | LOOP | Main Loop | 20 | [Rulebook__02_LOOP_Main_Loop.md](Rulebook__02_LOOP_Main_Loop.md) |
-| 03 | AUTO | Automations and Scripts | 12 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
+| 03 | AUTO | Automations and Scripts | 13 | [Rulebook__03_AUTO_Automations_and_Scripts.md](Rulebook__03_AUTO_Automations_and_Scripts.md) |
 | 04 | CMD | Commands | not yet written | |
 | 05 | CAUSE | Causes | 11 | [Rulebook__05_CAUSE_Causes.md](Rulebook__05_CAUSE_Causes.md) |
 | 06 | NOTE | Alerts | 8 | [Rulebook__06_NOTE_Announcements.md](Rulebook__06_NOTE_Announcements.md) |
 | 07 | REP | Repairs | not yet written | |
 | 08 | CFG | Settings | 8 | [Rulebook__08_CFG_Settings.md](Rulebook__08_CFG_Settings.md) |
-| 09 | STOR | Storage | 13 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |
+| 09 | STOR | Storage | 14 | [Rulebook__09_STOR_Storage.md](Rulebook__09_STOR_Storage.md) |
 | 10 | REL | Releases | 8 | [Rulebook__10_REL_Releases.md](Rulebook__10_REL_Releases.md) |
 | 11 | CODE | Code and Tests | 16 | [Rulebook__11_CODE_Code_and_Tests.md](Rulebook__11_CODE_Code_and_Tests.md) |
 | 12 | BUD | Budget | 11 | [Rulebook__12_BUD_Budget.md](Rulebook__12_BUD_Budget.md) |

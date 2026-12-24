@@ -6,7 +6,7 @@ This section covers what Latency Sentinel keeps, where, when it is written, how 
 
 ### STOR-01 Nothing Is Written to Disk Yet
 
-Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#stor-03-the-file) to [STOR-13](#stor-13-put-in-order-each-week).
+Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#stor-03-the-file) to [STOR-14](#stor-14-a-record-that-cannot-be-read).
 
 *Proof:* retired.
 
@@ -106,5 +106,15 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 - **Only with room:** free disk of more than twice the file's size, since the file is copied as it is rewritten.
 - **Never during a backup;** it waits for the next midnight (rule [STOR-07](#stor-07-writes-wait-for-a-backup)).
 - **The day is kept in the file,** so restarts neither repeat it nor put it off. Its processor time counts in Latency Sentinel's own cost, and the diagnostics say when it was last done since loaded, how much was empty and what it saved, as `last_put_in_order`, and the day kept in the file as `put_in_order_on`.
+
+*Proof:* [`test_database.py`](../tests/test_database.py).
+
+### STOR-14 A Record That Cannot Be Read
+
+**When the file is opened, each record holding a value of the wrong kind is taken out: a number that is none, a time or a date that is none, a list that is none. The rest is kept, the warning is logged once with how many, and the diagnostics count them as `unreadable_records_dropped`.** SQLite finds a file damaged as a file (rule [STOR-09](#stor-09-a-damaged-file)); one wrong value in a sound file it reads without a word, and it stopped the set-up, a view or the diagnostics.
+- **Only the columns this version makes are judged,** so a later version's own are left alone (rule [STOR-10](#stor-10-the-files-own-version)).
+- **A file that does not say its layout** is set aside as damaged.
+- **Its cost:** SQLite looks through the file itself, in a worker thread: 80 ms for James's 25.8 MB file on the build machine, once at each start.
+- **Nothing sound is taken:** 11 copies of James's file, 21 to 24 December 2026, lost no record.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
