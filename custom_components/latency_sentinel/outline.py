@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/outline.py, Version: 0.1.0 (2026-12-24), build 2
+# File: custom_components/latency_sentinel/outline.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The stall outline, timed or sampled (rule CAUSE-11).
 
@@ -21,8 +21,9 @@ coroutines: each stretch of one between two waits is timed, since that
 is when it holds the loop; its waits are not. Each step's start, end
 and depth are kept for a few seconds, with the piece of work it ran in,
 and when a stall ends the steps of that piece of work become its
-outline; whatever else the loop ran just before or after is left out. Python's garbage collection is a step
-too, where it ran: it is no integration's own work.
+outline; whatever else the loop ran just before or after is left out,
+an earlier message of the same network connection too. Python's garbage
+collection is a step too, where it ran: it is no integration's own work.
 
 A step shorter than a millisecond is not kept by name: it explains
 nothing alone. Hundreds of them can hold the loop together, so their
@@ -45,6 +46,7 @@ from __future__ import annotations
 import functools
 import heapq
 import sys
+import threading
 import time
 import weakref
 from collections import deque
@@ -108,18 +110,37 @@ OWNER_WORDS = {
 INTEGRATION_PACKAGES = ("homeassistant.components.", "custom_components.")
 # The frame of the piece of work the loop is running, as a stack shows it.
 WORK_FUNCTION = ("_run", "asyncio/events.py")
+# What asyncio's loop calls the time it works out at the start of a turn.
+TURN_NAME = "end_time"
+
+# A piece of work the loop ran: its handle, and the loop's turn. The one
+# holding the loop has the handle itself, a step kept only a weak one.
+type Work = tuple[weakref.ref[Any], float | None]
+type HeldWork = tuple[Any, float | None]
 
 
-def work_of(frame: Any) -> weakref.ref[Any] | None:
+def turn_of(work_frame: Any) -> float | None:
+    """The loop's turn a piece of work runs in: the time asyncio works
+    out once at each turn, read from the frame that runs the work. None
+    when it cannot be read."""
+    loop_frame = work_frame.f_back
+    turn = None if loop_frame is None else loop_frame.f_locals.get(TURN_NAME)
+    return turn if isinstance(turn, float) else None
+
+
+def work_of(frame: Any) -> Work | None:
     """The piece of work a frame is running in: asyncio's own handle for
-    the callback, held weakly so it is let go as asyncio lets it go. None
-    outside the loop's callbacks, or when it cannot be read."""
+    the callback, held weakly so it is let go as asyncio lets it go, and
+    the loop's turn. A network connection has one handle for every
+    message it reads, and the loop runs it once a turn at most, so the
+    two together are one run of it. None outside the loop's callbacks, or
+    when it cannot be read."""
     while frame is not None:
         code = frame.f_code
         if code.co_name == WORK_FUNCTION[0] and code.co_filename.replace("\\", "/").endswith(WORK_FUNCTION[1]):
             handle = frame.f_locals.get("self")
             try:
-                return None if handle is None else weakref.ref(handle)
+                return None if handle is None else (weakref.ref(handle), turn_of(frame))
             except TypeError:
                 return None
         frame = frame.f_back
@@ -204,7 +225,7 @@ def hand_offs(frame: Any) -> tuple[tuple[str, str | None], ...]:
 type Step = tuple[int, str, str | None, float]
 # A step as it is kept: when it began and ended, its depth, its kind, its
 # name, and for an outermost one the piece of work it ran in.
-type KeptStep = tuple[float, float, int, str, str | None, weakref.ref[Any] | None]
+type KeptStep = tuple[float, float, int, str, str | None, Work | None]
 
 
 @dataclass(slots=True)
@@ -215,9 +236,20 @@ class Stretch:
 
     began: float
     kinds: dict[str, list[float]]
-    work: weakref.ref[Any] | None = None
+    work: Work | None = None
     steps: int = 1
 
+
+def ran_in(kept: Work, work: HeldWork) -> bool:
+    """Whether a step kept with `kept` ran in this piece of work."""
+    return kept[0]() is work[0] and kept[1] == work[1]
+
+
+def same_work(one: Work | None, other: Work | None) -> bool:
+    """Whether two steps were kept with the same piece of work."""
+    if one is None or other is None:
+        return one is other
+    return one[0] is other[0] and one[1] == other[1]
 
 
 def more_rows(left_out: dict[str, list[float]]) -> list[Step]:
@@ -290,6 +322,9 @@ class Steps:
         self.short: deque[Stretch] = deque(maxlen=STRETCHES_KEPT)
         self.let_go: deque[Stretch] = deque(maxlen=STRETCHES_KEPT)
         self.depth = 0
+        # The event loop's thread, the only one timed: a state saved from
+        # another would leave the depth wrong for good.
+        self.loop_thread_id = 0
         self.calls = 0
         self.unreadable: list[str] = []
         self.installed = False
@@ -305,6 +340,7 @@ class Steps:
         """Put a stopwatch at each place; a place that is not as expected
         is left alone and named in `unreadable`."""
         self.unreadable = []
+        self.loop_thread_id = threading.get_ident()
         if self._originals:
             return
         for module_name, class_name, name in PLACES:
@@ -377,14 +413,14 @@ class Steps:
     @staticmethod
     def _add_up(
         stretches: deque[Stretch], began: float, kind: str, seconds: float,
-        work: weakref.ref[Any] | None = None,
+        work: Work | None = None,
     ) -> None:
         """Add one step to its stretch by number and time. Whose work a
         short step is, is read from the stack only when many come at once,
         and once a stretch: alone it explains nothing, and there are too
         many to read each."""
         last = stretches[-1] if stretches else None
-        if last is None or began - last.began > ADDED_UP_SECONDS or (work is not None and last.work is not work):
+        if last is None or began - last.began > ADDED_UP_SECONDS or (work is not None and not same_work(last.work, work)):
             stretches.append(Stretch(began, {kind: [1, seconds]}, work))
             return
         last.steps += 1
@@ -414,9 +450,11 @@ class Steps:
             self._hold(began, ended, self.depth, GARBAGE, None)
 
     def _state_timed(self, original: Callable[..., Any]) -> Callable[..., Any]:
-        steps = self
+        steps, get_ident = self, threading.get_ident
 
         def timed(machine: Any, entity_id: Any, *args: Any, **kwargs: Any) -> Any:
+            if get_ident() != steps.loop_thread_id:
+                return original(machine, entity_id, *args, **kwargs)
             steps.calls += 1
             depth = steps.depth
             steps.depth = depth + 1
@@ -447,9 +485,11 @@ class Steps:
         return timed
 
     def _template_timed(self, original: Callable[..., Any]) -> Callable[..., Any]:
-        steps = self
+        steps, get_ident = self, threading.get_ident
 
         def timed(template: Any, *args: Any, **kwargs: Any) -> Any:
+            if get_ident() != steps.loop_thread_id:
+                return original(template, *args, **kwargs)
             steps.calls += 1
             depth = steps.depth
             steps.depth = depth + 1
@@ -473,7 +513,7 @@ class Steps:
 
     # ------------------------------------------------------- the outline
 
-    def _own(self, sighting: Sighting, work: Any) -> list[KeptStep]:
+    def _own(self, sighting: Sighting, work: HeldWork | None) -> list[KeptStep]:
         """The steps kept by name that ran in the piece of work that held
         the loop, outermost first, in the order they began."""
         near = sorted(
@@ -485,7 +525,7 @@ class Steps:
         for step in near:
             if step[2] == 0:
                 if work is not None:
-                    own = step[5] is not None and step[5]() is work
+                    own = step[5] is not None and ran_in(step[5], work)
                 else:
                     own = step[0] < sighting.last and step[1] > sighting.first
                 until = step[1] if own else None
@@ -495,7 +535,7 @@ class Steps:
                 chosen.append(step)
         return chosen
 
-    def span(self, sighting: Sighting, work: Any) -> tuple[float, float]:
+    def span(self, sighting: Sighting, work: HeldWork | None) -> tuple[float, float]:
         """When the stall began and ended, from its sightings, widened to
         hold its own steps, whose times are exact (rule LOOP-09)."""
         own = self._own(sighting, work) if work is not None else []
@@ -503,7 +543,7 @@ class Steps:
             return sighting.began, sighting.ended
         return min(sighting.began, own[0][0]), max(sighting.ended, *(step[1] for step in own))
 
-    def outline(self, seconds: float, sighting: Sighting, work: Any = None) -> list[Step] | None:
+    def outline(self, seconds: float, sighting: Sighting, work: HeldWork | None = None) -> list[Step] | None:
         """The steps that ran inside a stall of `seconds`, in the order
         they began, each with its depth under the stall, its kind, its
         name and how long it took; then one row for each kind not listed,
@@ -541,7 +581,7 @@ class Steps:
                 if stretch.began < sighting.before - ADDED_UP_SECONDS:
                     break
                 if work is not None and stretch.work is not None:
-                    if stretch.work() is not work:
+                    if not ran_in(stretch.work, work):
                         continue
                 elif not first <= stretch.began <= last:
                     continue

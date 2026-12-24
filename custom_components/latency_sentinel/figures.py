@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.0 (2026-12-23)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -61,6 +61,7 @@ NAMES_NOT_INTEGRATIONS = {
     "python": "Python, garbage collection",
     "homeassistant": "Home Assistant",
     "another_thread": "Code outside the event loop",
+    "paused": "Home Assistant paused",
     "unknown": "Not known",
     EVENT_LOOP: "Python's own event loop",
     FINISHED_WORK: "Clearing up finished work",
@@ -85,7 +86,7 @@ async def async_names(hass: HomeAssistant, domains: set[str]) -> dict[str, str]:
             continue
         try:
             known[domain] = (await async_get_integration(hass, domain)).name
-        except IntegrationNotFound:
+        except (IntegrationNotFound, ValueError):
             known[domain] = domain
     return {domain: known[domain] for domain in domains}
 
@@ -95,7 +96,7 @@ def stall_kind(integration: str | None) -> str:
     DASH-06)."""
     if integration is None or integration == "unknown":
         return "unknown"
-    if integration in ("python", "homeassistant", "another_thread", MANY):
+    if integration in ("python", "homeassistant", "another_thread", "paused", MANY):
         return integration
     return "integration"
 
@@ -105,6 +106,34 @@ def shown_library(stall: StoredStall) -> str | None:
     already says it, so a library kept with one is not shown (rule
     CAUSE-07)."""
     return None if stall.integration == "python" else stall.library
+
+
+def _is_number(detail: str) -> bool:
+    """Whether a detail is a number, as a slow set-up's is."""
+    return detail.replace(".", "", 1).isdigit()
+
+
+def _told(happening: Happening, names: dict[str, str], steps: dict[int, str], slow: list[Happening]) -> str:
+    """One happening in the words the dashboard shows; a start with the
+    slowest set-ups it had, one whose time is no number left out."""
+    # The recorder's subject is what held the database, not an
+    # integration to name (rule LOOP-14).
+    subject = happening.subject if happening.kind == events.RECORDER_BEHIND else names.get(happening.subject, happening.subject)
+    if happening.kind == events.RECORDER_BEHIND:
+        return _recorder_words(subject, happening.detail, names)
+    if happening.kind == commands.HELD:
+        return _command_words(subject, happening.detail, names, steps.get(id(happening), ""))
+    if happening.kind == responses.RESPONSE:
+        return _response_words(happening.detail, names)
+    if happening.kind in (device_states.UPSTREAM_DOWN, device_states.UPSTREAM_RESTORED):
+        return _upstream_words(happening.kind, happening.subject, happening.detail)
+    words = _event_words(happening.kind, subject, happening.detail)
+    if happening.kind == events.STARTED and slow:
+        ranked = sorted((h for h in slow if _is_number(h.detail)), key=lambda h: -float(h.detail))
+        named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
+        more = len(ranked) - SLOWEST_NAMED
+        words += (f". Slowest to set up: {named}" if named else "") + (f", and {more} more" if more > 0 else "")
+    return words
 
 
 def _event_words(kind: str, name: str, detail: str) -> str:
@@ -1426,24 +1455,7 @@ def _events_in_words(
             group[2][0] += 1
             group[1]["words"] = f"{group[1]['base']} ({group[2][0]})"
             continue
-        # The recorder's subject is what held the database, not an
-        # integration to name (rule LOOP-14).
-        subject = happening.subject if happening.kind == events.RECORDER_BEHIND else names.get(happening.subject, happening.subject)
-        if happening.kind == events.RECORDER_BEHIND:
-            words = _recorder_words(subject, happening.detail, names)
-        elif happening.kind == commands.HELD:
-            words = _command_words(subject, happening.detail, names, (steps or {}).get(id(happening), ""))
-        elif happening.kind == responses.RESPONSE:
-            words = _response_words(happening.detail, names)
-        elif happening.kind in (device_states.UPSTREAM_DOWN, device_states.UPSTREAM_RESTORED):
-            words = _upstream_words(happening.kind, happening.subject, happening.detail)
-        else:
-            words = _event_words(happening.kind, subject, happening.detail)
-        if happening.kind == events.STARTED and slow.get(happening.at):
-            ranked = sorted(slow[happening.at], key=lambda h: -float(h.detail or 0))
-            named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
-            more = len(ranked) - SLOWEST_NAMED
-            words += f". Slowest to set up: {named}" + (f", and {more} more" if more > 0 else "")
+        words = _told(happening, names, steps or {}, slow.get(happening.at) or [])
         line: dict[str, Any] = {
             "at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words,
             "group": group_of(happening.kind, happening.subject),

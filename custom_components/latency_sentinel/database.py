@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.1.0 (2026-12-24), build 2
+# File: custom_components/latency_sentinel/database.py, Version: 0.1.0 (2026-12-24), build 3
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import shutil
 import sqlite3
@@ -447,6 +448,9 @@ class StallDatabase:
         self.path = self.folder / FILE
         self.last_saved: datetime | None = None
         self.damaged_set_aside = 0
+        # Records passed over when the file was opened, for a value of the
+        # wrong kind (rule STOR-14).
+        self.unreadable_dropped = 0
         # The last time the file was put in order since loaded.
         self.last_optimised: dict[str, Any] | None = None
         self.write_processor_seconds = 0.0
@@ -482,6 +486,8 @@ class StallDatabase:
                 raise sqlite3.DatabaseError("the file failed its own check")
             connection.executescript(LAYOUT)
             row = connection.execute("SELECT value FROM meta WHERE key = 'layout'").fetchone()
+            if row is not None and not str(row[0]).isdigit():
+                raise sqlite3.DatabaseError("the file does not say its own layout")
             if row is None:
                 connection.execute("INSERT INTO meta (key, value) VALUES ('layout', ?)", (str(LAYOUT_VERSION),))
             elif int(row[0]) > LAYOUT_VERSION:
@@ -502,6 +508,7 @@ class StallDatabase:
                 connection.execute("COMMIT")
             if row is None or int(row[0]) <= LAYOUT_VERSION:
                 self._keep_meta(connection, READABLE_FROM_KEY, str(READABLE_FROM_LAYOUT))
+            self.unreadable_dropped = _drop_unreadable(connection)
             saved = connection.execute("SELECT value FROM meta WHERE key = 'last_saved_utc'").fetchone()
             self.last_saved = datetime.fromisoformat(saved[0]) if saved else None
         except Exception:
@@ -576,7 +583,10 @@ class StallDatabase:
         day = None
         if row is not None or totals[0] or totals[1]:
             checks, lateness, processor = row if row is not None else (0, "[]", 0.0)
-            day = DayRecord(local_date, checks, json.loads(lateness), processor, totals[0], totals[1], totals[2])
+            ranges = json.loads(lateness)
+            if not all(isinstance(number, int) for number in ranges):
+                ranges = []
+            day = DayRecord(local_date, checks, ranges, processor, totals[0], totals[1], totals[2])
         # Only the stalls held in memory are read back: the day's counts
         # come from its totals, and a busy house can keep tens of
         # thousands of stalls a day, which took a Raspberry Pi 4 most of
@@ -597,7 +607,7 @@ class StallDatabase:
     def _stall_from_row(r: Any) -> StoredStall:
         outline, mode = _outline_from(r[13])
         return StoredStall(
-            r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], json.loads(r[7]), r[8], r[9], r[10], r[11], r[12],
+            r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6], _strings(r[7]), r[8], r[9], r[10], r[11], r[12],
             outline=outline, outline_mode=mode,
         )
 
@@ -1037,7 +1047,7 @@ class StallDatabase:
             (first, last),
         )):
             runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
-                                 [*json.loads(delayed_by), *json.loads(delaying)], entity_id, source, _held(held)))
+                                 [*_strings(delayed_by), *_strings(delaying)], entity_id, source, _held(held)))
         happenings = [
             happening
             for happening in happenings_from_rows(
@@ -1327,6 +1337,7 @@ class StallDatabase:
             "last_saved_utc": self.last_saved.isoformat() if self.last_saved else None,
             "writes_since_loaded": self.writes,
             "damaged_files_set_aside": self.damaged_set_aside,
+            "unreadable_records_dropped": self.unreadable_dropped,
             "last_put_in_order": self.last_optimised,
             "backup_running": self._backup_running,
         }
@@ -1345,6 +1356,79 @@ class StallDatabase:
         """Close the file in a worker thread."""
         async with self._lock:
             await self._job(self._close_sync)
+
+
+def _drop_unreadable(connection: sqlite3.Connection) -> int:
+    """Take out each record holding a value of the wrong kind, and say how
+    many: a number that is none or is past all sense, a time or a date
+    that is none, a list that is none. One such record would stop the
+    whole page, or the set-up, that reads it (rule STOR-14). SQLite looks
+    through the file itself, at the columns this version made: one a
+    later version added is its own to judge."""
+    # The names in each statement are this file's own, from LAYOUT.
+    dropped = 0
+    for table, columns in _columns().items():
+        wrong = " OR ".join(
+            f"({'' if required else f'{column} IS NOT NULL AND '}({_WRONG[kind].format(column)}))"
+            for column, kind, required in columns
+        )
+        dropped += connection.execute(f"DELETE FROM {table} WHERE {wrong}").rowcount  # nosec B608
+    for key, kind in _META_KINDS.items():
+        wrong = _WRONG[kind].format("value")
+        dropped += connection.execute(f"DELETE FROM meta WHERE key = ? AND ({wrong})", (key,)).rowcount  # nosec B608
+    if dropped:
+        LOGGER.warning("%d record(s) in the database could not be read and were taken out; the rest is kept", dropped)
+    return dropped
+
+
+# What a value of each kind looks like when it is wrong.
+_WRONG = {
+    "number": "typeof({0}) NOT IN ('integer', 'real') OR abs({0}) > 1e12",
+    "words": "typeof({0}) != 'text'",
+    "date": "typeof({0}) != 'text' OR length({0}) != 10 OR date({0}) IS NOT {0}",
+    "time": "typeof({0}) != 'text' OR length({0}) < 19 OR julianday({0}) IS NULL",
+    "list": "typeof({0}) != 'text' OR NOT json_valid({0}) OR json_type({0}) != 'array'",
+    "names": "typeof({0}) != 'text' OR NOT json_valid({0}) OR json_type({0}) != 'object'",
+}
+_LISTS = frozenset({"where_lines", "delayed_by", "delaying", "slowest_steps", "lateness"})
+_META_KINDS = {"last_saved_utc": "time", "versions": "names", "device_states": "names", OPTIMISED_KEY: "date"}
+
+
+@functools.cache
+def _columns() -> dict[str, list[tuple[str, str, bool]]]:
+    """The columns of each table of records, as this version makes them:
+    each one's name, the kind of value it holds, and whether it must hold
+    one."""
+    made = sqlite3.connect(":memory:")
+    try:
+        made.executescript(LAYOUT)
+        found: dict[str, list[tuple[str, str, bool]]] = {}
+        for (table,) in made.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta'").fetchall():
+            found[table] = [
+                (column, _kind_of(column, declared), bool(required))
+                for _place, column, declared, required, _default, _key in made.execute(f"PRAGMA table_info({table})")
+                if column != "id"
+            ]
+        return found
+    finally:
+        made.close()
+
+
+def _kind_of(column: str, declared: str) -> str:
+    """The kind of value a column holds."""
+    if declared in ("INTEGER", "REAL"):
+        return "number"
+    if column == "local_date":
+        return "date"
+    if column.endswith("_utc"):
+        return "time"
+    return "list" if column in _LISTS else "words"
+
+
+def _strings(kept: str) -> list[str]:
+    """The words of a list the file keeps; anything else in it is passed
+    over."""
+    return [entry for entry in json.loads(kept) if isinstance(entry, str)]
 
 
 def _outline_from(kept: str | None) -> tuple[list[list[Any]] | None, str | None]:
@@ -1392,6 +1476,14 @@ def _step_row(step: Step) -> list[Any]:
     return [step.path, step.kind, step.seconds, step.at_most, _step_row(step.inside) if step.inside else None]
 
 
+def _is_run_step(row: Any) -> bool:
+    """Whether a run's kept step can be read, and the step inside it."""
+    return (
+        isinstance(row, list) and len(row) >= 4 and isinstance(row[0], str) and isinstance(row[1], str)
+        and isinstance(row[2], (int, float)) and (len(row) == 4 or not row[4] or _is_run_step(row[4]))
+    )
+
+
 def _step_from_row(row: list[Any]) -> Step:
     """A stored step read back. A step stored before the step inside a
     script was kept has four parts; the first of a run's takes the step
@@ -1404,22 +1496,23 @@ def _run_from_row(r: Any) -> AutomationRun:
     """A stored run read back. Its slowest step is the first of its
     longest steps, which keeps every step inside a script; a run stored
     before the longest steps were kept falls back to its own columns."""
-    steps = [_step_from_row(row) for row in json.loads(r[20])]
-    if steps and steps[0].inside is None and r[17] is not None and steps[0].path == r[8]:
+    steps = [_step_from_row(row) for row in json.loads(r[20]) if _is_run_step(row)]
+    inside = Step(r[17], r[18], r[19]) if None not in (r[17], r[18], r[19]) else None
+    if steps and steps[0].inside is None and inside is not None and steps[0].path == r[8]:
         # Stored before the step inside a script was kept with the
         # longest steps: its own columns still hold it.
         first = steps[0]
-        steps[0] = Step(first.path, first.kind, first.seconds, first.at_most, Step(r[17], r[18], r[19]))
+        steps[0] = Step(first.path, first.kind, first.seconds, first.at_most, inside)
     if steps:
         slowest: Step | None = steps[0]
-    elif r[8] is not None:
-        slowest = Step(r[8], r[9], r[10], bool(r[14]), Step(r[17], r[18], r[19]) if r[17] is not None else None)
+    elif None not in (r[8], r[9], r[10]):
+        slowest = Step(r[8], r[9], r[10], bool(r[14]), inside)
     else:
         slowest = None
     return AutomationRun(
         r[0], r[1], datetime.fromisoformat(r[2]), r[3], r[4], r[5], r[6], r[7],
         slowest,
-        r[11], json.loads(r[12]), json.loads(r[13]), kind=r[15], called_by=r[16],
+        r[11], _strings(r[12]), _strings(r[13]), kind=r[15], called_by=r[16],
         slowest_steps=steps, trigger_at_most=bool(r[21]) if len(r) > 21 else False,
         trigger=r[22] if len(r) > 22 else "", held=_held(r[23]) if len(r) > 23 else [],
     )

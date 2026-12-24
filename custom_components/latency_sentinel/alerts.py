@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/alerts.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/alerts.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The alerts as events an automation can use, and spoken (rules NOTE-05,
 NOTE-06).
@@ -65,6 +65,7 @@ SAID_NOT_INTEGRATIONS = {
     "python": "Python garbage collection",
     "homeassistant": "Home Assistant",
     "another_thread": "code outside the event loop",
+    "paused": "a pause of all of Home Assistant",
     EVENT_LOOP: "Python's own event loop",
     FINISHED_WORK: "clearing up finished work",
     MANY: "many sources",

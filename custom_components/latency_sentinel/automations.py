@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/automations.py, Version: 0.1.0 (2026-12-23)
+# File: custom_components/latency_sentinel/automations.py, Version: 0.1.0 (2026-12-24), build 3
 
 """Automations delayed or delaying: each run timed in stages, and the
 stalls during it named, as holding it up or as caused by it.
@@ -31,6 +31,7 @@ stall is judged (rule AUTO-09).
 from __future__ import annotations
 
 import contextlib
+import itertools
 import statistics
 import time
 from collections import deque
@@ -100,6 +101,12 @@ SLOWEST_STEPS_KEPT = 3
 
 # Runs kept after they are written, for a command counted late.
 RECENT_RUNS_KEPT = 50
+# The finishes kept for each queued automation and script.
+FINISHES_KEPT = 50
+# A clock moved by more than this while a run went on was put right, not
+# drifting: this many seconds, and this share of the time since.
+CLOCK_MOVED_SECONDS = 1.0
+CLOCK_DRIFT_SHARE = 0.001
 # Script runs kept to be tied to the run that called them (rule AUTO-09).
 SCRIPT_RUNS_KEPT = 50
 
@@ -260,6 +267,12 @@ class _Waiting:
     noted: float
     # What set the run off, as Home Assistant says it (rule AUTO-11).
     source: str = ""
+    # Its trace, held from the run's start: Home Assistant keeps only the
+    # last few of each automation (rule AUTO-02).
+    trace: Any = None
+    # Home Assistant's clock less the machine's own when the run was
+    # heard, to tell when the clock was moved (rule AUTO-13).
+    clock_ahead: float = 0.0
 
 
 class AutomationWatch:
@@ -270,7 +283,11 @@ class AutomationWatch:
         """Hold Home Assistant and where today's stalls are kept."""
         self.hass = hass
         self._stalls = stalls
-        self._waiting: dict[str, _Waiting] = {}
+        self._waiting: dict[int, _Waiting] = {}
+        self._numbers = itertools.count()
+        # When the last runs of each queued automation and script started
+        # and finished, for the runs in line behind them (rule AUTO-12).
+        self._finishes: dict[str, deque[tuple[datetime, datetime]]] = {}
         # The last runs counted, written or not: a command may be counted
         # after its run has gone to the file (rule LOOP-16).
         self._recent: deque[AutomationRun] = deque(maxlen=RECENT_RUNS_KEPT)
@@ -304,6 +321,7 @@ class AutomationWatch:
         self.on_steps: Callable[[AutomationRun], None] | None = None
         self.runs_read = 0
         self.runs_let_go = 0
+        self.runs_clock_moved = 0
         self.processor_seconds = 0.0
         # How much of the timing the budget leaves (rule BUD-05): every
         # run, only runs a stall touched, or none.
@@ -357,6 +375,7 @@ class AutomationWatch:
             self._unsub_read()
             self._unsub_read = None
         self._waiting.clear()
+        self._finishes.clear()
         self._scripts.clear()
         self._pending.clear()
 
@@ -399,7 +418,7 @@ class AutomationWatch:
             self._no_id_runs.append((event.context.id, entity_id, event.time_fired))
             self._no_id.add(entity_id)
         if item_id and len(self._waiting) < RUNS_WAITING_AT_MOST:
-            self._waiting[f"{event.context.id} {entity_id}"] = _Waiting(
+            waiting = _Waiting(
                 kind,
                 f"{kind}.{item_id}",
                 data.get("run_id"),
@@ -409,10 +428,28 @@ class AutomationWatch:
                 event.time_fired,
                 time.monotonic(),
                 str(data.get("source") or ""),
+                clock_ahead=_clock_ahead(),
             )
+            waiting.trace = _find_trace(self.hass.data.get(TRACE_DATA) or {}, waiting)
+            # Numbered, since one run can call the same script many times.
+            self._waiting[next(self._numbers)] = waiting
             if self._unsub_read is None:
                 self._unsub_read = async_call_later(self.hass, READ_AFTER_SECONDS, self._read_finished)
         self.processor_seconds += time.perf_counter() - started
+
+    @callback
+    def _note_finishes(self) -> None:
+        """Note when each queued run waiting to be read started and
+        finished, before any is read: they are read latest first, and a
+        burst outlasts the traces Home Assistant keeps (rule AUTO-12)."""
+        for waiting in self._waiting.values():
+            if waiting.trace is None or not _is_queued(waiting.trace):
+                continue
+            when = waiting.trace.as_short_dict().get("timestamp", {})
+            span = (when.get("start"), when.get("finish"))
+            kept = self._finishes.setdefault(waiting.key, deque(maxlen=FINISHES_KEPT))
+            if span[1] is not None and span not in kept:
+                kept.append(span)
 
     @callback
     def _read_finished(self, now: datetime | None = None) -> None:
@@ -422,6 +459,7 @@ class AutomationWatch:
         started = time.perf_counter()
         traces = self.hass.data.get(TRACE_DATA) or {}
         stalled = False
+        self._note_finishes()
         # The latest started first: a script an automation waited on has
         # been read by the time the automation is (rule AUTO-09).
         for wait_id, waiting in sorted(self._waiting.items(), key=lambda item: -item[1].noted):
@@ -432,6 +470,12 @@ class AutomationWatch:
                 self.runs_let_go += 1
                 continue
             short = trace.as_short_dict()
+            if short.get("state") == "stopped" and _clock_moved(waiting):
+                # Its times are by a clock that was moved meanwhile, and
+                # say nothing true (rule AUTO-13).
+                del self._waiting[wait_id]
+                self.runs_clock_moved += 1
+                continue
             finished = short.get("timestamp", {}).get("finish")
             if short.get("state") != "stopped" or (
                 finished is not None and (dt_util.utcnow() - finished).total_seconds() < SETTLED_SECONDS
@@ -451,7 +495,7 @@ class AutomationWatch:
             try:
                 run = measure(
                     waiting, trace, short, self._scripts, self._clock, entity_sources(self.hass),
-                    _previous_finishes(traces, waiting, trace, short),
+                    _previous_finishes(traces, waiting, trace, short, self._finishes.get(waiting.key, ())),
                 )
             except Exception:  # noqa: BLE001 - a trace Home Assistant changed must never stop the watch
                 LOGGER.debug("Could not read the trace of %s", waiting.entity_id, exc_info=True)
@@ -612,6 +656,7 @@ class AutomationWatch:
             "timing": self.mode,
             "waiting_to_be_read": len(self._waiting),
             "runs_let_go": self.runs_let_go,
+            "runs_the_clock_moved_under": self.runs_clock_moved,
             "runs_passed_over_by_the_budget": self.runs_passed_over,
             "slowest_today": None if self.slowest_today is None else self.slowest_today.as_dict(),
             "delayed_or_delaying_runs": {
@@ -627,7 +672,10 @@ class AutomationWatch:
 
 def _find_trace(traces: Any, waiting: _Waiting) -> Any:
     """The run's trace: by its run id, or, before Home Assistant 2026.11
-    named it, by the context the run shares with its trace."""
+    named it, by the context the run shares with its trace. Held from
+    the run's start, it is found after Home Assistant has let it go."""
+    if waiting.trace is not None:
+        return waiting.trace
     bucket = traces.get(waiting.key)
     if bucket is None:
         return None
@@ -755,17 +803,37 @@ def measure(
     )
 
 
+def _clock_ahead() -> float:
+    """Home Assistant's clock less the machine's own, which is never put
+    right."""
+    return dt_util.utcnow().timestamp() - time.monotonic()
+
+
+def _clock_moved(waiting: _Waiting) -> bool:
+    """Whether the clock was moved since the run was heard, by more than
+    a clock being kept to time drifts (rule AUTO-13)."""
+    allowed = CLOCK_MOVED_SECONDS + CLOCK_DRIFT_SHARE * (time.monotonic() - waiting.noted)
+    return abs(_clock_ahead() - waiting.clock_ahead) > allowed
+
+
+def _is_queued(trace: Any) -> bool:
+    """Whether a run's automation or script runs one at a time, in line."""
+    return bool((getattr(trace, "_config", None) or {}).get("mode") == "queued")
+
+
 def _previous_finishes(
-    traces: Any, waiting: _Waiting, trace: Any, short: dict[str, Any]
+    traces: Any, waiting: _Waiting, trace: Any, short: dict[str, Any],
+    noted: Iterable[tuple[datetime, datetime]] = (),
 ) -> list[datetime]:
     """When each run of a queued automation or script that started before
-    this one finished, from the traces Home Assistant keeps; nothing for
-    any other mode, whose runs never wait in line (rule AUTO-12)."""
-    if (getattr(trace, "_config", None) or {}).get("mode") != "queued":
+    this one finished, as `noted` and from the traces Home Assistant
+    keeps; nothing for any other mode, whose runs never wait in line
+    (rule AUTO-12)."""
+    if not _is_queued(trace):
         return []
     bucket = traces.get(waiting.key)
-    began = short["timestamp"]["start"]
-    found: list[datetime] = []
+    began, ended = short["timestamp"]["start"], short["timestamp"]["finish"]
+    found = [finished for started, finished in noted if started <= began and (started, finished) != (began, ended)]
     for other in list(getattr(bucket, "runs", bucket).values()):
         if other is trace:
             continue

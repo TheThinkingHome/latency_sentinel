@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.0 (2026-12-24), build 2
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.0 (2026-12-24), build 3
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -41,7 +41,6 @@ from .alerts import Alerts
 from .automations import AutomationRun, AutomationWatch
 from .budget import Budget, BudgetStep
 from .cause import (
-    ANOTHER_THREAD,
     SEEN_BY_QUEUE,
     SEEN_BY_WORKERS,
     UNKNOWN,
@@ -87,7 +86,7 @@ from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
 from .recorder_watch import RecorderWatch, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
-from .outline import Steps, sampled_outline
+from .outline import HeldWork, Steps, sampled_outline
 from .responses import Answer, ResponseDay, ResponseWatch
 from .device_states import DeviceStates
 from .updates import OWN_TIMER_INTEGRATION, SLOW, USUAL_PACE, UpdateWatch
@@ -644,7 +643,7 @@ class LoopWatch:
     def _stall_ended(
         self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
         sampled: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
-        work: Any = None, sighting: Sighting | None = None,
+        work: HeldWork | None = None, sighting: Sighting | None = None,
     ) -> None:
         """Take a stall from the watchdog, at or past the floor
         (rule LOOP-03), with how long Python cleared memory inside it,
@@ -674,21 +673,21 @@ class LoopWatch:
 
     @callback
     def _python_held(
-        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None,
+        self, seconds: float, snapshot: list[Frame], elsewhere: Cause | None, cleanup: tuple[float, int] | None,
         ended: float | None = None,
     ) -> None:
         """Take a stall that held the whole of Python, from the watchdog's
         late look (rule LOOP-10). Python's garbage collection meanwhile is
-        named as the cause (rule CAUSE-07); a hold the loop's own thread
-        took little part in names another thread; otherwise the snapshot taken on waking
-        names it (rule CAUSE-06)."""
+        named as the cause (rule CAUSE-07); a hold that was not the loop's
+        own is named as the watchdog judged it; otherwise the snapshot
+        taken on waking names it (rule CAUSE-06)."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
         self._watchdog_stalls_at.append(self.hass.loop.time())
         if cleanup is not None:
             cause = memory_cleared(*cleanup)
-        elif elsewhere:
-            cause = ANOTHER_THREAD
+        elif elsewhere is not None:
+            cause = elsewhere
         else:
             cause = name_cause([snapshot])
         self.record_stall(seconds, cause, seen_by="held", ended_at=ended)

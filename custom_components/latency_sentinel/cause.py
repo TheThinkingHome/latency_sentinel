@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.0.9 (2026-12-21)
+# File: custom_components/latency_sentinel/cause.py, Version: 0.1.0 (2026-12-24), build 3
 
 """What Home Assistant was running when it stalled.
 
@@ -79,6 +79,12 @@ UNKNOWN = Cause(None, None, (), 0)
 # Code on another thread held all of Python while the event loop was
 # waiting for work: no code of the loop's is to blame (rule CAUSE-06).
 ANOTHER_THREAD = Cause("another_thread", None, ("held by code outside the event loop, which was waiting",), 0)
+
+# All of Home Assistant stood still, using next to no processor time: no
+# code of its own was working (rule CAUSE-06).
+PAUSED = Cause("paused", None, (
+    "Home Assistant's program used no processor time: the machine gave it none, or code held Python while it waited",
+), 0)
 
 
 def memory_cleared(seconds: float, generation: int) -> Cause:

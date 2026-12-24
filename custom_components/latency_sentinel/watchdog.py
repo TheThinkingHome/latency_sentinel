@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.0 (2026-12-24), build 2
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.0 (2026-12-24), build 3
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -51,11 +51,11 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import Any
 
-from .cause import Frame, owners_of, snapshot_of, take_snapshot
+from .cause import ANOTHER_THREAD, PAUSED, Cause, Frame, owners_of, snapshot_of, take_snapshot
 from .const import ISSUES_URL, LOGGER
 from .recorder_watch import RecorderWatch
 from .recorder_watch import stopped as recorder_stopped
-from .outline import hand_offs
+from .outline import HeldWork, hand_offs, turn_of
 from .workers import POOL_ATTRIBUTE, WorkersBusy, WorkerWatch, readable
 
 # While a callback seen at the last look may still be running, and the
@@ -105,6 +105,9 @@ WAIT_FILE_END = ("selectors.py",)
 # A hold during which the loop's own thread used less than this share of
 # the time was another thread's (rule CAUSE-06).
 LOOP_SHARE_OF_A_HOLD = 0.5
+# A hold during which all of Home Assistant's program used less than this
+# share of the time was no code's work (rule CAUSE-06).
+PROGRAM_SHARE_OF_A_HOLD = 0.1
 
 # A clearing of memory this long is kept to name a hold (rule CAUSE-07).
 CLEANUP_KEPT_SECONDS = 0.05
@@ -265,7 +268,7 @@ class Watchdog:
         self,
         loop: asyncio.AbstractEventLoop,
         on_stall: Callable[..., None],
-        on_held: Callable[[float, list[Frame], bool, tuple[float, int] | None, float], None] | None = None,
+        on_held: Callable[[float, list[Frame], Cause | None, tuple[float, int] | None, float], None] | None = None,
         on_piled: Callable[[float, int, list[tuple[str, int]], float], None] | None = None,
         on_workers: Callable[[float, int, list[tuple[str, int]], float], None] | None = None,
     ) -> None:
@@ -403,17 +406,18 @@ class Watchdog:
         each stall as it ends."""
         thread_id = self._loop_thread_id
         held: FrameType | None = None
-        # asyncio's own handle for the callback held, so its steps can be
-        # told from other work's (rule CAUSE-11).
-        work: Any = None
+        # asyncio's own handle for the callback held and the loop's turn, so
+        # its steps can be told from other work's (rule CAUSE-11).
+        work: HeldWork | None = None
         loop_clock = self._loop_cpu_clock
         loop_cpu = _thread_cpu(loop_clock)
+        program_cpu = time.process_time()
         first_seen = last_seen = previous_look = before_first = time.monotonic()
         sightings = 0
         snapshots: list[list[Frame]] = []
         first_snapshot: list[Frame] = []
         next_snapshot = 0.0
-        pending_hold: tuple[float, list[Frame], bool, tuple[float, int] | None, float, FrameType | None] | None = None
+        pending_hold: tuple[float, list[Frame], Cause | None, tuple[float, int] | None, float, FrameType | None] | None = None
         parts = self.look_parts
         clock = time.perf_counter_ns
         since_full = 0
@@ -433,6 +437,7 @@ class Watchdog:
             now = time.monotonic()
             gap = now - previous_look
             loop_cpu_before, loop_cpu = loop_cpu, _thread_cpu(loop_clock)
+            program_cpu_before, program_cpu = program_cpu, time.process_time()
             clocked = clock()
             loop_worked = None if loop_cpu is None or loop_cpu_before is None else loop_cpu - loop_cpu_before
             idle = (
@@ -472,12 +477,11 @@ class Watchdog:
                 # one woke; the middle of what it can have been is within
                 # one look (rule LOOP-10).
                 # The loop's own processor time over the hold says whose
-                # code held Python: little of it, another thread's
-                # (rule CAUSE-06).
-                if loop_cpu is not None and loop_cpu_before is not None:
-                    elsewhere = loop_cpu - loop_cpu_before < gap * LOOP_SHARE_OF_A_HOLD
-                else:
-                    elsewhere = loop_frame is not None and is_waiting(loop_frame)
+                # code held Python (rule CAUSE-06).
+                elsewhere = held_elsewhere(
+                    gap, loop_worked, program_cpu - program_cpu_before,
+                    loop_frame is not None and is_waiting(loop_frame),
+                )
                 cleanup = self.cleanups.during(previous_look, now)
                 pending_hold = (gap - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
             if callback is not None and callback is held:
@@ -503,7 +507,8 @@ class Watchdog:
                     ):
                         return
                 held = callback
-                work = None if held is None else held.f_locals.get("self")
+                handle = None if held is None else held.f_locals.get("self")
+                work = None if held is None or handle is None else (handle, turn_of(held))
                 # A callback first seen after looks that skipped the read,
                 # holding a loop that did no work, may have begun at any
                 # of them (rule LOOP-09).
@@ -579,7 +584,7 @@ class Watchdog:
         LOGGER.debug("Watchdog thread ended")
 
     def _report_held(
-        self, seconds: float, snapshot: list[Frame], elsewhere: bool, cleanup: tuple[float, int] | None,
+        self, seconds: float, snapshot: list[Frame], elsewhere: Cause | None, cleanup: tuple[float, int] | None,
         ended: float,
     ) -> bool:
         """Hand a hold of the whole of Python to the loop, with when it
@@ -634,7 +639,7 @@ class Watchdog:
     def _report(
         self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
         samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
-        work: Any = None, sighting: Sighting | None = None,
+        work: HeldWork | None = None, sighting: Sighting | None = None,
     ) -> bool:
         """Hand a stall to the loop, with its samples when it was sampled,
         the piece of work that held the loop, and when it was seen; False once the loop has closed."""
@@ -823,6 +828,19 @@ class LookParts:
             "full_looks_share": round(self.full_looks / looks, 4),
             "woke_late_by_milliseconds": round(self.overslept * 1e3 / looks, 3),
         }
+
+
+def held_elsewhere(gap: float, loop_worked: float | None, program_worked: float, waiting: bool) -> Cause | None:
+    """Whose hold of all of Python it was when it was not the event
+    loop's: another thread's, or no code's at all, the whole program
+    standing still. None for the loop's own. On a machine too busy to
+    give the program its time, the loop's share is of what the program
+    got (rule CAUSE-06)."""
+    if program_worked < gap * PROGRAM_SHARE_OF_A_HOLD:
+        return PAUSED
+    if loop_worked is None:
+        return ANOTHER_THREAD if waiting else None
+    return ANOTHER_THREAD if loop_worked < min(gap, program_worked) * LOOP_SHARE_OF_A_HOLD else None
 
 
 def _thread_cpu(clock: int | None) -> float | None:
