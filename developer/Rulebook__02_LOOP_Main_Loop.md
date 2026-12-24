@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 23 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 24 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates, commands Home Assistant held and every command kept, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -78,7 +78,8 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 - **A stall too short to be seen at two looks** is timed by the check, and named by the one look that saw it, if one did (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
 - **An idle loop is not read at most looks.** Each look first reads the loop's own processor clock. When the loop used under 0.005 seconds of processor time since the last look, and nothing was running at the last look, the look skips reading every thread's position, except that every third look reads in full whatever the clock says. In the developer's house, 98.5 percent of looks found the loop idle, and reading every thread's position was 53 of a look's 177 millionths of a second (5 December 2026).
 - **Why every third look reads in full:** a blocking network or disk call holds the loop without using processor time, so the clock alone would call it idle. Such a stall is still seen and named; its start is known only to within the three looks, so its length is within three looks rather than one. A stall that keeps the loop working is timed as before.
-- **Its length:** the looks bound its start and its end to within one look each; the middle of the shortest and longest it can have been is recorded, within one look of the truth.
+- **Its length:** the looks bound its start and its end to within one look each; the middle of the shortest and longest it can have been is recorded, within one look of the truth. Its own timed steps are exact, so a stall is widened to hold them.
+- **When it ended** is read from the same looks, not from when its report is heard. The report waits its turn on the loop, behind another stall if one is there, and a stall stamped late seems to hold automations and commands that another one held. Pile-ups, holds of all of Python and waits for the workers are stamped the same way. Simulated on 24 December 2026, 188 stalls amid other work: the end was off by up to 0.66 s before, and by 0.05 s after.
 - **The thread asks nothing of the loop.** It reads which code the loop is running from outside it, so a free loop is never woken for it; the loop hears from the thread only when a stall has ended.
 - **An idle loop is not walked.** When the loop's innermost frame is its wait for the next event, the look ends there.
 

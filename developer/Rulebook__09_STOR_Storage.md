@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Storage (STOR)
 
-*Version: rulebook, 23 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 24 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps, where, when it is written, how long it is kept, and how it can be read.
 
@@ -105,6 +105,6 @@ Retired. Latency Sentinel keeps a database file from 0.0.2: rules [STOR-03](#sto
 - **Only when a fifth is empty,** since space old records leave is used again by new ones. James's file, 25.8 MB, was 3% empty: rewriting it saved 1.3 MB and read no faster. After a busy spell had aged out, 146 MB, 83% empty, became 24.5 MB in 0.14 s on the build machine, another thread held at most 5.4 ms.
 - **Only with room:** free disk of more than twice the file's size, since the file is copied as it is rewritten.
 - **Never during a backup;** it waits for the next midnight (rule [STOR-07](#stor-07-writes-wait-for-a-backup)).
-- **The day is kept in the file,** so restarts neither repeat it nor put it off. Its processor time counts in Latency Sentinel's own cost, and the diagnostics say when it was last done since loaded, how much was empty and what it saved, as `last_put_in_order`.
+- **The day is kept in the file,** so restarts neither repeat it nor put it off. Its processor time counts in Latency Sentinel's own cost, and the diagnostics say when it was last done since loaded, how much was empty and what it saved, as `last_put_in_order`, and the day kept in the file as `put_in_order_on`.
 
 *Proof:* [`test_database.py`](../tests/test_database.py).
