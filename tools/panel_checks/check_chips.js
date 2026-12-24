@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_chips.js, Version: 0.0.8 (2026-12-17)
+// File: tools/panel_checks/check_chips.js, Version: 0.1.0 (2026-12-24), build 3
 // Panel checks: the three chips above today's list (rule DASH-06). Each
 // choice counts the stalls it would list with the other chips as they
 // are set; a choice with none is greyed; the list then says how many it
@@ -43,7 +43,7 @@ const count = (test) => list.filter(test).length;
   await settle();
   items = menuItems(root);
   const kinds = Object.fromEntries(items.map((item) => [item.label, item]));
-  check("Nine kinds and All, Workers Busy among them", items.length === 10 && items.some((item) => item.label === "Workers Busy"), items.map((item) => item.label));
+  check("Ten kinds and All, Workers Busy among them", items.length === 11 && items.some((item) => item.label === "Workers Busy"), items.map((item) => item.label));
   check("Workers Busy counted over 0.5 s, and not as work piling up", kinds["Workers Busy"].count === busyKept
     && kinds["Work Piling Up"].count === count((s) => s.seconds >= 0.5 && s.waiting > 0 && !s.workers), [kinds["Workers Busy"].count, kinds["Work Piling Up"].count]);
   check("Integration counted over 0.5 s", kinds.Integration.count === count((s) => s.seconds >= 0.5 && s.kind === "integration"), kinds.Integration.count);
