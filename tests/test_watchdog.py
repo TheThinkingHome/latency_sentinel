@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.1.0 (2026-12-24), build 3
+# File: tests/test_watchdog.py, Version: 0.1.1 (2026-12-25)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -23,9 +23,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.latency_sentinel.cause import WORKING_ON, came_upon
 from custom_components.latency_sentinel.const import DOMAIN, NAME
 from custom_components.latency_sentinel.diagnostics import async_get_config_entry_diagnostics
-from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, running_callback
+from custom_components.latency_sentinel.watchdog import LOOK_SECONDS, Sighting, running_callback
 
 from .conftest import QUICK_INTERVAL_SECONDS, watchdog_threads
 from .test_harness_timing import OVER_TOLERANCE_SECONDS, block_the_loop
@@ -481,16 +482,173 @@ async def test_memory_cleared_inside_a_stall_is_kept_with_it(hass: HomeAssistant
     clearing took, written and read back; its cause stays the code that
     was running (rule CAUSE-08)."""
     watch = loaded_entry.runtime_data
-    watch._stall_ended(0.9, [[("custom_components/x/feed.py", 1, "decode")]], 0.58)
+    watch._stall_ended(0.9, [[("custom_components/x/feed.py", 1, "decode")]], (0.4, 2))
     watch._stall_ended(0.4, [], None)
     stalls = watch.today_stalls[-2:]
-    assert [s.cleared_seconds for s in stalls] == [0.58, None]
+    assert [s.cleared_seconds for s in stalls] == [0.4, None]
+    assert stalls[0].cause.integration == "x"
     said = (await async_get_config_entry_diagnostics(hass, loaded_entry))["today_stalls"]["stalls"][-2:]
-    assert [entry.get("garbage_collection_seconds") for entry in said] == [0.58, None]
+    assert [entry.get("garbage_collection_seconds") for entry in said] == [0.4, None]
     await watch.async_write()
     # Kept by the local day, which is not the UTC one for part of each day.
     _, stored = await watch.database.async_load_day(dt_util.as_local(stalls[0].ended).date())
-    assert [s.cleared_seconds for s in stored[-2:]] == [0.58, None]
+    assert [s.cleared_seconds for s in stored[-2:]] == [0.4, None]
+
+
+async def test_a_stall_mostly_garbage_collection_is_named_for_it(hass: HomeAssistant, loaded_entry) -> None:
+    """Garbage collected for half of a stall or more is its cause, and
+    whose code it came upon is kept beside it, with that code's lines and
+    what it was working on (rule CAUSE-08). A tester's ESPHome was named
+    for two stalls of over 2 s that were nearly all collection."""
+    watch = loaded_entry.runtime_data
+    line = ("custom_components/x/feed.py", 1, "decode")
+    watch._stall_ended(2.4, [[line, (WORKING_ON, 0, "entity:sensor.feed")]], (2.2, 2))
+    watch._stall_ended(1.0, [[line]], (0.5, 2))
+    watch._stall_ended(1.0, [[line]], (0.49, 2))
+    watch._stall_ended(1.0, [], (3.0, 2))
+    mostly, half, less, unknown = watch.today_stalls[-4:]
+    assert [s.cause.integration for s in (mostly, half, less, unknown)] == ["python", "python", "x", "python"]
+    assert came_upon(mostly.cause.where) == "x"
+    assert mostly.cause.where[1:] == ("custom_components/x/feed.py:1 in decode",)
+    assert mostly.cleared_seconds == 2.2
+    # Nothing was caught: no one is named beside it.
+    assert came_upon(unknown.cause.where) is None
+    # Never more collected than the stall lasted.
+    assert unknown.cleared_seconds == 1.0
+
+
+async def test_only_garbage_collected_inside_a_stall_is_its_own(hass: HomeAssistant, loaded_entry) -> None:
+    """The watchdog counts from a look before the stall to a look after
+    it; a collection just before the stall began is not the stall's
+    (rule CAUSE-08)."""
+    watch = loaded_entry.runtime_data
+    line = ("custom_components/x/feed.py", 1, "decode")
+    now = hass.loop.time()
+    watch.watchdog.cleanups.long.append((now - 0.41, 0.3, 2))
+    watch._stall_ended(0.4, [[line]], (0.3, 2), sighting=Sighting(now - 0.41, now - 0.39, now, now))
+    stall = watch.today_stalls[-1]
+    assert stall.cause.integration == "x"
+    assert stall.cleared_seconds is None
+
+
+async def test_a_hold_with_a_little_garbage_collection_is_not_named_for_it(hass: HomeAssistant, loaded_entry) -> None:
+    """A hold of all of Python is garbage collection's only when that was
+    half of it or more (rule CAUSE-07); less is said beside it."""
+    watch = loaded_entry.runtime_data
+    line = ("custom_components/x/feed.py", 1, "decode")
+    watch._python_held(1.0, [line], None, (0.1, 2))
+    watch._python_held(1.0, [line], None, (0.9, 2))
+    little, most = watch.today_stalls[-2:]
+    assert (little.cause.integration, little.cleared_seconds) == ("x", 0.1)
+    assert (most.cause.integration, most.cleared_seconds) == ("python", None)
+
+
+class _LetsGo:
+    """Garbage whose clearing holds Python, lets go of it for longer than
+    a look, then holds it again, as a large collection can."""
+
+    def __init__(self, slow_one) -> None:
+        self.myself = self
+        self.slow_one = slow_one
+
+    def __del__(self) -> None:
+        self.slow_one.hold_all_of_python(0.5)
+        time.sleep(0.15)
+        self.slow_one.hold_all_of_python(0.45)
+
+
+async def test_a_collection_that_lets_go_of_python_midway_is_one_stall(hass: HomeAssistant, loaded_entry) -> None:
+    """One garbage collection is one stall, though the watchdog woke in
+    the middle of it (rule LOOP-10). A tester's file had one recorded as
+    1.658 s and then 0.363 s, five times in a night."""
+    import gc
+
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    gc.collect()
+    before = len(watch.today_stalls)
+
+    def collect() -> None:
+        _LetsGo(slow_one)
+        gc.collect()
+
+    started = time.perf_counter()
+    await hass.async_add_executor_job(collect)
+    planted = time.perf_counter() - started
+    await asyncio.sleep(0.6)
+    (stall,) = watch.today_stalls[before:]
+    assert stall.cause.integration == "python"
+    print(f"planted {planted:.3f} s, recorded {stall.seconds:.4f} s")
+    assert abs(stall.seconds - planted) <= LOOK_SECONDS + OVER_TOLERANCE_SECONDS
+
+
+async def test_a_late_check_waits_for_the_watchdogs_next_look(hass: HomeAssistant, loaded_entry) -> None:
+    """All of Python held as a stall ends keeps the watchdog from telling
+    of the stall. A check late in it is settled only once the watchdog
+    has looked, so the stall is not recorded twice (rule LOOP-03)."""
+    watch = loaded_entry.runtime_data
+    before = len(watch.today_stalls)
+    ran_at = hass.loop.time()
+    # The watchdog has not looked since the check ran.
+    watch._settle_late_check(ran_at, 0.6)
+    assert len(watch.today_stalls) == before
+    assert watch._settling
+    # Its look tells of the stall: the check is the same one.
+    watch._stall_ended(0.62, [])
+    await asyncio.sleep(0.7)
+    assert [s.seen_by for s in watch.today_stalls[before:]] == ["watchdog"]
+
+
+async def test_a_stall_told_of_late_is_the_same_as_its_late_check(hass: HomeAssistant, loaded_entry) -> None:
+    """The watchdog, kept from its look by a hold straight after a stall,
+    tells of it 0.7 s late: the check late in it is still the same stall
+    (rule LOOP-03)."""
+    watch = loaded_entry.runtime_data
+    before = len(watch.today_stalls)
+    now = hass.loop.time()
+    ran_at = now - 0.7
+    watch.watchdog.looked_at = now
+    watch._stall_ended(0.62, [], sighting=Sighting(ran_at - 0.7, ran_at - 0.6, ran_at - 0.05, now))
+    watch._settle_late_check(ran_at, 0.6)
+    assert [s.seen_by for s in watch.today_stalls[before:]] == ["watchdog"]
+
+
+async def test_a_late_check_the_watchdog_looked_after_is_recorded(hass: HomeAssistant, loaded_entry) -> None:
+    """With nothing told by the look after it, the late check is its own
+    stall, once (rule LOOP-03); one that was mostly garbage collection is
+    named for it (rule CAUSE-08)."""
+    watch = loaded_entry.runtime_data
+    before = len(watch.today_stalls)
+    ran_at = hass.loop.time()
+    watch._settle_late_check(ran_at, 0.6)
+    await asyncio.sleep(0.7)
+    watch.watchdog.cleanups.long.append((ran_at + 10.0, 0.5, 2))
+    watch.watchdog.looked_at = ran_at + 20.0
+    watch._settle_late_check(ran_at + 10.05, 0.6)
+    assert [(s.seen_by, s.cause.integration) for s in watch.today_stalls[before:]] == [
+        ("check", None), ("check", "python")]
+    assert watch.today_stalls[-1].cleared_seconds == pytest.approx(0.5)
+
+
+def test_the_clock_adds_up_what_was_collected_inside_a_stall() -> None:
+    """Only what fell inside the stretch counts, collections together
+    (rule CAUSE-08), and one still going counts so far."""
+    from custom_components.latency_sentinel.watchdog import CleanupClock
+
+    clock = CleanupClock()
+    clock.long.append((10.5, 0.6, 2))
+    clock.long.append((11.0, 0.2, 1))
+    assert clock.inside(10.1, 10.9) == (pytest.approx(0.5), 2)
+    assert clock.inside(12.0, 13.0) is None
+    assert clock.went_on_from(10.2, 12.0) == 10.5
+    assert clock.went_on_from(10.6, 12.0) is None
+    clock.running = (20.0, 2)
+    assert clock.went_on_from(20.1, 20.5) == 20.5
+    assert clock.inside(19.0, 20.5) == (pytest.approx(0.5), 2)
+    # Its end written down while it is still said to run: counted once.
+    clock.long.append((20.5, 0.5, 2))
+    assert clock.inside(19.0, 20.6) == (pytest.approx(0.5), 2)
 
 
 def test_the_watchdog_hands_a_clearing_inside_a_stall_to_the_loop() -> None:

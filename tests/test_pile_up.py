@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_pile_up.py, Version: 0.0.6 (2026-12-09)
+# File: tests/test_pile_up.py, Version: 0.1.1 (2026-12-25)
 
 """Work piling up: many short pieces of work, none a stall, that keep a
 new piece waiting its turn. Timed as a stall is, named for whose work was
@@ -244,7 +244,10 @@ def test_a_pile_up_is_named_for_an_integration_with_half_the_work_waiting() -> N
     else many sources, each owner kept with its count (rule LOOP-12)."""
     cause = piled_up([("unknown", 40), ("mqtt", 25), ("automation", 3), ("zha", 1)])
     assert cause.integration == MANY
-    assert cause.where == ("unknown: 40 waiting", "mqtt: 25 waiting", "automation: 3 waiting")
+    assert cause.where == ("unknown: 40 waiting", "mqtt: 25 waiting", "automation: 3 waiting", "others: 1 waiting")
+    # With as many as can be named and no more, the rest is none.
+    assert piled_up([("mqtt", 5), ("zha", 3), ("hue", 2)]).where[-1] == "others: 0 waiting"
+    assert piled_up([("mqtt", 5), ("zha", 3)]).where == ("mqtt: 5 waiting", "zha: 3 waiting")
     assert piled_up([("mqtt", 35), ("unknown", 30), ("zha", 5)]).integration == "mqtt"
     assert piled_up([]).integration is None
 

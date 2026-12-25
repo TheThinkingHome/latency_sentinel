@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_workers_busy.py, Version: 0.0.6 (2026-12-09)
+# File: tests/test_workers_busy.py, Version: 0.1.1 (2026-12-25)
 
 """Waits for a worker thread: every worker busy and jobs waiting for one.
 Timed as a stall is, named for whose jobs held the workers, listed apart
@@ -168,7 +168,7 @@ def test_a_cause_is_one_integration_only_with_half_the_work() -> None:
     assert piled_up([("unknown", 30)]).integration is None
     busy = workers_busy([("zha", 40), ("google_drive", 20), ("unknown", 4)])
     assert busy.integration == "zha"
-    assert busy.where == ("zha: 40 busy", "google_drive: 20 busy", "unknown: 4 busy")
+    assert busy.where == ("zha: 40 busy", "google_drive: 20 busy", "unknown: 4 busy", "others: 0 busy")
 
 
 def test_a_pool_that_cannot_be_read_is_said_once(caplog) -> None:

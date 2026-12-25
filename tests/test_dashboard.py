@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.1.0 (2026-12-24), build 3
+# File: tests/test_dashboard.py, Version: 0.1.1 (2026-12-25)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -21,7 +21,7 @@ import pytest
 from homeassistant.core import CoreState, HomeAssistant
 
 from custom_components.latency_sentinel import alerts, figures
-from custom_components.latency_sentinel.cause import UNKNOWN, Cause, memory_cleared
+from custom_components.latency_sentinel.cause import UNKNOWN, Cause, memory_cleared, mostly_collection
 
 # These tests say which stalls there were; the machine adds none of its own.
 pytestmark = pytest.mark.usefixtures("only_told_stalls")
@@ -1393,6 +1393,80 @@ async def test_causes_say_where_each_causes_time_went(hass: HomeAssistant, loade
     await watch.async_write()
     written = (await _period(client))["result"]
     assert {written["causes"][row["cause"]]["name"]: row["split"] for row in written["by_cause"]} == split
+
+
+async def test_a_stall_named_for_garbage_collection_says_whose_code_ran(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """The list and Details name whose code was running beside the
+    collection; its outline and Causes put the collection's time with the
+    collection, one that came in another thread too, which no step says
+    (rules CAUSE-08, DASH-13), written or not yet."""
+    watch = loaded_entry.runtime_data
+    cause = mostly_collection(HUE, 2.4, 2.2, 2)
+    watch.record_stall(2.4, cause, cleared_seconds=2.2, outline=[(0, "state", "light.porch", 0.1)], outline_mode="timed")
+    stall = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    for written in (False, True):
+        reply = (await _period(client))["result"]
+        assert reply["came_upon"] == ["Philips Hue"]
+        assert reply["rows"][0][13] == 0
+        assert reply["list"][0]["cause"] == "Python, garbage collection"
+        split = reply["by_cause"][0]["split"]
+        assert (split["garbage collection"], split["state"], split["own"]) == (2.2, 0.1, 0.1)
+        await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)})
+        found = (await client.receive_json())["result"]
+        assert (found["came_upon"], found["cleared_seconds"], found["library"]) == ("Philips Hue", 2.2, None)
+        assert found["outline"]["steps"][-1] == {
+            "depth": 0, "kind": "garbage collection", "name": None, "id": None, "seconds": 2.2}
+        assert found["outline"]["own_seconds"] == pytest.approx(0.1)
+        if not written:
+            await watch.async_write()
+    # Said in the outline already: not added again.
+    from custom_components.latency_sentinel.figures import outline_split
+
+    outline = [(0, "garbage collection", None, 2.2)]
+    assert outline_split(outline, 2.4, 2.2)["garbage collection"] == 2.2
+
+
+@pytest.mark.parametrize(("where", "peak", "listed"), [
+    (("mqtt: 5 waiting", "zha: 3 waiting", "hue: 2 waiting", "others: 9 waiting"), 22,
+     [5, 3, 2, ("Other sources", 9), ("Not counted", 3)]),
+    (("mqtt: 5 waiting", "zha: 3 waiting", "hue: 2 waiting", "others: 0 waiting"), 10, [5, 3, 2]),
+    # Kept before the rest was: the two cannot be told apart.
+    (("mqtt: 5 waiting", "zha: 3 waiting", "hue: 2 waiting"), 22, [5, 3, 2, ("Other sources, or not counted", 12)]),
+    (("mqtt: 5 waiting", "zha: 3 waiting"), 9, [5, 3, ("Not counted", 1)]),
+    # The queue had shortened by the time it was counted again.
+    (("mqtt: 5 waiting",), 4, [5]),
+    ((), 22, []),
+])
+async def test_a_pile_ups_list_adds_up_to_its_most(
+    hass: HomeAssistant, loaded_entry, hass_ws_client, where, peak, listed
+) -> None:
+    """A tester's pile-up read 22 waiting over a list of 5, 3 and 2. The
+    rest is said, so the list adds up (rule LOOP-12)."""
+    watch = loaded_entry.runtime_data
+    watch.record_stall(0.4, Cause("many", None, where, 0), seen_by="queue", waiting_peak=peak)
+    stall = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)})
+    owners = (await client.receive_json())["result"]["waiting_owners"]
+    assert [o["count"] if isinstance(w, int) else (o["name"], o["count"]) for o, w in zip(owners, listed, strict=True)] == listed
+    if owners:
+        assert sum(o["count"] for o in owners) == max(peak, 5)
+
+
+async def test_a_wait_for_the_workers_counts_the_rest_too(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Its list counts busy workers and its most counts waiting jobs, so
+    only the workers' own rest is said (rule LOOP-13)."""
+    watch = loaded_entry.runtime_data
+    where = ("mqtt: 5 busy", "zha: 3 busy", "hue: 2 busy", "others: 4 busy")
+    watch.record_stall(0.4, Cause("many", None, where, 0), seen_by="workers", waiting_peak=40)
+    stall = watch.today_stalls[-1]
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "latency_sentinel/stall", "ended": round(stall.ended.timestamp() * 1000)})
+    owners = (await client.receive_json())["result"]["waiting_owners"]
+    assert owners[3:] == [{"name": "Other sources", "count": 4}]
 
 
 def test_a_commands_line_links_its_entity_and_what_sent_it() -> None:
