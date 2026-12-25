@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.0 (2026-12-24), build 3
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.1 (2026-12-25)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -246,6 +246,7 @@ function expand(reply) {
   const doings = reply.doings || [];
   const working = reply.working_on || [];
   const whys = reply.whys || [];
+  const cameUpon = reply.came_upon || [];
   const automations = reply.automations || [];
   const traces = reply.automation_links || [];
   // The stalls that held something someone may have felt (rule DASH-26).
@@ -272,6 +273,8 @@ function expand(reply) {
     why: row.length > 11 && row[11] >= 0 ? whys[row[11]] || null : null,
     // It overlapped one of Home Assistant's own backups (rule DASH-21).
     backup: row.length > 12 && row[12] === 1,
+    // Whose code a garbage collection came upon (rule CAUSE-08).
+    came_upon: row.length > 13 && row[13] >= 0 ? cameUpon[row[13]] || null : null,
   }));
   return reply;
 }
@@ -368,6 +371,7 @@ const SETTINGS_HELP = {
   floors: "Alerts#each-device-gets-its-own-alert-floor",
 };
 const OUTLINE_HELP = "Each-Step-Inside-a-Stall";
+const GARBAGE_HELP = "Garbage-Collection";
 const MONITORING_HELP = "The-Monitoring-Switch";
 const wikiLink = (page, words) => el("a", { class: "wiki", href: `${WIKI}${page}`, target: "_blank", rel: "noopener noreferrer" }, words);
 // The wiki section on giving an automation an id (rule DASH-23).
@@ -1167,7 +1171,7 @@ class LatencySentinelPanel extends HTMLElement {
         el("td", {}, el("div", { class: "share" }, bar, el("span", { class: "pct" }, `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`))),
         el("td", { class: `num ${row.stalls ? lengthBand(row.longest_seconds) : ""}` }, row.stalls ? fmtSeconds(row.longest_seconds) : "None"),
         el("td", { class: "num" }, row.stalls ? fmtSeconds(row.typical_seconds) : "None"),
-        el("td", { class: "split" }, this._splitCell(row)));
+        el("td", { class: "split" }, this._splitCell(row, cause.kind)));
     });
     const swatch = { template: "var(--ls-template)", state: "var(--ls-state)", automation: "var(--ls-automation)", "garbage collection": "var(--ls-garbage)", own: "var(--ls-own)", "not attributed": "var(--ls-unseen)" };
     const legend = el("p", { class: "legend" }, el("span", { class: "lead" }, "Where the time went:"),
@@ -1188,14 +1192,17 @@ class LatencySentinelPanel extends HTMLElement {
   // automations and scripts, Python's garbage collection, its own code
   // and time not attributed, from its stalls with steps
   // recorded; how many those were when not all.
-  _splitCell(row) {
+  _splitCell(row, kind) {
     const split = row.split;
     if (!split || !split.stalls) return el("span", { class: "muted" }, "No steps recorded");
     const whole = SPLIT_PARTS.reduce((sum, [key]) => sum + (split[key] || 0), 0);
     if (whole <= 0) return el("span", { class: "muted" }, "No steps recorded");
     const bar = el("div", { class: "splitbar" });
     const words = [];
-    for (const [key, name] of SPLIT_PARTS) {
+    for (const [key, called] of SPLIT_PARTS) {
+      // Garbage collection has no code of its own: it is whoever's code
+      // it came upon (rule CAUSE-08).
+      const name = key === "own" && kind === "python" ? "other code" : called;
       const share = ((split[key] || 0) / whole) * 100;
       if (share <= 0) continue;
       const piece = el("div", { class: `part-${SPLIT_CLASS[key] || key}`, title: `${name}: ${Math.round(share)}%` });
@@ -2210,7 +2217,10 @@ class LatencySentinelPanel extends HTMLElement {
       stall.library ? row("Library", stall.library) : null,
       stall.during_start_up ? row("While Starting", "Yes: Home Assistant was starting") : null,
       listed && listed.backup ? row("During a Backup", "Yes: one of Home Assistant's own backups was running") : null,
-      stall.cleared_seconds ? row("Garbage Collection Inside It", `${fmtSeconds(stall.cleared_seconds)}: Python collected garbage while this code ran`) : null,
+      stall.came_upon ? row("Whose Code Was Running", stall.came_upon) : null,
+      stall.cleared_seconds ? row("Garbage Collection Inside It", stall.kind === "python"
+        ? `${fmtSeconds(stall.cleared_seconds)}, most of the stall, so it is the cause`
+        : `${fmtSeconds(stall.cleared_seconds)}: Python collected garbage while this code ran`) : null,
       row("Seen By", seen),
       stall.look_seconds ? row("Watchdog's Look", `every ${stall.look_seconds} s`) : null,
       stall.snapshots ? row("Snapshots", String(stall.snapshots)) : null,
@@ -2237,12 +2247,19 @@ class LatencySentinelPanel extends HTMLElement {
         el("p", { class: "summary" }, why),
         el("table", { class: "kv" }, el("tbody", {}, rows)),
         el("h3", { class: "section" }, "Whose Work Was Waiting"),
-        el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, and again whenever the queue had doubled, most first."),
+        el("p", { class: "note" }, "No one piece of work held Home Assistant: many short ones queued faster than it could run them. Counted from up to 200 pieces at the front of the queue when the pile-up was first seen, and again whenever the queue had doubled, most first. \u201cNot counted\u201d joined the queue later or was further back."),
         owners.length
           ? el("ol", { class: "owners" }, ...owners.map((o) => el("li", {}, `${o.name}: ${o.count}`)))
           : el("p", { class: "muted" }, "Whose work it was could not be read."),
       ];
     }
+    // What garbage collection is, and where to read how to shorten it
+    // (rules CAUSE-08, DASH-18).
+    const garbage = stall.kind === "python" ? [
+      el("h3", { class: "section" }, "What Garbage Collection Is", " ", wikiLink(GARBAGE_HELP, "How to make it shorter \u2197")),
+      el("p", { class: "note" }, "Python, which Home Assistant runs on, stops now and then to look through everything in memory for what nothing uses any more, and all of Home Assistant waits until it is done. How long that takes depends on how much Home Assistant keeps in memory, not on how much is cleared. Neither Python nor Home Assistant says which integration the memory belongs to."
+        + (stall.came_upon ? ` It came while ${stall.came_upon} was running, which does not make it ${stall.came_upon}'s fault.` : "")),
+    ] : [];
     const where = stall.where.length
       ? el("ol", { class: "where" }, ...stall.where.map((line) => el("li", {}, line)))
       : el("p", { class: "muted" }, "No code was caught: nothing to show.");
@@ -2250,6 +2267,7 @@ class LatencySentinelPanel extends HTMLElement {
       el("h2", {}, `Stall at ${fmtWhen(at, true)}`),
       el("p", { class: "summary" }, why),
       el("table", { class: "kv" }, el("tbody", {}, rows)),
+      ...garbage,
       ...this._outlineParts(stall),
       el("h3", { class: "section" }, "Where Home Assistant Was Held"),
       el("p", { class: "note" }, "Innermost first: the line Home Assistant was running, then what called it."),
@@ -2293,7 +2311,7 @@ class LatencySentinelPanel extends HTMLElement {
       }[step.kind] || step.kind}`] : null;
       rows.push({ depth: step.depth + 1, kind: step.kind, label: more || label, seconds: step.seconds });
     }
-    if (outline.own_seconds >= 0.001) rows.push({ depth: 1, kind: "own", label: ["Its own code"], seconds: outline.own_seconds });
+    if (outline.own_seconds >= 0.001) rows.push({ depth: 1, kind: "own", label: [stall.came_upon ? `${stall.came_upon}'s own code` : stall.kind === "python" ? "Other code" : "Its own code"], seconds: outline.own_seconds });
     const part = { root: "root", state: "state", template: "template", automation: "automation", "script step": "automation", "garbage collection": "garbage", own: "own", "not attributed": "unseen" };
     const deepest = Math.max(...rows.map((row) => row.depth));
     const width = OUTLINE_LEFT + deepest * OUTLINE_INDENT + 8;
@@ -2982,7 +3000,9 @@ class LatencySentinelPanel extends HTMLElement {
           // A pile-up's tag already says many things were waiting.
           row.stall.why && !row.stall.waiting ? el("span", { class: "why" }, row.stall.why) : null,
           row.stall.library ? el("span", { class: "tag" }, row.stall.library) : null,
-          row.stall.cleared ? el("span", { class: "tag" }, `garbage collection ${fmtSeconds(row.stall.cleared)}`) : null,
+          row.stall.came_upon ? el("span", { class: "tag" }, `while ${row.stall.came_upon} was running`) : null,
+          // A stall named for garbage collection already says it.
+          row.stall.cleared && row.stall.kind !== "python" ? el("span", { class: "tag" }, `garbage collection ${fmtSeconds(row.stall.cleared)}`) : null,
           row.stall.workers ? el("span", { class: "tag" }, `workers busy, ${row.stall.waiting} jobs waiting`)
             : row.stall.waiting ? el("span", { class: "tag" }, `work piling up, ${row.stall.waiting} waiting`) : null,
           // The first few runs are named, the rest counted, so a stall
