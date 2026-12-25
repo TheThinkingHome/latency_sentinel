@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 24 December 2026, on Latency Sentinel 0.1.0. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 25 December 2026, on Latency Sentinel 0.1.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -53,10 +53,10 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-07 Python's Garbage Collection
 
-**Python reports when each garbage collection starts and stops; Latency Sentinel times each one and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept collection overlapped is named `python`, shown as "Python, garbage collection",** with the generation collected and how long it took, since no integration's code runs while Python collects garbage.
+**Python reports when each garbage collection starts and stops; Latency Sentinel times each one and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept collection took half of or more is named `python`, shown as "Python, garbage collection",** with the generation collected and how long it took, since no integration's code runs while Python collects garbage.
 - **Said once.** The name says what it is, so no reason and no library are shown beside it, including for a stall kept with the library `gc` before 0.0.8. A tester asked on 17 December 2026 for Python's own term, and why the row said it three times.
 - **Its cost:** two clock readings for each collection, on whichever thread Python collects garbage from. The diagnostics count the collections heard, so the cost on a house can be worked out.
-- **Named first:** a kept collection names the hold even if the loop was waiting or running other code.
+- **Named first:** such a collection names the hold even if the loop was waiting or running other code.
 - **Known from its start:** a collection still going when the watchdog wakes, 0.05 seconds or more so far, names the hold too. The watchdog can wake while Python's report of the end is being written down, or while code Python runs as part of the collection is running; either way the collection is the cause, not that code.
 - **Never named itself:** the clock's own line is taken off the snapshot before the cause is named, so a hold is never blamed on Latency Sentinel's clock.
 
@@ -64,11 +64,19 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-08 Garbage Collection Inside a Stall
 
-**A stall the watchdog timed, during which Python's garbage collection ran for 0.05 seconds or more, keeps how long the collection took, and the dashboard says so beside it: "garbage collection 0.58 s".** The stall keeps the integration whose code was running as its cause; the collection is said, not blamed, since Python collects garbage when the code running has made enough new objects, and the code's own work and the collection together are what held Home Assistant.
+**A stall during which Python's garbage collection ran for 0.05 seconds or more keeps how long it ran. When that is half of the stall or more, garbage collection is the cause, and whose code was running is said beside it: "while ESPHome was running". When it is less, the integration whose code was running stays the cause, and the collection is said beside it: "garbage collection 0.58 s".** Ruled by James, 25 December 2026, in place of the rule until 0.1.0 that the integration was always the cause.
+- **Why it changed:** in a tester's file of 25 December 2026, five stalls of over 2 seconds were named for ESPHome, HA Housekeeper and others while nearly all of each was collection. Python starts a collection when enough new objects have been made, by whichever code happens to be running, and it takes as long as there is memory to look through, whoever filled it.
+- **What is counted:** every kept collection's time inside the stall, added together, from the stall's start to its end; never more than the stall.
+- **What is kept:** the line "Python garbage collection: generation 2, 2.200 s, during esphome", then the lines of the code it came upon, and what that code was working on. The file's layout is unchanged; a stall kept before 0.1.1 keeps its name.
+- **One that came in another thread** stops the loop too, and has no step of its own in the outline. On a stall named for garbage collection its time is taken from the time no step holds, so Details and Causes show it as garbage collection and not as the integration's own code.
+- **Explained where it is seen:** Details says in plain words what garbage collection is, that its length depends on how much is in memory, that the integration running is not at fault, and links to the wiki page Garbage-Collection. James, 25 December 2026: "Does HA report what is being cleared? If not, maybe the explanation". It does not: Python tells how many objects were cleared and nothing of whose they are, and finding out means looking through all of memory, which takes as long as the collection.
+- **Its length is the memory kept, not the garbage** (measured on the build machine, 25 December 2026): 0.14 s with 1.2 million objects in memory and 0.28 s with 2.4 million, none of them garbage; 80,000 pieces of garbage among the 2.4 million added 0.01 s. Latency Sentinel's own part is small: a full day of 5,000 stalls held in memory is 10,000 objects.
 - **Why:** on James's house the earthquake feed held the loop about 0.4 seconds every five minutes, and about every 35 to 40 minutes for 0.8 to 1.1 seconds. The long ones are the feed's decode with a garbage collection inside it, set off by the decode's own objects.
-- **Its cost:** one look through the 16 kept collections when a stall ends, on the watchdog's thread.
+- **Its cost:** two looks through the 16 kept collections when a stall ends, one on the watchdog's thread and one on the loop's.
 - **In the diagnostics download** as `garbage_collection_seconds`, on a stall that has one.
 - **Kept from layout 8;** an older stall has none.
+
+*Proof:* [`test_watchdog.py`](../tests/test_watchdog.py), [`test_dashboard.py`](../tests/test_dashboard.py), [`check_views.js`](../tools/panel_checks/check_views.js).
 
 ### CAUSE-09 The Entity or Service Call It Was Working On
 
