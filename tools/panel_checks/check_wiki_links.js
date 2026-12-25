@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_wiki_links.js, Version: 0.0.9 (2026-12-22)
+// File: tools/panel_checks/check_wiki_links.js, Version: 0.1.1 (2026-12-25)
 // Panel checks: the dashboard's links to the wiki (rule DASH-27). Each
 // view says how to read it, each Settings heading what its settings do,
 // the outline what its rows mean, and Monitoring opens its own page; each
@@ -14,7 +14,7 @@ const WIKI = "https://github.com/TheThinkingHome/latency_sentinel/wiki/";
 // The wiki's pages and the sections linked to, as the wiki has them.
 const PAGES = new Set(["Stalls-and-Why-They-Happen", "How-Latency-Sentinel-Works#how-a-cause-is-named", "Looking-Up-a-Slow-Moment",
   "Late-Automations", "Slow-Devices", "Alerts", "How-Long-History-Is-Kept", "Processor-Budget",
-  "Alerts#each-device-gets-its-own-alert-floor", "Each-Step-Inside-a-Stall", "The-Monitoring-Switch"]);
+  "Alerts#each-device-gets-its-own-alert-floor", "Each-Step-Inside-a-Stall", "Garbage-Collection", "The-Monitoring-Switch"]);
 const at = (path) => ({ prefix: "/latency-sentinel", path });
 const helpOf = (root) => root.querySelector(".pane .help a.wiki");
 const good = (a) => a && a.getAttribute("target") === "_blank" && a.getAttribute("rel").includes("noopener")

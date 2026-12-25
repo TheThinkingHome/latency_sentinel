@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_views.js, Version: 0.1.0 (2026-12-23)
+// File: tools/panel_checks/check_views.js, Version: 0.1.1 (2026-12-25)
 // Panel checks: the When, Automations and Details views (rules DASH-16,
 // DASH-17, DASH-18), a stall's time opening Details, garbage collection inside
 // a stall said beside it (rule CAUSE-08), what a stall was working on
@@ -438,6 +438,41 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
   root = await stallOf("0.49 s");
   check("A stall with no steps recorded: said", root.querySelector(".details .outline") === null
     && text(root.querySelector(".details")).includes("No steps were recorded for this stall."));
+
+  console.log("A stall named for garbage collection");
+  // Whose code was running is said beside it, not blamed, and Details
+  // says what a collection is (rule CAUSE-08).
+  const collected = (r) => {
+    r.causes.push({ name: "Python, garbage collection", kind: "python" });
+    r.came_upon = ["ESPHome"];
+    r.rows = r.rows.map((row, i) => (i === 0 ? [row[0], 2.4, 0, r.causes.length - 1, -1, [], 2.2, 0, 0, -1, -1, -1, 0, 0] : row));
+  };
+  ({ root } = await open("full", { change: { today: collected } }));
+  const collectedRow = text(stallRows(root)[0]);
+  check("Whose code was running beside it, the collection said once", collectedRow.includes("Python, garbage collection")
+    && collectedRow.includes("while ESPHome was running") && !collectedRow.includes("garbage collection 2.20 s"), collectedRow);
+  const collectedStall = (r) => Object.assign(r, {
+    cause: "Python, garbage collection", kind: "python", came_upon: "ESPHome", seconds: 2.4, cleared_seconds: 2.2, library: null,
+    waiting_peak: null, waiting_owners: [], seen_by: "watchdog", why: null, working_on: null,
+    outline: { mode: "timed", own_seconds: 0.1, steps: [
+      { depth: 0, kind: "state", name: "Porch", id: "light.porch", seconds: 0.1 },
+      { depth: 0, kind: "garbage collection", name: null, id: null, seconds: 2.2 }] },
+  });
+  opened = await open("full", { route: at("/details"), change: { stall: collectedStall } });
+  ({ root } = opened);
+  await settle();
+  const collectedDetails = text(root.querySelector(".details"));
+  const collectedKv = Object.fromEntries([...root.querySelectorAll(".details table.kv tr")].map((tr) => [text(tr.children[0]), text(tr.children[1])]));
+  check("On Details: whose code was running, and how much was collection", collectedKv["Whose Code Was Running"] === "ESPHome"
+    && collectedKv["Garbage Collection Inside It"] === "2.20 s, most of the stall, so it is the cause", collectedKv);
+  check("What garbage collection is, and that ESPHome is not at fault", collectedDetails.includes("What Garbage Collection Is")
+    && collectedDetails.includes("does not make it ESPHome's fault"), collectedDetails);
+  check("Its page in the wiki", [...root.querySelectorAll(".details h3 a.wiki")][0].getAttribute("href").endsWith("/wiki/Garbage-Collection"));
+  check("The code's own time by its name", [...root.querySelectorAll(".details .orow .olabel")].map(text).at(-1) === "ESPHome's own code");
+  ({ root } = await open("full", { route: at("/details") }));
+  await settle();
+  check("Not said on any other stall", !text(root.querySelector(".details")).includes("What Garbage Collection Is"));
+  check("Nothing raised", opened.errors.length === 0, opened.errors);
 
   console.log("Events while a chip is set");
   ({ root } = await open("full"));

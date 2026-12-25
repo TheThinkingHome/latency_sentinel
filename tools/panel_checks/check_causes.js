@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_causes.js, Version: 0.0.9 (2026-12-22)
+// File: tools/panel_checks/check_causes.js, Version: 0.1.1 (2026-12-25)
 // Panel checks: Causes (rule DASH-13). Each cause in the
 // period with its stalls, those while starting, its time held up and its
 // share of it, its longest and typical stall, largest share first. The
@@ -65,6 +65,14 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
     const row = today.by_cause[splitAt];
     check("In words, with how many of its stalls when not all", /^Templates \d+%, states saved \d+%, automations and scripts \d+%, (garbage collection \d+%, )?its own code \d+%(, not attributed \d+%)?; from 2 of \d+ stalls$/.test(text(cell.querySelector(".words")))
       && row.split.stalls < row.stalls, text(cell.querySelector(".words")));
+  }
+  {
+    const { root: other } = await open("full", { route: { prefix: "/latency-sentinel", path: "/causes" }, change: { today: (r) => {
+      const place = r.by_cause.findIndex((row) => row.split);
+      r.causes[r.by_cause[place].cause] = { name: "Python, garbage collection", kind: "python" };
+    } } });
+    const words = [...other.querySelectorAll("td.split .words")].map(text);
+    check("Garbage collection has no code of its own", words.length > 0 && words[0].includes("other code") && !words[0].includes("its own code"), words);
   }
   const without = today.by_cause.findIndex((row) => !row.split && row.stalls);
   check("A cause with no steps recorded: said", without >= 0 && text(list[without].querySelector("td.split")) === "No steps recorded");
