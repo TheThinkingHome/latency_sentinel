@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.0 (2026-12-24), build 3
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.1 (2026-12-25)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -230,6 +230,41 @@ class CleanupClock:
             self._installed = False
         self.running = None
 
+    def inside(self, began: float, ended: float) -> tuple[float, int] | None:
+        """How long the clearings kept ran within a stretch of time, all
+        together, and the age of memory the longest cleared (rule
+        CAUSE-08)."""
+        total = 0.0
+        longest: tuple[float, int] | None = None
+        for start, end, generation in self._spans(ended):
+            within = min(end, ended) - max(start, began)
+            if within > 0:
+                total += within
+                if longest is None or within > longest[0]:
+                    longest = (within, generation)
+        return (total, longest[1]) if longest is not None else None
+
+    def went_on_from(self, moment: float, now: float) -> float | None:
+        """When the clearing going at a moment ended, or now if it is
+        still going; None when none was (rule LOOP-10)."""
+        for start, end, _generation in self._spans(now):
+            if start <= moment < end:
+                return min(end, now)
+        return None
+
+    def _spans(self, now: float) -> list[tuple[float, float, int]]:
+        """Each clearing kept, from its start to its end; one still going,
+        long enough so far, to now."""
+        spans = [(end - seconds, end, generation) for end, seconds, generation in list(self.long)]
+        running = self.running
+        if (
+            running is not None and now - running[0] >= CLEANUP_KEPT_SECONDS
+            # Its end may just have been written down.
+            and not (spans and spans[-1][1] >= running[0])
+        ):
+            spans.append((running[0], now, running[1]))
+        return spans
+
     def during(self, began: float, ended: float) -> tuple[float, int] | None:
         """The longest clearing that overlapped a stretch of time: its
         length and the age of memory it cleared."""
@@ -309,6 +344,12 @@ class Watchdog:
         # than asked the thread woke, in seconds.
         self.look_parts = LookParts()
         self.cleanups = CleanupClock()
+        # Whether a hold of all of Python is waiting to be told of, so a
+        # check late in the middle of one waits for it (rule LOOP-10).
+        self.hold_waiting = False
+        # When the last look that has said all it found began, on the
+        # loop's clock (rule LOOP-03).
+        self.looked_at = 0.0
         # Callbacks seen at one look only: when, and what was running.
         # Too short for the watchdog to time; the check times them and
         # these name them (rule CAUSE-01).
@@ -348,6 +389,8 @@ class Watchdog:
             # was waiting for work instead (rule CAUSE-06).
             self._loop_cpu_clock = None
         self._stopping = [False]
+        self.hold_waiting = False
+        self.looked_at = 0.0
         self.queue = None
         if self._on_piled is not None:
             ready = getattr(self._loop, QUEUE_ATTRIBUTE, None)
@@ -425,6 +468,9 @@ class Watchdog:
         skipped_before = False
         quiet_turn = 0
         workers_looked = previous_look
+        # The end of the last garbage collection told of as a hold that
+        # outlasted the look that found it.
+        collected_until = 0.0
         samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] = []
         while not stopping[0]:
             look = self.look
@@ -464,26 +510,47 @@ class Watchdog:
                 # Reported a look later: if the same callback is still
                 # running, it is an ordinary stall and is reported as one.
                 if pending_hold[5] is None or callback is not pending_hold[5]:
-                    if not self._report_held(*pending_hold[:5]):
-                        return
-                pending_hold = None
+                    # A garbage collection can let go of Python for a
+                    # moment, and the watchdog wakes in the middle of it:
+                    # the hold goes on to the collection's end, one stall
+                    # (rule LOOP-10).
+                    until = self.cleanups.went_on_from(pending_hold[4], now)
+                    if until is not None:
+                        pending_hold = (
+                            pending_hold[0] + until - pending_hold[4], *pending_hold[1:3],
+                            self.cleanups.during(pending_hold[4], until) or pending_hold[3], until, None,
+                        )
+                        collected_until = until
+                    if until is None or until < now:
+                        if not self._report_held(*pending_hold[:5]):
+                            return
+                        pending_hold = None
+                else:
+                    pending_hold = None
+                    self.hold_waiting = False
             # A hold inside a callback still running, or inside one
             # already timed as a stall, is part of that stall and is
             # timed when it ends; only a hold no stall will cover is
             # recorded on its own (rule LOOP-10).
             inside_a_stall = held is not None and (callback is held or sightings >= 2)
-            if gap >= held_after and self._on_held is not None and not inside_a_stall:
+            # What of the gap a hold already told of does not cover.
+            uncovered = now - max(previous_look, collected_until)
+            if (
+                uncovered >= held_after and self._on_held is not None
+                and not inside_a_stall and pending_hold is None
+            ):
                 # The hold began after the last look and ended as this
                 # one woke; the middle of what it can have been is within
                 # one look (rule LOOP-10).
                 # The loop's own processor time over the hold says whose
                 # code held Python (rule CAUSE-06).
                 elsewhere = held_elsewhere(
-                    gap, loop_worked, program_cpu - program_cpu_before,
+                    uncovered, loop_worked, program_cpu - program_cpu_before,
                     loop_frame is not None and is_waiting(loop_frame),
                 )
-                cleanup = self.cleanups.during(previous_look, now)
-                pending_hold = (gap - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
+                cleanup = self.cleanups.during(max(previous_look, collected_until), now)
+                pending_hold = (uncovered - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
+                self.hold_waiting = True
             if callback is not None and callback is held:
                 sightings += 1
                 last_seen = now
@@ -500,9 +567,9 @@ class Watchdog:
                     sighting = Sighting(before_first, first_seen, last_seen, now)
                     # Garbage collection inside the stall is said
                     # beside it (rule CAUSE-08).
-                    cleared = self.cleanups.during(before_first, now)
+                    collected = self.cleanups.inside(before_first, now)
                     if not self._report(
-                        sighting.ended - sighting.began, snapshots, cleared[0] if cleared else None,
+                        sighting.ended - sighting.began, snapshots, collected,
                         samples or None, work, sighting,
                     ):
                         return
@@ -577,10 +644,12 @@ class Watchdog:
             parts.overslept += max(gap - look, 0.0) if self.looks else 0.0
             if not idle:
                 last_full_look_before, last_full_look = last_full_look, now
-            previous_look = now
+            previous_look = self.looked_at = now
             self.looks += 1
             self.thread_cpu_seconds = cpu_before + time.thread_time()
             parts.awake += clock() - woke
+        # No look to come: a late check waits for none.
+        self.looked_at = float("inf")
         LOGGER.debug("Watchdog thread ended")
 
     def _report_held(
@@ -637,14 +706,14 @@ class Watchdog:
         return True
 
     def _report(
-        self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
+        self, seconds: float, snapshots: list[list[Frame]], collected: tuple[float, int] | None = None,
         samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
         work: HeldWork | None = None, sighting: Sighting | None = None,
     ) -> bool:
         """Hand a stall to the loop, with its samples when it was sampled,
         the piece of work that held the loop, and when it was seen; False once the loop has closed."""
         try:
-            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, cleared, samples, work, sighting)
+            self._loop.call_soon_threadsafe(self._on_stall, seconds, snapshots, collected, samples, work, sighting)
         except RuntimeError:
             return False
         return True

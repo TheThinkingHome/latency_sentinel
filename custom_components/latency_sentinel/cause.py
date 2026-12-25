@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/cause.py, Version: 0.1.0 (2026-12-24), build 3
+# File: custom_components/latency_sentinel/cause.py, Version: 0.1.1 (2026-12-25)
 
 """What Home Assistant was running when it stalled.
 
@@ -87,11 +87,44 @@ PAUSED = Cause("paused", None, (
 ), 0)
 
 
+# The line of a garbage collection that took most of a stall, and whose
+# code it came upon (rule CAUSE-08).
+CAME_UPON = re.compile(r"Python garbage collection: .+ s, during (\S+)$")
+
+
 def memory_cleared(seconds: float, generation: int) -> Cause:
     """Python's garbage collection holds every thread, the loop's included;
     no integration's code is running then (rule CAUSE-07). Its name says
     it all, so it carries no library."""
     return Cause("python", None, (f"Python garbage collection: generation {generation}, {seconds:.3f} s",), 0)
+
+
+# A stall is the collection's when garbage was collected for at least this
+# share of it (rule CAUSE-08).
+COLLECTION_SHARE = 0.5
+
+
+def mostly_collection(cause: Cause, stall_seconds: float, collected: float, generation: int) -> Cause:
+    """The cause of a stall with garbage collected inside it. Most of the
+    stall: the collection, whose line says whose code it came upon, with
+    that code's lines kept after it. Less: the code that was running
+    (rule CAUSE-08)."""
+    if collected < stall_seconds * COLLECTION_SHARE:
+        return cause
+    said = memory_cleared(collected, generation)
+    during = f", during {cause.integration}" if cause.integration else ""
+    where = (f"{said.where[0]}{during}", *cause.where)
+    return Cause(said.integration, None, where, cause.snapshots, cause.working_on)
+
+
+def came_upon(where: Iterable[str]) -> str | None:
+    """Whose code was running when the garbage collection that a stall is
+    named for came, from the collection's line; None when it does not say
+    (rule CAUSE-08)."""
+    for line in where:
+        if match := CAME_UPON.match(line):
+            return match.group(1)
+    return None
 
 
 def take_snapshot(thread_id: int) -> list[Frame]:
@@ -314,6 +347,9 @@ MANY = "many"
 OWNER_SHARE = 0.5
 # The owners of the waiting work named for a pile-up, most first.
 OWNERS_NAMED = 3
+# The rest of the work counted, from every other owner together, so the
+# list adds up (rule LOOP-12).
+OTHERS = "others"
 # How deep a waiting task's chain of awaits is read for its owner.
 OWNER_DEPTH = 20
 
@@ -461,11 +497,20 @@ def _named(owners: list[tuple[str, int]]) -> str | None:
     return MANY
 
 
+def _with_the_rest(owners: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """The owners named, then the rest together. With no one left over
+    the rest is said as none, which tells the list from an older stall's,
+    kept with no such line (rule LOOP-12)."""
+    if len(owners) < OWNERS_NAMED:
+        return owners
+    return [*owners[:OWNERS_NAMED], (OTHERS, sum(count for _owner, count in owners[OWNERS_NAMED:]))]
+
+
 def piled_up(owners: list[tuple[str, int]]) -> Cause:
     """The cause of a pile-up: the integration with at least half of the
     work waiting, or many sources, and each owner named with its count
     (rule LOOP-12)."""
-    where = tuple(f"{owner}: {count} waiting" for owner, count in owners[:OWNERS_NAMED])
+    where = tuple(f"{owner}: {count} waiting" for owner, count in _with_the_rest(owners))
     return Cause(_named(owners), None, where, 0)
 
 
@@ -497,5 +542,5 @@ def workers_busy(owners: list[tuple[str, int]]) -> Cause:
     """The cause of a wait for a worker thread: the integration with at
     least half of the busy workers, or many sources, and each owner
     named with how many workers its jobs held (rule LOOP-13)."""
-    where = tuple(f"{owner}: {count} busy" for owner, count in owners[:OWNERS_NAMED])
+    where = tuple(f"{owner}: {count} busy" for owner, count in _with_the_rest(owners))
     return Cause(_named(owners), None, where, 0)

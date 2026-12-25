@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.0 (2026-12-24), build 3
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.1 (2026-12-25)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -41,12 +41,14 @@ from .alerts import Alerts
 from .automations import AutomationRun, AutomationWatch
 from .budget import Budget, BudgetStep
 from .cause import (
+    COLLECTION_SHARE,
     SEEN_BY_QUEUE,
     SEEN_BY_WORKERS,
     UNKNOWN,
     Cause,
     Frame,
     memory_cleared,
+    mostly_collection,
     name_cause,
     piled_up,
     workers_busy,
@@ -99,6 +101,9 @@ T = TypeVar("T")
 # stall: the watchdog reports a look or two after a stall ends
 # (rule LOOP-03).
 CHECK_STALL_SETTLE_SECONDS = 0.5
+# The longest a late check waits for the watchdog's next look, in case
+# its thread has ended.
+WATCHDOG_LOOK_WAITED_SECONDS = 60.0
 # How many of the watchdog's stall reports a late check is held up
 # against (rule LOOP-03).
 WATCHDOG_STALLS_REMEMBERED = 8
@@ -216,9 +221,10 @@ class LoopWatch:
         # just before it (rule LOOP-03).
         self._watchdog_stalls_at: deque[float] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._recorder_unreadable_said = False
-        # Each pile-up recorded, from before it began to when it was
-        # reported, in the loop's time: a late check inside one is it.
-        self._piled_spans: deque[tuple[float, float]] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
+        # Each pile-up and each hold of all of Python recorded, from before
+        # it began, and each stall, from when it was last seen, to when it
+        # was reported, in the loop's time: a late check inside one is it.
+        self._told_spans: deque[tuple[float, float]] = deque(maxlen=WATCHDOG_STALLS_REMEMBERED)
         self._settling: set[asyncio.TimerHandle] = set()
         self.database: StallDatabase | None = None
         # The options Latency Sentinel was set up with, so a change to the
@@ -619,17 +625,30 @@ class LoopWatch:
             return
         if any(abs(reported - ran_at) <= CHECK_STALL_SETTLE_SECONDS for reported in self._watchdog_stalls_at):
             return
-        if any(began <= ran_at <= ended for began, ended in self._piled_spans):
+        if any(began <= ran_at <= ended for began, ended in self._told_spans):
             return
         queue = self.watchdog.queue
-        if queue is not None and queue.piling:
-            # Work is still piling up: the check was late waiting its
-            # turn in it, and the pile-up is recorded when it ends (rule
-            # LOOP-12). Settled again then.
+        # A hold of all of Python straight after the stall keeps the
+        # watchdog from its look, and it has not told of the stall yet.
+        not_looked = self.watchdog.looked_at <= ran_at and self.hass.loop.time() - ran_at < WATCHDOG_LOOK_WAITED_SECONDS
+        if (queue is not None and queue.piling) or self.watchdog.hold_waiting or not_looked:
+            # Work is still piling up, or a garbage collection that let go
+            # of Python for a moment is still going: the check was late in
+            # it, and it is recorded when it ends (rules LOOP-10, LOOP-12).
+            # Settled again then.
             handle = self.hass.loop.call_later(CHECK_STALL_SETTLE_SECONDS, self._settle_late_check, ran_at, lateness)
             self._settling.add(handle)
             return
-        self.record_stall(lateness, self._seen_once_during(ran_at - lateness, ran_at), seen_by="check")
+        cause = self._seen_once_during(ran_at - lateness, ran_at)
+        collected = self.watchdog.cleanups.inside(ran_at - lateness, ran_at)
+        if collected is not None:
+            cause = mostly_collection(cause, lateness, *collected)
+        self.record_stall(lateness, cause, seen_by="check", cleared_seconds=collected[0] if collected else None)
+
+    def _told_span(self, now: float, seconds: float) -> tuple[float, float]:
+        """The stretch a stall just told of accounts for: a check late in
+        it is the same stall (rule LOOP-03)."""
+        return now - seconds - 2 * self.watchdog.look - CHECK_STALL_SETTLE_SECONDS, now
 
     def _seen_once_during(self, began: float, ended: float) -> Cause:
         """The cause from a look that saw the loop busy once inside this
@@ -641,13 +660,14 @@ class LoopWatch:
 
     @callback
     def _stall_ended(
-        self, seconds: float, snapshots: list[list[Frame]], cleared: float | None = None,
+        self, seconds: float, snapshots: list[list[Frame]], collected: tuple[float, int] | None = None,
         sampled: list[tuple[float, tuple[tuple[str, str | None], ...]]] | None = None,
         work: HeldWork | None = None, sighting: Sighting | None = None,
     ) -> None:
         """Take a stall from the watchdog, at or past the floor
-        (rule LOOP-03), with how long Python cleared memory inside it,
-        if it did (rule CAUSE-08). One that arrives after monitoring was
+        (rule LOOP-03), with how long Python collected garbage inside it,
+        if it did, which names it when that was most of it (rule
+        CAUSE-08). One that arrives after monitoring was
         switched off is dropped."""
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
@@ -658,17 +678,33 @@ class LoopWatch:
         # lasted (rule CAUSE-11).
         mode: str | None = None
         outline = None
+        began = sighting.began if sighting is not None else None
         ended = sighting.ended if sighting is not None else None
-        if self.outline_mode == OUTLINE_TIMED and self.steps.installed and sighting is not None:
+        timed = self.outline_mode == OUTLINE_TIMED and self.steps.installed and sighting is not None
+        if timed and sighting is not None:
             began, ended = self.steps.span(sighting, work)
             seconds = ended - began
+        if sighting is not None:
+            # A hold of all of Python straight after the stall makes the
+            # watchdog late to tell of it: a check late since it was last
+            # seen is this stall (rule LOOP-03).
+            self._told_spans.append((sighting.last, now))
+        if collected is not None and began is not None and ended is not None:
+            # The watchdog counted from a look before the stall to a look
+            # after it: only what fell inside the stall is the stall's.
+            collected = self.watchdog.cleanups.inside(began, ended)
+        if timed and sighting is not None:
             outline = self.steps.outline(seconds, sighting, work)
             mode = OUTLINE_TIMED
         elif self.outline_mode == OUTLINE_SAMPLED and sampled is not None:
-            outline = sampled_outline(sampled, seconds, cleared or 0.0)
+            outline = sampled_outline(sampled, seconds, collected[0] if collected else 0.0)
             mode = OUTLINE_SAMPLED
+        cause, cleared = name_cause(snapshots), None
+        if collected is not None:
+            cleared = min(collected[0], seconds)
+            cause = mostly_collection(cause, seconds, cleared, collected[1])
         self.record_stall(
-            seconds, name_cause(snapshots), cleared_seconds=cleared, outline=outline, outline_mode=mode, ended_at=ended,
+            seconds, cause, cleared_seconds=cleared, outline=outline, outline_mode=mode, ended_at=ended,
         )
 
     @callback
@@ -677,20 +713,24 @@ class LoopWatch:
         ended: float | None = None,
     ) -> None:
         """Take a stall that held the whole of Python, from the watchdog's
-        late look (rule LOOP-10). Python's garbage collection meanwhile is
-        named as the cause (rule CAUSE-07); a hold that was not the loop's
+        late look (rule LOOP-10). Python's garbage collection is named as
+        the cause when it was most of the hold (rule CAUSE-07); a hold that was not the loop's
         own is named as the watchdog judged it; otherwise the snapshot
         taken on waking names it (rule CAUSE-06)."""
+        self.watchdog.hold_waiting = False
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
-        self._watchdog_stalls_at.append(self.hass.loop.time())
-        if cleanup is not None:
-            cause = memory_cleared(*cleanup)
+        now = self.hass.loop.time()
+        self._watchdog_stalls_at.append(now)
+        self._told_spans.append(self._told_span(now, seconds))
+        cleared = min(cleanup[0], seconds) if cleanup is not None else None
+        if cleanup is not None and cleanup[0] >= seconds * COLLECTION_SHARE:
+            cause, cleared = memory_cleared(*cleanup), None
         elif elsewhere is not None:
             cause = elsewhere
         else:
             cause = name_cause([snapshot])
-        self.record_stall(seconds, cause, seen_by="held", ended_at=ended)
+        self.record_stall(seconds, cause, seen_by="held", cleared_seconds=cleared, ended_at=ended)
 
     @callback
     def _piled_up(
@@ -703,7 +743,7 @@ class LoopWatch:
             return
         now = self.hass.loop.time()
         self._watchdog_stalls_at.append(now)
-        self._piled_spans.append((now - seconds - 2 * self.watchdog.look - CHECK_STALL_SETTLE_SECONDS, now))
+        self._told_spans.append(self._told_span(now, seconds))
         self.record_stall(seconds, piled_up(owners), seen_by=SEEN_BY_QUEUE, waiting_peak=peak, ended_at=ended)
 
     @callback

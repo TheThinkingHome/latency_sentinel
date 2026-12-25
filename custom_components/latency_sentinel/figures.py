@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.0 (2026-12-24), build 3
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.1 (2026-12-25)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -33,7 +33,17 @@ from . import commands, device_states, events, responses, updates
 from .automations import AutomationRun, someone_waiting
 from .commands import KeptCommand
 from .responses import Answer, ResponseDay
-from .cause import EVENT_LOOP, FINISHED_WORK, LIBRARY_OWNER, MANY, SEEN_BY_WORKERS, why_of
+from .cause import (
+    EVENT_LOOP,
+    FINISHED_WORK,
+    LIBRARY_OWNER,
+    MANY,
+    OTHERS,
+    OWNERS_NAMED,
+    SEEN_BY_WORKERS,
+    came_upon,
+    why_of,
+)
 from .budget import HAPPENED_STARTED, BudgetStep
 from .const import AUTOMATIONS_FULL, DOMAIN, OUTLINE_TIMED
 from .database import StoredRunSpan, StoredStall
@@ -44,6 +54,7 @@ from .outline import MORE as OUTLINE_MORE
 from .outline import SCRIPT_STEP as OUTLINE_SCRIPT_STEP
 from .outline import STATE as OUTLINE_STATE
 from .outline import TEMPLATE as OUTLINE_TEMPLATE
+from .outline import SHORTEST_KEPT_SECONDS
 from .outline import UNSEEN as OUTLINE_UNSEEN
 from .watchdog import LOOK_SECONDS
 
@@ -631,6 +642,11 @@ async def async_period(
     period, wanted, since, until, now = _window(period, day)
     record = await watch.async_period_record(since, until)
     domains = {stall.integration or "unknown" for stall in record.stalls}
+    # Whose code a garbage collection came upon (rule CAUSE-08).
+    domains |= {
+        running for stall in record.stalls
+        if stall.integration == "python" and (running := came_upon(stall.where_lines()))
+    }
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
     # The integration whose stall held a command (rule LOOP-16).
     domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
@@ -682,6 +698,7 @@ async def async_period(
         # shows (rule CAUSE-09).
         "working_on": [working_on_name(hass, subject) for subject in built["working_on"]],
         "whys": built["whys"],
+        "came_upon": built["came_upon"],
         "automations": built["automations"],
         "automation_links": built["automation_links"],
         "events": _events_in_words(record.happenings, names, held_steps),
@@ -1264,6 +1281,22 @@ async def async_device_answers(
     }
 
 
+def _the_rest(stall: StoredStall, counted: list[tuple[str, int]]) -> list[dict[str, Any]]:
+    """The lines that make a pile-up's list add up to the most seen
+    waiting: the owners not named, and the work that was not counted. A
+    stall kept before the rest was has the two in one line (rule
+    LOOP-12)."""
+    others = dict(counted).get(OTHERS)
+    lines = [{"name": "Other sources", "count": others}] if others else []
+    if stall.seen_by == SEEN_BY_WORKERS or not counted:
+        return lines
+    uncounted = (stall.waiting_peak or 0) - sum(count for _owner, count in counted)
+    if uncounted > 0:
+        whole = others is not None or len(counted) < OWNERS_NAMED
+        lines.append({"name": "Not counted" if whole else "Other sources, or not counted", "count": uncounted})
+    return lines
+
+
 async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> dict[str, Any] | None:
     """One stall in full: where Home Assistant was held, how it was seen,
     and how long Python's garbage collection ran inside it (rule DASH-18)."""
@@ -1275,8 +1308,10 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
     # A pile-up names whose work was waiting, kept as "domain: N waiting"
     # (rule LOOP-12).
     waiting = [line.split(": ", 1) for line in stall.where] if stall.waiting_peak else []
-    owners = [(owner, int(count.split(" ", 1)[0])) for owner, count in waiting if count.split(" ", 1)[0].isdigit()]
-    names = await async_names(hass, {domain} | {owner for owner, _count in owners})
+    counted = [(owner, int(count.split(" ", 1)[0])) for owner, count in waiting if count.split(" ", 1)[0].isdigit()]
+    owners = [(owner, count) for owner, count in counted if owner != OTHERS]
+    running = came_upon(stall.where) if stall.integration == "python" else None
+    names = await async_names(hass, {domain, running or domain} | {owner for owner, _count in owners})
     kind = stall_kind(stall.integration)
     return {
         "ended": stall.ended_utc,
@@ -1296,20 +1331,30 @@ async def async_stall(hass: HomeAssistant, watch: LoopWatch, ended_ms: int) -> d
         "look_seconds": stall.look_seconds,
         "cleared_seconds": stall.cleared_seconds,
         "waiting_peak": stall.waiting_peak,
-        "waiting_owners": [{"name": names[owner], "count": count} for owner, count in owners],
+        "waiting_owners": [
+            *({"name": names[owner], "count": count} for owner, count in owners),
+            *_the_rest(stall, counted),
+        ],
+        # Whose code was running when the garbage collection a stall is
+        # named for came (rule CAUSE-08).
+        "came_upon": names[running] if running else None,
         "working_on": working_on_name(hass, stall.working_on) if stall.working_on else None,
         "why": None if stall.waiting_peak else why_of(stall.where, stall.integration),
-        "outline": outline_shown(hass, stall.outline, stall.outline_mode, stall.seconds),
+        "outline": outline_shown(
+            hass, stall.outline, stall.outline_mode, stall.seconds,
+            stall.cleared_seconds if stall.integration == "python" else None,
+        ),
     }
 
 
 def outline_shown(
-    hass: HomeAssistant, outline: Any, mode: str | None, seconds: float
+    hass: HomeAssistant, outline: Any, mode: str | None, seconds: float, collected: float | None = None
 ) -> dict[str, Any] | None:
     """A stall's outline as Details draws it (rule CAUSE-11): each step
     by the name Home Assistant shows, its entity ID beside it, its depth
     and its time; how many of each kind are not listed; then the stall's
-    own code, the time inside the stall that no step holds."""
+    own code, the time inside the stall that no step holds. `collected`
+    is how much of a stall named for garbage collection that was."""
     if not outline:
         return None
     steps = []
@@ -1330,17 +1375,31 @@ def outline_shown(
             "seconds": step_seconds,
         })
     held = sum(step_seconds for depth, _kind, _name, step_seconds in outline if depth == 0)
-    return {"mode": mode or OUTLINE_TIMED, "steps": steps, "own_seconds": round(max(seconds - held, 0.0), 4)}
+    own = max(seconds - held, 0.0)
+    unseen = _unseen_collection(outline, collected, own)
+    if unseen >= SHORTEST_KEPT_SECONDS:
+        steps.append({"depth": 0, "kind": OUTLINE_GARBAGE, "name": None, "id": None, "seconds": round(unseen, 4)})
+        own -= unseen
+    return {"mode": mode or OUTLINE_TIMED, "steps": steps, "own_seconds": round(own, 4)}
 
 
 # An automation set off and a script step are one part of a cause's time.
 SPLIT_AUTOMATIONS = "automation"
 
 
-def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
+def _unseen_collection(outline: Any, collected: float | None, own: float) -> float:
+    """How much of the time no step holds was garbage collection that no
+    step says: one that came in another thread stops the loop too, and
+    has no step of its own (rule CAUSE-08)."""
+    told = sum(s for _depth, kind, _name, s in outline if kind.removeprefix(OUTLINE_MORE) == OUTLINE_GARBAGE)
+    return min(max((collected or 0.0) - told, 0.0), own)
+
+
+def outline_split(outline: Any, seconds: float, collected: float | None = None) -> dict[str, float] | None:
     """Where a stall's time went, from its outline (rule DASH-13): each
     step's time less the steps inside it, by kind; the rest is the
-    cause's own code. None for a stall with no outline."""
+    cause's own code. `collected` is how much of a stall named for
+    garbage collection that was. None for a stall with no outline."""
     if not outline:
         return None
     steps = list(outline)
@@ -1360,6 +1419,9 @@ def outline_split(outline: Any, seconds: float) -> dict[str, float] | None:
         split[part] = split.get(part, 0.0) + max(step_seconds - inner, 0.0)
     held = sum(step_seconds for depth, _kind, _name, step_seconds in steps if depth == 0)
     split["own"] = max(seconds - held, 0.0)
+    unseen = _unseen_collection(steps, collected, split["own"])
+    split["own"] -= unseen
+    split[OUTLINE_GARBAGE] += unseen
     return split
 
 
@@ -1521,6 +1583,8 @@ def _build_rows(
     doing_index: dict[str, int] = {}
     working: list[str] = []
     working_index: dict[str, int] = {}
+    whose: list[str] = []
+    whose_index: dict[str, int] = {}
     whys: list[str] = []
     why_index: dict[str, int] = {}
 
@@ -1546,7 +1610,8 @@ def _build_rows(
             starting[domain] = starting.get(domain, 0) + 1
         else:
             by_domain.setdefault(domain, []).append(stall.seconds)
-            if (split := outline_split(getattr(stall, "outline", None), stall.seconds)) is not None:
+            collected = stall.cleared_seconds if domain == "python" else None
+            if (split := outline_split(getattr(stall, "outline", None), stall.seconds, collected)) is not None:
                 kept = splits.setdefault(domain, {"stalls": 0.0})
                 kept["stalls"] += 1
                 for part, part_seconds in split.items():
@@ -1559,6 +1624,7 @@ def _build_rows(
     rows = []
     for stall in reversed(listed[-LISTED_AT_MOST:]):
         domain = stall.integration or "unknown"
+        upon = came_upon(stall.where_lines()) if domain == "python" else None
         ended = datetime.fromisoformat(stall.ended_utc).timestamp()
         rows.append([
             round(ended * 1000),
@@ -1567,7 +1633,7 @@ def _build_rows(
             index(causes, cause_index, domain, {"name": names[domain], "kind": stall_kind(stall.integration), "domain": domain}),
             index(libraries, library_index, library, library) if (library := shown_library(stall)) else -1,
             [index(automations, automation_index, n, (n, e))
-             for n, e in index_of_runs.during(domain, ended, stall.seconds)],
+             for n, e in index_of_runs.during(upon or domain, ended, stall.seconds)],
             # How long garbage collection ran inside it, or 0 (rule CAUSE-08).
             round(stall.cleared_seconds, 2) if stall.cleared_seconds else 0,
             # For a pile-up, the most pieces of work seen waiting, or for
@@ -1591,6 +1657,9 @@ def _build_rows(
             # 1 if it overlapped one of Home Assistant's own backups
             # (rule DASH-21).
             1 if backups and _during_backup(backups, ended, stall.seconds) else 0,
+            # Whose code a garbage collection came upon, or -1 (rule
+            # CAUSE-08).
+            index(whose, whose_index, upon, names.get(upon, upon)) if upon else -1,
         ])
     by_cause: list[dict[str, Any]] = []
     for domain in by_domain.keys() | starting.keys():
@@ -1630,6 +1699,7 @@ def _build_rows(
         "doings": doings,
         "working_on": working,
         "whys": whys,
+        "came_upon": whose,
         "automations": [name for name, _ in automations],
         "automation_entities": [entity_id for _, entity_id in automations],
     }
