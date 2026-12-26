@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Causes (CAUSE)
 
-*Version: rulebook, 25 December 2026, on Latency Sentinel 0.1.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 26 December 2026, on Latency Sentinel 0.1.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel names what Home Assistant was running when it stalled. How a stall is seen and timed is under [LOOP](Rulebook__02_LOOP_Main_Loop.md).
 
@@ -45,7 +45,8 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 **When the whole of Python was held (rule [LOOP-10](Rulebook__02_LOOP_Main_Loop.md#loop-10-a-stall-that-holds-all-of-python)), the watchdog takes its snapshot the moment it wakes, and the stall is named from it as CAUSE-02 describes.** The code that held Python hands it back at its next step, so the snapshot is taken while that code is still running.
 - **Another thread's hold is named as such.** The watchdog reads the event loop thread's own processor time at each look, about a quarter of a millionth of a second on the build machine. If the loop's thread used less than half of a hold, the code that held Python was on another thread, and the cause is `another_thread`, never what the loop ran next. Where a system cannot give a thread's processor time, a loop found waiting for its next event names another thread instead.
-- **A hold that no code worked in is named "Home Assistant paused".** The watchdog reads the processor time of all of Home Assistant's program too, half a millionth of a second with 60 threads on the build machine. When the program used less than a tenth of the hold, none of its code was working: the machine gave it no time, being too busy or having stopped it, or code held Python while it waited, on a disk for one. The two look the same from inside, so the stall's own words name both, and the cause is `paused`. The whole program stopped for 1.5 s used 0.001 s; a busy thread uses all of it.
+- **A hold that no code worked in is named "Home Assistant paused".** The watchdog reads the processor time of all of Home Assistant's program too, twice a second and when it finds a hold. When the program used less than a tenth of the hold, none of its code was working: the machine gave it no time, being too busy or having stopped it, or code held Python while it waited, on a disk for one. The two look the same from inside, so the stall's own words name both, and the cause is `paused`. The whole program stopped for 1.5 s used 0.001 s; a busy thread uses all of it.
+- **Why not at each look:** the system adds up every thread to answer. Read at each look, as in 0.1.0 and 0.1.1, it cost 13 millionths of a second a look on the developer's house and 20 on a tester's Raspberry Pi, 0.5 and 0.7 seconds an hour, where the build machine had shown half a millionth. What was worked between the last reading and the hold is taken off: the loop's own exactly, from its clock, and the other threads' at their usual rate, never more than half.
 - **On a machine that gives the program only part of its time,** the loop's share is of what the program got, not of the clock, so the loop's own work is not blamed on another thread.
 - **Recorded as seen by "held",** so the diagnostics show the cause was read on waking, not while the stall lasted.
 
@@ -53,7 +54,7 @@ This section covers how Latency Sentinel names what Home Assistant was running w
 
 ### CAUSE-07 Python's Garbage Collection
 
-**Python reports when each garbage collection starts and stops; Latency Sentinel times each one and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept collection took half of or more is named `python`, shown as "Python, garbage collection",** with the generation collected and how long it took, since no integration's code runs while Python collects garbage.
+**Python reports when each garbage collection starts and stops; Latency Sentinel times each one and keeps the last 16 that lasted 0.05 seconds or more. A hold of all of Python that a kept collection took half of or more is named `python`, shown as "Python, garbage collection",** with the generation collected and how long it ran inside the hold, never more than the hold, since no integration's code runs while Python collects garbage.
 - **Said once.** The name says what it is, so no reason and no library are shown beside it, including for a stall kept with the library `gc` before 0.0.8. A tester asked on 17 December 2026 for Python's own term, and why the row said it three times.
 - **Its cost:** two clock readings for each collection, on whichever thread Python collects garbage from. The diagnostics count the collections heard, so the cost on a house can be worked out.
 - **Named first:** such a collection names the hold even if the loop was waiting or running other code.

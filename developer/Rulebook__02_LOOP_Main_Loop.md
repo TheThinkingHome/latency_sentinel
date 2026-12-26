@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Main Loop (LOOP)
 
-*Version: rulebook, 25 December 2026, on Latency Sentinel 0.1.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 26 December 2026, on Latency Sentinel 0.1.2. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers how Latency Sentinel sees that Home Assistant itself stalled: the check that runs once a second, the heartbeat that times each stall, work piling up, slow updates, commands Home Assistant held and every command kept, what is recorded, and what it costs. What Home Assistant was running is under [CAUSE](Rulebook__05_CAUSE_Causes.md). The sensors that show it are under [CFG](Rulebook__08_CFG_Settings.md); the diagnostics download is under [STOR](Rulebook__09_STOR_Storage.md).
 
@@ -91,7 +91,7 @@ This section covers how Latency Sentinel sees that Home Assistant itself stalled
 **Some code holds the whole of Python, not only the loop: one long call into compiled code, or Python's garbage collection. The watchdog cannot look while it lasts, so its next look comes late, and a look two and a half looks or more after the last, 0.25 seconds at the finest look, is recorded as a stall of that kind.**
 - **Its length:** the hold began after the last look and ended as the late look woke; the middle of what it can have been is recorded, within one look of the truth.
 - **Seen once:** a hold inside a callback the watchdog was already timing as a stall, or one still running at the late look or the look after, is part of that stall and is timed as an ordinary one (rule [LOOP-09](#loop-09-the-watchdog-times-each-stall)) and not recorded twice. The once-a-second check does not record it again either (rule [LOOP-03](#loop-03-what-is-recorded-as-a-stall)).
-- **One collection, one stall:** a garbage collection can let go of Python for a moment, and the watchdog wakes in the middle of it. The hold then goes on to the collection's end, and a check late in the middle waits for it, so it is recorded once. In a tester's file of 25 December 2026 one collection was recorded as two stalls five times, such as 1.658 s and then 0.363 s.
+- **One collection, one stall:** a garbage collection can let go of Python for a moment, and the watchdog wakes in the middle of it. Held again within two looks, the hold goes on to the collection's end, and a check late in the middle waits for it, so it is recorded once. When Python stays free for longer, Home Assistant worked in between, so what is held next is its own stall, and the time between is in neither. In a tester's file of 25 December 2026 one collection was recorded as two stalls five times, such as 1.658 s and then 0.363 s; the day after, one let go for a whole second.
 - **What saw it:** recorded as seen by "held".
 - **Its cost:** nothing at each look beyond the look itself; the clock of rule [CAUSE-07](Rulebook__05_CAUSE_Causes.md#cause-07-pythons-garbage-collection) runs only when Python clears out memory.
 
