@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_pile_up.py, Version: 0.1.1 (2026-12-25)
+# File: tests/test_pile_up.py, Version: 0.1.3 (2026-12-26)
 
 """Work piling up: many short pieces of work, none a stall, that keep a
 new piece waiting its turn. Timed as a stall is, named for whose work was
@@ -17,7 +17,9 @@ import gc
 import importlib.util
 import logging
 import pathlib
+import socket
 from collections import deque
+from types import SimpleNamespace
 
 from homeassistant.core import HomeAssistant
 
@@ -192,6 +194,128 @@ def test_a_wait_during_a_stall_is_left_to_the_stall() -> None:
     watch.look(1.1, 1.0, covered=True)
     queue.clear()
     assert watch.look(1.2, 1.1, covered=False) is None
+
+
+async def test_busy_connections_are_not_a_pile_up(hass: HomeAssistant, loaded_entry) -> None:
+    """asyncio queues a connection's one piece of work again each time
+    data comes. With two busy at once, one is in the queue at look after
+    look while the other runs, though each runs hundreds of times and
+    nothing waits (rule LOOP-12). The developer's house had 13 such
+    pile-ups in a morning, each with 1 waiting."""
+    watch = loaded_entry.runtime_data
+    await asyncio.sleep(0.3)
+    before = len(watch.today_stalls)
+    pairs = [socket.socketpair() for _ in range(2)]
+    reads = []
+
+    def read(receiving: socket.socket) -> None:
+        reads.append(receiving.recv(1))
+        _slow_one().hold_the_loop(0.003)
+
+    for receiving, sending in pairs:
+        receiving.setblocking(False)
+        sending.send(b"x" * 10_000)
+        hass.loop.add_reader(receiving, read, receiving)
+    waits = []
+    try:
+        for _ in range(100):
+            started = hass.loop.time()
+            await asyncio.sleep(0.02)
+            waits.append(hass.loop.time() - started - 0.02)
+    finally:
+        for receiving, sending in pairs:
+            hass.loop.remove_reader(receiving)
+            receiving.close()
+            sending.close()
+    await asyncio.sleep(0.4)
+    assert len(reads) > 100
+    assert max(waits) < LOOK_SECONDS
+    assert [s for s in watch.today_stalls[before:] if s.seen_by == SEEN_BY_QUEUE] == []
+
+
+async def test_a_pile_up_beside_a_busy_connection_is_still_timed(hass: HomeAssistant, loaded_entry) -> None:
+    watch = loaded_entry.runtime_data
+    receiving, sending = socket.socketpair()
+    receiving.setblocking(False)
+    sending.setblocking(False)
+    sending.send(b"x" * 10_000)
+    hass.loop.add_reader(receiving, lambda: receiving.recv(1))
+    try:
+        await asyncio.sleep(0.5)
+        before = len(watch.today_stalls)
+        started, finished = _timed_pile_up(hass, 100, 0.008)
+        while not finished:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+    finally:
+        hass.loop.remove_reader(receiving)
+        receiving.close()
+        sending.close()
+    (stall,) = [s for s in watch.today_stalls[before:] if s.seen_by == SEEN_BY_QUEUE]
+    assert stall.waiting_peak >= 80
+    assert abs(stall.seconds - (finished[0] - started)) <= WITHIN
+
+
+class _Selector:
+    """The connections asyncio knows, each with what reads and writes."""
+
+    def __init__(self, *kept: tuple) -> None:
+        self.kept = dict(enumerate(SimpleNamespace(data=data) for data in kept))
+
+    def get_map(self) -> dict:
+        return self.kept
+
+
+def test_other_work_is_watched_in_a_connections_place() -> None:
+    """The newest work that is not a connection's is watched from the
+    first look, whether the connection reads or writes, so its wait is
+    timed whole (rule LOOP-12)."""
+    reader, writer, work = (type("Piece", (), {})() for _ in range(3))
+    queue = deque([work, reader, writer])
+    watch = QueueWatch(queue, _Selector((None, None), (reader, writer), "not a connection's"))
+    assert watch.look(10.0, 9.9, False) is None
+    assert watch.waiter is work
+    watch.look(10.1, 10.0, False)
+    assert watch.piling and watch.peak == 3
+    queue.remove(work)
+    # What waited is timed; the connection's work after it adds nothing.
+    ended = watch.look(10.2, 10.1, False)
+    assert ended is not None and abs(ended[0] - 0.2) < 1e-6
+    for look in (10.3, 10.4, 10.5):
+        assert watch.look(look, look - 0.1, False) is None
+        assert watch.waiter is None and not watch.piling
+    # Closed, a connection's work is let go.
+    queue.clear()
+    watch._selector = None
+    del reader, writer
+    gc.collect()
+    assert all(ref() is None for ref in watch._connections)
+
+
+def test_with_no_connections_to_read_any_work_is_watched() -> None:
+    """As before, where asyncio does not keep them as expected."""
+    piece = SimpleNamespace()
+    watch = QueueWatch(deque([piece]))
+    watch.look(10.0, 9.9, False)
+    assert watch.waiter is piece
+
+
+def test_asyncio_keeps_a_connections_work_where_the_watchdog_looks() -> None:
+    """The reader of a connection is one piece of work, kept as one of a
+    pair with what writes, in this Python's event loop."""
+    loop = asyncio.new_event_loop()
+    receiving, sending = socket.socketpair()
+    try:
+        loop.add_reader(receiving, print)
+        kept = getattr(loop, watchdog_module.SELECTOR_ATTRIBUTE).get_map()[receiving].data
+        assert isinstance(kept, tuple) and isinstance(kept[0], asyncio.Handle)
+        assert QueueWatch(deque(), loop._selector)._is_a_connections(kept[0])
+        assert not QueueWatch(deque(), loop._selector)._is_a_connections(loop.call_soon(print))
+        loop.remove_reader(receiving)
+    finally:
+        loop.close()
+        receiving.close()
+        sending.close()
 
 
 def test_the_next_piece_is_watched_as_soon_as_the_last_has_gone() -> None:
