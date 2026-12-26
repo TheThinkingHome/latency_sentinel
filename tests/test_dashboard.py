@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.1.1 (2026-12-25)
+# File: tests/test_dashboard.py, Version: 0.1.2 (2026-12-26)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -1028,6 +1028,25 @@ async def test_a_devices_answers_newest_first_in_three_parts(hass: HomeAssistant
     before = answers[2]
     assert (before["home_ms"], before["stall_ms"], before["held_ms"]) == (40, None, 640)
     assert (await _device_answers(client, "switch.plug"))["result"]["answers_total"] == 1
+
+
+async def test_an_integration_that_sent_a_command_is_named_and_linked(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """An integration that sent a command itself is said by its name,
+    with its page where it has one (rules LOOP-19, DASH-20)."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    MockConfigEntry(domain="hue").add_to_hass(hass)
+    loaded_entry.runtime_data.responses.unwritten += [
+        _answer(10, "light.porch", "dev1", "zha", who="generic_thermostat"),
+        _answer(5, "light.porch", "dev1", "zha", who="hue"),
+    ]
+    reply = await _device_answers(await hass_ws_client(hass), "dev1")
+    assert [(a["who"], a["who_name"], a["who_link"]) for a in reply["result"]["answers"]] == [
+        ("hue", "Philips Hue", "/config/integrations/integration/hue"),
+        ("generic_thermostat", "Generic Thermostat", None),
+    ]
 
 
 async def test_a_devices_answers_are_listed_to_a_limit(

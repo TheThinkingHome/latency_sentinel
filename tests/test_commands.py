@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_commands.py, Version: 0.1.2 (2026-12-26)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -11,25 +11,31 @@ Home Assistant held it; never in the way of a command (rule LOOP-16)."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import inspect
 import logging
+import pathlib
 import time
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from homeassistant.core import Context, HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context, HomeAssistant, ServiceCall, ServiceRegistry, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import service as service_helper
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.latency_sentinel import commands
 from custom_components.latency_sentinel.automations import TRACE_DATA, _Waiting
 from custom_components.latency_sentinel.cause import Cause
-from custom_components.latency_sentinel.figures import _command_words, _event_words
+from custom_components.latency_sentinel.figures import _command_words, _event_words, sending_integration
 
+SLOW_ONE = pathlib.Path(__file__).parent / "fixtures" / "custom_components" / "slow_one" / "__init__.py"
 ORIGINAL = Entity.__dict__["async_request_call"]
+ORIGINAL_CALL = ServiceRegistry.__dict__["async_call"]
 HUE = Cause("hue", "aiohue", ("hue/light.py:10 update",), 3)
 ZHA = Cause("zha", "zigpy", ("zha/light.py:10 turn_on",), 3)
 
@@ -590,6 +596,175 @@ async def test_a_command_is_named_by_the_action_its_own_domain_was_asked(hass: H
     await _settle(hass)
     (kept,) = _kept(loaded_entry)
     assert kept.service == "switch.turn_on"
+
+
+def _slow_one():
+    """The stand-in integration, by the name Home Assistant gives one."""
+    spec = importlib.util.spec_from_file_location("custom_components.slow_one", SLOW_ONE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("way", ["waited for", "not waited for", "after a wait", "side by side", "as a reading changes"])
+async def test_a_command_an_integration_sent_itself_names_it(hass: HomeAssistant, loaded_entry, device, way) -> None:
+    """A command from no automation, script or person names the
+    integration whose code asked for it (rule LOOP-19)."""
+    slow_one = _slow_one()
+    if way == "as a reading changes":
+        hass.states.async_set("sensor.room", "20.0")
+        slow_one.follow_the_room(hass, "sensor.room", device.entity_id)
+        hass.states.async_set("sensor.room", "20.1")
+        await hass.async_block_till_done()
+    else:
+        await {
+            "waited for": slow_one.turn_on,
+            "not waited for": lambda h, e: slow_one.turn_on(h, e, False),
+            "after a wait": slow_one.turn_on_after_a_wait,
+            "side by side": slow_one.turn_on_side_by_side,
+        }[way](hass, device.entity_id)
+    await _settle(hass)
+    kept = _kept(loaded_entry)
+    assert len(kept) == (2 if way == "side by side" else 1)
+    assert {command.who for command in kept} == {"slow_one"}
+
+
+async def test_a_command_passed_on_names_who_asked_first(
+    hass: HomeAssistant, loaded_entry, device, hass_admin_user, monkeypatch
+) -> None:
+    """What passes a command on in the same context is not its sender,
+    and a person or a run is named before any code (rule LOOP-19)."""
+    slow_one = _slow_one()
+
+    async def passed_on(call: ServiceCall) -> None:
+        # As homeassistant.turn_on does it: each on its own, later.
+        await asyncio.gather(hass.services.async_call(
+            "test", "turn_on", {"entity_id": device.entity_id}, blocking=True, context=call.context))
+
+    hass.services.async_register("everything", "turn_on", passed_on)
+    by_run = Context()
+    monkeypatch.setattr(loaded_entry.runtime_data.commands, "_started_by",
+                        lambda context, *_: "automation.porch" if context == by_run.id else None)
+    for context in (None, Context(user_id=hass_admin_user.id), by_run):
+        await slow_one.turn_everything_on(hass, context)
+    await _settle(hass)
+    assert [command.who for command in _kept(loaded_entry)] == ["slow_one", "person", "automation.porch"]
+
+
+def _running_as(module: str, source: str) -> dict:
+    """Code that runs under a module's name, as an integration's does."""
+    found = {"__name__": module}
+    exec(compile(source, module, "exec"), found)
+    return found
+
+
+def test_code_that_only_passes_a_command_on_is_looked_past() -> None:
+    source = "def ask(inner): return inner()"
+    group = _running_as("homeassistant.components.group.light", source)["ask"]
+    light = _running_as("homeassistant.components.light", source)["ask"]
+    hue = _running_as("homeassistant.components.hue.v2", source)["ask"]
+    script = _running_as("homeassistant.components.script", source)["ask"]
+    read = commands.asking_integration
+    assert read() == ""
+    assert hue(lambda: group(lambda: light(read))) == "hue"
+    # A run is named itself, whatever set it off.
+    assert hue(lambda: script(lambda: light(read))) == ""
+
+
+async def test_a_command_from_another_thread_names_it_too(hass: HomeAssistant, loaded_entry, device) -> None:
+    await hass.async_add_executor_job(_slow_one().turn_on_from_a_thread, hass, device.entity_id)
+    await _settle(hass)
+    (kept,) = _kept(loaded_entry)
+    assert kept.who == "slow_one"
+
+
+async def test_an_action_is_asked_as_before(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    """What an action is given and answers is unchanged, a fault in the
+    reading never stops it, and the place is given back (rule LOOP-19)."""
+    watch = loaded_entry.runtime_data
+    seen = []
+
+    async def answer(call: ServiceCall) -> dict:
+        seen.append((dict(call.data), call.context, call.return_response))
+        return {"said": call.data["n"]}
+
+    hass.services.async_register("quiet", "ask", answer, supports_response=SupportsResponse.OPTIONAL)
+    mine = Context()
+    assert await hass.services.async_call("quiet", "ask", {"n": 1}, True, mine, None, True) == {"said": 1}
+    assert await hass.services.async_call("quiet", "ask", {"n": 2}, True, None, None, True) == {"said": 2}
+    assert await hass.services.async_call("quiet", "ask", {"n": 3}, blocking=True, context=mine) is None
+    assert seen[0][1] is mine and seen[2][1] is mine and isinstance(seen[1][1], Context)
+    with pytest.raises(ServiceNotFound):
+        await hass.services.async_call("quiet", "nothing")
+    assert inspect.iscoroutinefunction(ServiceRegistry.async_call)
+    monkeypatch.setattr(commands, "asking_integration", lambda: 1 / 0)
+    assert await hass.services.async_call("quiet", "ask", {"n": 4}, True, None, None, True) == {"said": 4}
+    watch.stop()
+    assert ServiceRegistry.__dict__["async_call"] is ORIGINAL_CALL
+
+
+async def test_a_place_actions_are_asked_not_as_expected_is_left_alone(
+    hass: HomeAssistant, loaded_entry, device, monkeypatch, caplog
+) -> None:
+    """Commands are timed all the same; the sender stays not known."""
+    watch = loaded_entry.runtime_data.commands
+    watch.uninstall()
+
+    async def another(self, domain, service, context=None, **kwargs):
+        return await ORIGINAL_CALL(self, domain, service, context=context, **kwargs)
+
+    monkeypatch.setattr(ServiceRegistry, "async_call", another)
+    loaded_entry.runtime_data._time_commands()
+    loaded_entry.runtime_data._time_commands()
+    assert watch.installed and watch.unreadable == [] and watch.askers_unreadable
+    assert caplog.text.count("could not read where actions are asked for") == 1
+    assert ServiceRegistry.__dict__["async_call"] is another
+    await ORIGINAL_CALL(hass.services, "test", "turn_on", {"entity_id": device.entity_id}, True)
+    await _settle(hass)
+    (kept,) = _kept(loaded_entry)
+    assert kept.who == ""
+
+
+async def test_home_assistants_own_thermostat_is_named_when_it_turns_on_its_heater(hass: HomeAssistant, loaded_entry) -> None:
+    """The real Generic Thermostat, as a reading drops (rule LOOP-19)."""
+    entity = _Device(hass, "switch.heater")
+    entities = {entity.entity_id: entity}
+
+    async def switch_on(call: ServiceCall) -> None:
+        await service_helper.entity_service_call(hass, entities, "async_turn_on", call)
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    hass.services.async_register("switch", "turn_on", switch_on)
+    hass.states.async_set("switch.heater", "off")
+    hass.states.async_set("sensor.room", "22")
+    assert await async_setup_component(hass, "climate", {"climate": {
+        "platform": "generic_thermostat", "name": "Hall", "heater": "switch.heater", "target_sensor": "sensor.room",
+        "target_temp": 21, "initial_hvac_mode": "heat"}})
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.room", "15")
+    await hass.async_block_till_done()
+    await _settle(hass)
+    kept = [command for command in _kept(loaded_entry) if command.entity_id == "switch.heater"]
+    assert kept and {(command.who, command.service) for command in kept} == {("generic_thermostat", "switch.turn_on")}
+
+
+async def test_the_contexts_remembered_are_kept_to_a_limit(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    monkeypatch.setattr(commands, "ACTIONS_KEPT", 3)
+    watch = loaded_entry.runtime_data.commands
+    hass.services.async_register("quiet", "go", lambda call: None)
+    for _ in range(8):
+        await hass.services.async_call("quiet", "go", {}, blocking=True)
+    assert len(watch._actions) == 3
+    assert len(watch._askers) == 3
+
+
+def test_a_line_names_the_integration_that_sent_it() -> None:
+    detail = "number.valve|d|versatile_thermostat|700|0|600|0||100|0|0"
+    assert _command_words("MQTT", detail, {"versatile_thermostat": "Versatile Thermostat"}).startswith(
+        "Command to number.valve from Versatile Thermostat took 0.70 s")
+    assert sending_integration(detail) == "versatile_thermostat"
+    for who in ("", "person", "automation.porch", "script.night"):
+        assert sending_integration(f"number.valve|d|{who}|700") is None
 
 
 async def test_a_command_held_by_a_stall_is_kept_with_its_hold(hass: HomeAssistant, loaded_entry, device) -> None:
