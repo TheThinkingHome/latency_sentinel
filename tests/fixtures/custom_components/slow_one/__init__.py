@@ -2,13 +2,16 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.0.9 (2026-12-22)
+# File: tests/fixtures/custom_components/slow_one/__init__.py, Version: 0.1.2 (2026-12-26)
 
 """A stand-in for a custom integration that holds the event loop, so a
 test can check that the stall names it (rule CAUSE-02). It lives under a
 `custom_components/<name>/` folder, as a real one does."""
 
+import asyncio
 import time
+
+from homeassistant.helpers.event import async_track_state_change_event
 
 
 def hold_the_loop(seconds: float) -> None:
@@ -77,3 +80,43 @@ def busy_worker(release) -> None:
     """A job of this integration's that keeps a worker thread busy until
     it is let go."""
     release.wait(5)
+
+
+async def turn_on(hass, entity_id: str, blocking: bool = True) -> None:
+    """Send a command of this integration's own accord."""
+    await hass.services.async_call("test", "turn_on", {"entity_id": entity_id}, blocking=blocking)
+
+
+async def turn_everything_on(hass, context=None) -> None:
+    """Ask for a general action, passed on to each entity's own."""
+    await hass.services.async_call("everything", "turn_on", {}, blocking=True, context=context)
+
+
+def follow_the_room(hass, sensor: str, entity_id: str) -> None:
+    """Pass each new reading of the room on to a valve, as a thermostat
+    integration does: from a state listener, through its own layers, by
+    position, with no context and without waiting for the answer."""
+
+    async def send(domain, service, data, target) -> None:
+        await hass.services.async_call(domain, service, data, False, None, target, False)
+
+    async def changed(event) -> None:
+        await send("test", "turn_on", {}, {"entity_id": entity_id})
+
+    async_track_state_change_event(hass, [sensor], changed)
+
+
+async def turn_on_after_a_wait(hass, entity_id: str) -> None:
+    """The same, after waiting for something else first."""
+    await asyncio.sleep(0.01)
+    await turn_on(hass, entity_id)
+
+
+async def turn_on_side_by_side(hass, entity_id: str) -> None:
+    """Two at once, as an integration with several valves sends them."""
+    await asyncio.gather(turn_on(hass, entity_id), turn_on(hass, entity_id, False))
+
+
+def turn_on_from_a_thread(hass, entity_id: str) -> None:
+    """The same from a worker thread."""
+    hass.services.call("test", "turn_on", {"entity_id": entity_id}, blocking=True)
