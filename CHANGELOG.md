@@ -2,7 +2,11 @@
 
 Each Latest release of Latency Sentinel is listed here, newest first. Pre-releases are on the [releases page](https://github.com/TheThinkingHome/latency_sentinel/releases).
 
-## [0.1.1](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.1), December 2026
+## [0.1.2](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.2), December 2026
+
+Latency Sentinel uses less processor time: a reading it made ten times a second is made twice a second. A garbage collection that lets Home Assistant work for a while in the middle is two stalls, each with its own length and only its own part of the collection, and the time between them is counted in neither.
+
+## [0.1.1](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.1), December 25, 2026
 
 The steps inside a stall are only its own: work Home Assistant ran just before or just after it is no longer drawn under it, on Details or in Where the Time Went on Causes. Each stall is stamped with when it ended, so an automation is listed under the stall that held it when two come close together. A template on a dashboard card is named as an open dashboard's. An automation that talks or waits is no longer told as slow. Announcements and delays are left out of an automation's own time however the steps are written, including side by side in a `parallel` where only one of the speakers is to talk. When a `queued` automation or script has to wait for its own previous run to finish, the Automations tab says so and for how long, where it used to look like a slow run. Commands keep the name of the automation that sent them in one rare case where it was lost. Every run in a burst is timed, however many come at once, and so is each call when one automation calls the same script several times. A run during which the clock was put right is left out instead of taking an hour. When the computer gives Home Assistant no processor time, the stall is named "Home Assistant paused" and no code is blamed. When Python's garbage collection takes half of a stall or more, the stall is named for it instead of the integration that happened to be running, one collection is one stall, and Details explains what garbage collection is and how to make it shorter. The list of whose work was waiting in a pile-up adds up to the most waiting. A record in the database that can't be read is taken out by itself, and the rest is kept. Bug reports take the diagnostics download on the GitHub issue, and the README says what is in it.
 
