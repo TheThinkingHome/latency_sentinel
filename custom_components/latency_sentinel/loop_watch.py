@@ -273,6 +273,7 @@ class LoopWatch:
             self.automations.started_by, self.updates.updating, self.automations.source_of,
         )
         self._commands_unreadable_said = False
+        self._askers_unreadable_said = False
         # The stopwatch at Home Assistant's hand-off points, for each
         # stall's outline (rule CAUSE-11).
         self.steps = Steps()
@@ -482,6 +483,14 @@ class LoopWatch:
                 " everything else still is. Home Assistant may have changed how commands reach integrations."
                 " Please report this at %s with your Home Assistant version.",
                 " and ".join(self.commands.unreadable), ISSUES_URL,
+            )
+        if self.commands.askers_unreadable and not self._askers_unreadable_said:
+            self._askers_unreadable_said = True
+            LOGGER.warning(
+                "Latency Sentinel could not read where actions are asked for, so a command an integration sent"
+                " itself shows its sender as not known; everything else is still recorded. Home Assistant may have"
+                " changed how actions are called. Please report this at %s with your Home Assistant version.",
+                ISSUES_URL,
             )
 
     def _time_steps(self) -> None:

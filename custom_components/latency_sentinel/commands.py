@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.1.2 (2026-12-26)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import inspect
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Generator, Iterable
@@ -36,12 +37,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import EVENT_CALL_SERVICE
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.const import EVENT_CALL_SERVICE, Platform
+from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .cause import why_of
+from .const import DOMAIN
 from .updates import domain_of_module
 
 if TYPE_CHECKING:
@@ -67,8 +69,18 @@ RECENT_SECONDS = 5.0
 # can be named by its action (rule LOOP-19). A context older than the
 # newest this many is forgotten.
 ACTIONS_KEPT = 500
+# Code that passes a command on for someone else, so it is never named as
+# its sender: every kind of entity, the general actions, and Latency
+# Sentinel's own stopwatches (rule LOOP-19).
+PASSES_ON = frozenset({*Platform, "homeassistant", "group", DOMAIN})
+# How far out from the call the integration is looked for.
+CALLERS_READ = 60
 # The one place every command to an entity passes, as Home Assistant names it.
 PLACE = ("homeassistant.helpers.entity", "Entity", "async_request_call")
+# The one place every action is asked for, where the code asking is still
+# running, and which of its arguments the context is (rule LOOP-19).
+ASKED = ("homeassistant.core", "ServiceRegistry", "async_call")
+CONTEXT_ARGUMENT = 4
 # The happening kept (rule LOOP-16).
 HELD = "command_held"
 KINDS = (HELD,)
@@ -214,6 +226,8 @@ class _Ended:
     update_running: bool
     failed: bool
     service: str = ""
+    # The integration whose own code asked for it, if any.
+    asker: str = ""
 
 
 class CommandWatch:
@@ -267,6 +281,11 @@ class CommandWatch:
         self.state_of: Callable[[str], str] | None = None
         # The action each context asked for lately, by entity domain.
         self._actions: dict[str, dict[str, str]] = {}
+        # The integration whose code asked first in each context lately,
+        # empty when none was found (rule LOOP-19).
+        self._askers: dict[str, str] = {}
+        self._asked_original: tuple[Any, str, Any, Any] | None = None
+        self.askers_unreadable = False
         self._unsub_actions: CALLBACK_TYPE | None = None
 
     # ------------------------------------------------------- the stopwatch
@@ -294,6 +313,56 @@ class CommandWatch:
         # own announcement of each call: its name only (rule LOOP-19).
         if self._unsub_actions is None:
             self._unsub_actions = self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._note_action)
+        self._install_asked()
+
+    def _install_asked(self) -> None:
+        """Listen where actions are asked for. Not as expected, it is left
+        alone and said in the log; commands are timed all the same, and one an
+        integration sent stays not known (rule LOOP-19)."""
+        module_name, class_name, name = ASKED
+        try:
+            owner = getattr(__import__(module_name, fromlist=[class_name]), class_name)
+            original = owner.__dict__[name]
+            # The first is the registry itself.
+            as_expected = (
+                inspect.iscoroutinefunction(original)
+                and list(inspect.signature(original).parameters).index("context") == CONTEXT_ARGUMENT + 1
+            )
+        except (ImportError, AttributeError, KeyError, ValueError):
+            as_expected = False
+        if not as_expected:
+            self.askers_unreadable = True
+            return
+        watch = self
+        self.askers_unreadable = False
+
+        @functools.wraps(original)
+        def asked(registry: Any, *args: Any, **kwargs: Any) -> Any:
+            with contextlib.suppress(Exception):
+                args, kwargs = watch._note_asker(args, kwargs)
+            return original(registry, *args, **kwargs)
+
+        ours = inspect.markcoroutinefunction(asked)
+        setattr(owner, name, ours)
+        self._asked_original = (owner, name, original, ours)
+
+    def _note_asker(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Keep which integration asked, by the call's context. A call
+        given none gets the new one Home Assistant would give it a moment
+        later. May run in any thread an action is asked from."""
+        placed = len(args) > CONTEXT_ARGUMENT
+        context = args[CONTEXT_ARGUMENT] if placed else kwargs.get("context")
+        if context is None:
+            context = Context()
+            if placed:
+                args = (*args[:CONTEXT_ARGUMENT], context, *args[CONTEXT_ARGUMENT + 1:])
+            else:
+                kwargs = {**kwargs, "context": context}
+        if context.user_id is None and context.id not in self._askers:
+            self._askers[context.id] = asking_integration()
+            if len(self._askers) > ACTIONS_KEPT:
+                del self._askers[next(iter(self._askers))]
+        return args, kwargs
 
     def uninstall(self) -> None:
         """Take the stopwatch away: the place is given back as it was,
@@ -304,6 +373,12 @@ class CommandWatch:
             if owner.__dict__.get(name) is ours:
                 setattr(owner, name, original)
             self._original = None
+        if self._asked_original is not None:
+            owner, name, original, ours = self._asked_original
+            if owner.__dict__.get(name) is ours:
+                setattr(owner, name, original)
+            self._asked_original = None
+        self._askers.clear()
         self.installed = False
         if self._unsub_actions is not None:
             self._unsub_actions()
@@ -358,6 +433,8 @@ class CommandWatch:
             return
         turn = max(0.0, stretches.first - sent)
         context = stretches.context
+        # Read now: a storm of commands lets the oldest go (rule LOOP-19).
+        asker = self._askers.get(context.id, "") if context is not None else ""
         entity_id = entity.entity_id or ""
         ended_at = dt_util.utcnow()
         if self.on_command is not None and context is not None:
@@ -365,7 +442,7 @@ class CommandWatch:
             self.on_command(
                 Sent(
                     entity_id, context.id, sent_at, ended_at, turn, stretches.running,
-                    functools.partial(self._who, context, sent_at),
+                    functools.partial(self._who, context, sent_at, asker=asker),
                 )
             )
         running = stretches.running
@@ -377,7 +454,7 @@ class CommandWatch:
                 integration, entity_id, getattr(device, "id", None) or "",
                 context, ended_at, turn, running,
                 max(0.0, total - turn - running), update_running, failed,
-                self._action_of(context, entity_id),
+                self._action_of(context, entity_id), asker,
             )
         )
         if self._unsub_judge is None:
@@ -453,7 +530,7 @@ class CommandWatch:
         held_by = (holder.cause.integration or "unknown") if holder is not None else ""
         held_by_stall = min(command.waiting, max(0.0, overlap - command.running))
         sent = command.ended - timedelta(seconds=total)
-        who = self._who(command.context, sent, command.integration)
+        who = self._who(command.context, sent, command.integration, command.asker)
         self._keep(
             KeptCommand(
                 dt_util.as_local(sent).date().isoformat(), sent.isoformat(), command.entity_id,
@@ -576,9 +653,9 @@ class CommandWatch:
                 self.awaiting.remove(command)
         del self.awaiting[:-AWAITING_AT_MOST]
 
-    def _who(self, context: Any, sent: datetime, integration: str = "") -> str:
-        """The automation or script whose run sent it, a person, or
-        unknown. Only a run that had started when the command was sent
+    def _who(self, context: Any, sent: datetime, integration: str = "", asker: str = "") -> str:
+        """The automation or script whose run sent it, a person, the
+        integration whose own code asked for it, or unknown. Only a run that had started when the command was sent
         can have sent it. A command to an entity that runs its own
         actions, such as a template cover, starts the runs that follow it
         at once, so for it no run started after it counts."""
@@ -588,7 +665,7 @@ class CommandWatch:
         started = self._started_by(context.id, sent, leeway)
         if started:
             return started
-        return PERSON if context.user_id else ""
+        return PERSON if context.user_id else asker
 
     # ------------------------------------------------------------ the day
 
@@ -620,6 +697,25 @@ class CommandWatch:
             }
             for integration, day in days
         }
+
+
+def asking_integration() -> str:
+    """The integration whose code is asking for an action, read while that
+    code is still running: the nearest one out from the call that does
+    not only pass it on. Empty when there is none, or when the nearest is
+    a run, which is named itself. Only module names are read (rule
+    LOOP-19)."""
+    frame = sys._getframe(1)
+    for _ in range(CALLERS_READ):
+        domain = domain_of_module(frame.f_globals.get("__name__"))
+        if domain in LEFT_OUT:
+            return ""
+        if domain and domain not in PASSES_ON:
+            return domain
+        if frame.f_back is None:
+            break
+        frame = frame.f_back
+    return ""
 
 
 def stall_overlap(stalls: Iterable[Stall], began: datetime, ended: datetime) -> tuple[str, float]:

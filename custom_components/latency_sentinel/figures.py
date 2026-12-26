@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.1 (2026-12-25)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.2 (2026-12-26)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -311,6 +311,21 @@ def _update_words(kind: str, name: str, detail: str) -> str:
     return f"{name} updates"
 
 
+def _sender_words(who: str, names: dict[str, str] | None) -> str:
+    """Who sent a command, in its line: an integration by its name (rule
+    LOOP-19), an automation or script by its own."""
+    if not who:
+        return ""
+    return f" from {'a person' if who == commands.PERSON else (names or {}).get(who, who)}"
+
+
+def sending_integration(detail: str) -> str | None:
+    """The integration that sent a command, from its line's detail."""
+    parts = detail.split("|")
+    who = parts[2] if len(parts) > 2 else ""
+    return who if who and "." not in who and who != commands.PERSON else None
+
+
 def _command_words(name: str, detail: str, names: dict[str, str] | None = None, step: str = "") -> str:
     """A command Home Assistant held, in words (rule LOOP-16): who sent
     it, its time in Home Assistant, its wait for the integration, and how
@@ -327,15 +342,11 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None, 
         update_running, failed = parts[9] == "1", parts[10] == "1"
     except (IndexError, ValueError):
         return f"A command to {name} held"
-    words = f"Command to {entity}"
-    if who == commands.PERSON:
-        words += " from a person"
-    elif who:
-        words += f" from {who}"
-        # The step of the run that sent it, once the run is read (rule
-        # LOOP-19).
-        if step:
-            words += f" at {step}"
+    words = f"Command to {entity}{_sender_words(who, names)}"
+    # The step of the run that sent it, once the run is read (rule
+    # LOOP-19).
+    if step and who and who != commands.PERSON:
+        words += f" at {step}"
     words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
     if turn * 1000 >= commands.TURN_NAMED_MS:
         words += f" ({fmt_length(turn)} waiting its turn)"
@@ -418,11 +429,7 @@ def _response_words(detail: str, names: dict[str, str] | None = None) -> str:
         late = len(parts) > 12 and parts[12] == "1"
     except (IndexError, ValueError):
         return "A device's answer to a command (Device Sentinel)"
-    words = f"Command to {entity}"
-    if who == commands.PERSON:
-        words += " from a person"
-    elif who:
-        words += f" from {who}"
+    words = f"Command to {entity}{_sender_words(who, names)}"
     words += f": {fmt_part(home)} in Home Assistant, "
     if outcome == responses.NO_RESPONSE:
         words += "no answer from the device" + (f" after {fmt_length(waited)}" if waited is not None else "")
@@ -650,6 +657,11 @@ async def async_period(
     domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
     # The integration whose stall held a command (rule LOOP-16).
     domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
+    # The integration that sent one (rule LOOP-19).
+    domains |= {
+        sender for h in record.happenings
+        if h.kind in (commands.HELD, responses.RESPONSE) and (sender := sending_integration(h.detail))
+    }
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
     held_steps = await _held_steps(watch, record.happenings)
@@ -1227,11 +1239,15 @@ def _answer_row(pair: _Pair) -> dict[str, Any]:
     }
 
 
-def sender_of(hass: HomeAssistant, who: str) -> dict[str, str | None]:
+def sender_of(hass: HomeAssistant, who: str, names: dict[str, str]) -> dict[str, str | None]:
     """Who sent a command, by the name Home Assistant shows, with the page
-    of its traces for an automation (rules DASH-15, DASH-20)."""
+    of its traces for an automation, or the integration's own page (rules
+    DASH-15, DASH-20)."""
     if not who or who == commands.PERSON:
         return {"name": None, "link": None}
+    if "." not in who:
+        page = f"/config/integrations/integration/{who}" if hass.config_entries.async_entries(who) else None
+        return {"name": names.get(who, who), "link": page}
     state = hass.states.get(who)
     name = str(state.attributes.get("friendly_name") or who) if state is not None else who
     link: str | None = None
@@ -1261,6 +1277,7 @@ async def async_device_answers(
     built = await watch.async_with_period_commands(since, until, build)
     domains = {a["held_by"] for a in built["answers"] if a["held_by"]}
     domains |= {a["upstream_down"] for a in built["answers"] if a["upstream_down"]}
+    domains |= {a["who"] for a in built["answers"] if a["who"] and a["who"] != commands.PERSON and "." not in a["who"]}
     names = await async_names(hass, domains)
     senders: dict[str, dict[str, str | None]] = {}
     for answer in built["answers"]:
@@ -1270,7 +1287,7 @@ async def async_device_answers(
         )
         who = answer["who"]
         if who not in senders:
-            senders[who] = sender_of(hass, who)
+            senders[who] = sender_of(hass, who, names)
         answer["who_name"] = senders[who]["name"]
         answer["who_link"] = senders[who]["link"]
     return {
