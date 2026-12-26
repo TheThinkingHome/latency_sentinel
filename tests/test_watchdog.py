@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_watchdog.py, Version: 0.1.1 (2026-12-25)
+# File: tests/test_watchdog.py, Version: 0.1.2 (2026-12-26)
 
 """The watchdog: it sees each stall, times it to within a look, names
 what was running, asks nothing of the loop, and ends when told; a late
@@ -12,6 +12,7 @@ LOOP-09, CAUSE-01, CAUSE-02, CAUSE-05)."""
 from __future__ import annotations
 
 import asyncio
+import re
 import importlib.util
 import pathlib
 import sys
@@ -386,6 +387,55 @@ async def test_a_hold_with_the_whole_program_still_is_no_codes(
     assert (stall.seen_by, stall.cause.integration) == ("held", "paused")
 
 
+def test_the_programs_clock_takes_off_the_work_before_a_hold(monkeypatch) -> None:
+    """Read twice a second, it still tells what the program worked over a
+    hold: the loop's work before it is taken off exactly, the other
+    threads' at their usual rate (rule CAUSE-06)."""
+    from custom_components.latency_sentinel import watchdog
+
+    program = 100.0
+    monkeypatch.setattr(watchdog.time, "process_time", lambda: program)
+    clock = watchdog.ProgramClock(0.0, 10.0)
+    assert clock.due == watchdog.PROGRAM_READ_EVERY_SECONDS
+    # Half a second: the loop worked 0.2 s, the other threads 0.05 s.
+    program = 100.25
+    clock.read(0.5, 10.2)
+    # 0.4 s more of the same, then 0.5 s in which nothing worked.
+    program = 100.25 + 0.16 + 0.04
+    assert clock.over(0.9, 1.4, 10.36, 10.36) < 0.5 * watchdog.PROGRAM_SHARE_OF_A_HOLD
+    # The next hold is another thread's, straight after.
+    program += 0.5
+    assert clock.over(1.4, 1.9, 10.36, 10.36) == pytest.approx(0.5)
+    # And the loop's own.
+    program += 0.5
+    assert clock.over(1.9, 2.4, 10.36, 10.86) == pytest.approx(0.5)
+    # A busy spell before a hold never hides the hold's own work.
+    program += 0.5
+    clock.read(2.9, 10.86)
+    program += 0.3
+    assert clock.over(3.3, 3.6, 10.86, 10.86) == pytest.approx(0.15)
+    # A system that cannot give one thread's time.
+    program = 200.0
+    clock = watchdog.ProgramClock(0.0, None)
+    program = 200.5
+    assert clock.over(0.0, 0.5, None, None) == pytest.approx(0.5)
+
+
+async def test_the_programs_clock_is_not_read_at_each_look(hass: HomeAssistant, loaded_entry, monkeypatch) -> None:
+    """Asking for the whole program's time costs more than the loop's
+    own clock on a house: 13 and 20 millionths of a second a look on two
+    of them (rule CAUSE-06)."""
+    from custom_components.latency_sentinel import watchdog
+
+    read = []
+    monkeypatch.setattr(watchdog.time, "process_time", lambda: read.append(1) or 5.0)
+    looks = loaded_entry.runtime_data.watchdog.looks
+    await asyncio.sleep(2.0)
+    looks = loaded_entry.runtime_data.watchdog.looks - looks
+    assert looks >= 10
+    assert 2 <= len(read) <= looks / 3
+
+
 def test_whose_hold_it_was_is_read_from_the_processor_time() -> None:
     from custom_components.latency_sentinel.cause import ANOTHER_THREAD, PAUSED
     from custom_components.latency_sentinel.watchdog import held_elsewhere
@@ -420,8 +470,8 @@ def test_python_reports_each_clearing_of_memory(monkeypatch) -> None:
     assert clock not in gc.callbacks
     ended, seconds, generation = clock.long[-1]
     assert generation == 2
-    assert clock.during(ended - seconds, ended) == (seconds, 2)
-    assert clock.during(ended + 1, ended + 2) is None
+    assert clock.inside(ended - seconds, ended) == (pytest.approx(seconds), 2)
+    assert clock.inside(ended + 1, ended + 2) is None
 
 
 def test_an_idle_loop_is_not_walked() -> None:
@@ -651,13 +701,41 @@ def test_the_clock_adds_up_what_was_collected_inside_a_stall() -> None:
     assert clock.inside(19.0, 20.6) == (pytest.approx(0.5), 2)
 
 
-def test_the_watchdog_hands_a_clearing_inside_a_stall_to_the_loop() -> None:
-    """The longest clearing between the look before the stall and the
-    look after it goes with the stall (rule CAUSE-08)."""
-    from custom_components.latency_sentinel.watchdog import CleanupClock
+class _LetsGoForLong:
+    """Garbage whose clearing holds Python twice, and lets the loop work
+    for a second in between."""
 
-    clock = CleanupClock()
-    clock.long.append((10.5, 0.6, 2))
-    clock.long.append((20.0, 0.1, 0))
-    assert clock.during(9.8, 10.9) == (0.6, 2)
-    assert clock.during(11.0, 19.0) is None
+    def __init__(self, slow_one) -> None:
+        self.myself = self
+        self.slow_one = slow_one
+
+    def __del__(self) -> None:
+        self.slow_one.hold_all_of_python(0.9)
+        time.sleep(1.0)
+        self.slow_one.hold_all_of_python(0.4)
+
+
+async def test_a_collections_line_never_says_more_than_the_stall(hass: HomeAssistant, loaded_entry) -> None:
+    """A collection of 2.3 s that lets Home Assistant work for a second
+    is two stalls, and each one's line says the part inside it (rules
+    CAUSE-07, LOOP-10). A tester's file had 2.207 s on a stall of 0.395 s."""
+    import gc
+
+    watch = loaded_entry.runtime_data
+    slow_one = _slow_one()
+    await asyncio.sleep(0.3)
+    gc.collect()
+    before = len(watch.today_stalls)
+
+    def collect() -> None:
+        _LetsGoForLong(slow_one)
+        gc.collect()
+
+    await hass.async_add_executor_job(collect)
+    await asyncio.sleep(0.8)
+    stalls = [s for s in watch.today_stalls[before:] if s.cause.integration == "python"]
+    # The second in which Home Assistant worked is in neither.
+    assert [round(s.seconds, 1) for s in stalls] == [pytest.approx(0.9, abs=0.2), pytest.approx(0.4, abs=0.2)]
+    for stall in stalls:
+        said = float(re.search(r"generation 2, ([0-9.]+) s", stall.cause.where[0]).group(1))
+        assert said <= stall.seconds + 0.001, (said, stall)
