@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.2 (2026-12-26)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.3 (2026-12-26)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -45,6 +45,7 @@ import gc
 import sys
 import threading
 import time
+import weakref
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -133,6 +134,12 @@ STOPPED_CHECK_LOOKS = 10
 # looked at on one look in this many while nothing waits (rule BUD-09).
 QUIET_EVERY_LOOKS = 10
 QUEUE_ATTRIBUTE = "_ready"
+# Where asyncio keeps the piece of work of each open connection, which it
+# puts in the queue again each time there is something to read or room to
+# write, and how many of those found in the queue are remembered (rule
+# LOOP-12).
+SELECTOR_ATTRIBUTE = "_selector"
+CONNECTIONS_REMEMBERED = 16
 
 type PileUp = tuple[float, int, list[tuple[str, int]]]
 
@@ -429,7 +436,7 @@ class Watchdog:
         if self._on_piled is not None:
             ready = getattr(self._loop, QUEUE_ATTRIBUTE, None)
             if isinstance(ready, deque):
-                self.queue = QueueWatch(ready)
+                self.queue = QueueWatch(ready, getattr(self._loop, SELECTOR_ATTRIBUTE, None))
             elif not self.queue_unreadable_said:
                 self.queue_unreadable_said = True
                 LOGGER.warning(
@@ -795,7 +802,10 @@ class QueueWatch:
 
     At each look it reads how many pieces of work are waiting and keeps
     an eye on the newest of them. The same piece still waiting at the
-    next look has waited a look or more: work is piling up. When that
+    next look has waited a look or more: work is piling up. A
+    connection's piece is never the one watched: asyncio queues it again
+    each time data comes, so seen twice it may have run many times
+    between. When that
     piece has run and work is still waiting, the newest piece then is
     watched in its turn, and the pile-up goes on for as long as each
     watched piece waits a look or more. It ends when the queue empties,
@@ -806,9 +816,14 @@ class QueueWatch:
     call it at all when nothing waits.
     """
 
-    def __init__(self, ready: deque) -> None:
-        """Hold the queue; nothing is waited on yet."""
+    def __init__(self, ready: deque, selector: Any = None) -> None:
+        """Hold the queue, and where the connections' work is known;
+        nothing is waited on yet."""
         self.ready = ready
+        self._selector = selector
+        # The connections' pieces of work met in the queue lately, held
+        # weakly so that a closed connection is let go.
+        self._connections: deque[weakref.ref] = deque(maxlen=CONNECTIONS_REMEMBERED)
         self.waiter: object | None = None
         self.sightings = 0
         self.before_first = self.first_seen = self.last_seen = 0.0
@@ -838,8 +853,8 @@ class QueueWatch:
                 # where its last watched piece was found gone.
                 ended = self._end()
             if self.waiter is not None:
-                # Found by identity first; a piece of work is never in
-                # the queue twice (rule LOOP-12).
+                # Found by identity first; a piece of work that is not a
+                # connection's is never in the queue twice (rule LOOP-12).
                 if waiting and self.waiter in ready:
                     self.sightings += 1
                     self.last_seen = now
@@ -868,8 +883,9 @@ class QueueWatch:
                     self.pile_last, self.pile_gone = self.last_seen, now
                     ended = self._end()
                 self.waiter = None
-            if waiting:
-                self.waiter = ready[-1]
+            newest = self._newest_to_watch() if waiting else None
+            if newest is not None:
+                self.waiter = newest
                 self.before_first = previous_look
                 self.first_seen = self.last_seen = now
                 self.sightings = 1
@@ -878,10 +894,32 @@ class QueueWatch:
             elif self.piling:
                 ended = self._end()
             return ended
-        except (RuntimeError, IndexError):
+        except (RuntimeError, IndexError, KeyError):
             # The queue changed as it was read: this look is passed over
             # and the next one reads it again.
             return None
+
+    def _newest_to_watch(self) -> object | None:
+        """The newest piece of work waiting that is not a connection's;
+        None when there is no other."""
+        for piece in reversed(list(self.ready)):
+            if not self._is_a_connections(piece):
+                return piece
+        return None
+
+    def _is_a_connections(self, piece: object) -> bool:
+        """Whether a piece of work is one asyncio keeps for a connection,
+        reading or writing, and queues again and again. Those met are
+        remembered."""
+        if any(ref() is piece for ref in self._connections):
+            return True
+        if self._selector is None:
+            return False
+        for key in list(self._selector.get_map().values()):
+            if isinstance(key.data, tuple) and any(piece is kept for kept in key.data):
+                self._connections.append(weakref.ref(piece))
+                return True
+        return False
 
     def _end(self) -> PileUp | None:
         """The pile-up's length, from when its first watched piece began
