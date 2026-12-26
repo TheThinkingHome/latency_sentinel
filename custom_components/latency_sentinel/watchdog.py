@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.1 (2026-12-25)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.2 (2026-12-26)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -108,10 +108,18 @@ LOOP_SHARE_OF_A_HOLD = 0.5
 # A hold during which all of Home Assistant's program used less than this
 # share of the time was no code's work (rule CAUSE-06).
 PROGRAM_SHARE_OF_A_HOLD = 0.1
+# How often the whole program's processor time is read while nothing is
+# held (rule CAUSE-06).
+PROGRAM_READ_EVERY_SECONDS = 0.5
 
 # A clearing of memory this long is kept to name a hold (rule CAUSE-07).
 CLEANUP_KEPT_SECONDS = 0.05
 CLEANUPS_KEPT = 16
+# A collection that let go of Python is held again when a look takes this
+# many times as long as asked, and is waited for over this many looks
+# that did not (rule LOOP-10).
+LET_GO_LOOK_SHARE = 1.5
+LET_GO_LOOKS = 2
 
 # The waiting pieces of work read to name a pile-up's owners, from the
 # front of the queue (rule LOOP-12).
@@ -265,20 +273,46 @@ class CleanupClock:
             spans.append((running[0], now, running[1]))
         return spans
 
-    def during(self, began: float, ended: float) -> tuple[float, int] | None:
-        """The longest clearing that overlapped a stretch of time: its
-        length and the age of memory it cleared."""
-        found: tuple[float, int] | None = None
-        for end, seconds, generation in list(self.long):
-            if end - seconds <= ended and end >= began and (found is None or seconds > found[0]):
-                found = (seconds, generation)
-        # A clearing not yet reported as stopped, long enough so far.
-        running = self.running
-        if running is not None:
-            so_far = ended - running[0]
-            if so_far >= CLEANUP_KEPT_SECONDS and (found is None or so_far > found[0]):
-                found = (so_far, running[1])
-        return found
+
+class ProgramClock:
+    """The processor time of all of Home Assistant's program, for telling
+    a hold no code worked in (rule CAUSE-06).
+
+    Asking for it adds up every thread, which on a house costs more than
+    reading the loop's own clock. So it is read twice a second and when a
+    hold is found, not at each look, and the work done between the last
+    reading and the hold is taken off."""
+
+    def __init__(self, now: float, loop_cpu: float | None) -> None:
+        # What the threads other than the loop's work in a second.
+        self._others = 0.0
+        self._start_from(now, loop_cpu, time.process_time())
+
+    def _start_from(self, now: float, loop_cpu: float | None, program: float) -> None:
+        self.due = now + PROGRAM_READ_EVERY_SECONDS
+        self._at, self._loop, self._program = now, loop_cpu, program
+
+    def _worked(self, loop_cpu: float | None, program: float) -> float:
+        """The threads other than the loop's, since the last reading."""
+        loop = 0.0 if loop_cpu is None or self._loop is None else loop_cpu - self._loop
+        return max(program - self._program - loop, 0.0)
+
+    def read(self, now: float, loop_cpu: float | None) -> None:
+        """A reading with nothing held, when it is due."""
+        program = time.process_time()
+        self._others = self._worked(loop_cpu, program) / max(now - self._at, 0.001)
+        self._start_from(now, loop_cpu, program)
+
+    def over(self, began: float, now: float, loop_before: float | None, loop_cpu: float | None) -> float:
+        """What the program worked over a hold that began after a look."""
+        program = time.process_time()
+        # All of it since the last reading but the loop's own up to the
+        # look before the hold, then the other threads' at their usual
+        # rate. That is an estimate, so it never takes off more than half.
+        since = self._worked(loop_before, program)
+        worked = max(since - self._others * max(began - self._at, 0.0), since / 2)
+        self._start_from(now, loop_cpu, program)
+        return worked
 
 
 def without_the_clock(snapshot: list[Frame]) -> list[Frame]:
@@ -454,8 +488,8 @@ class Watchdog:
         work: HeldWork | None = None
         loop_clock = self._loop_cpu_clock
         loop_cpu = _thread_cpu(loop_clock)
-        program_cpu = time.process_time()
         first_seen = last_seen = previous_look = before_first = time.monotonic()
+        program = ProgramClock(previous_look, loop_cpu)
         sightings = 0
         snapshots: list[list[Frame]] = []
         first_snapshot: list[Frame] = []
@@ -471,6 +505,7 @@ class Watchdog:
         # The end of the last garbage collection told of as a hold that
         # outlasted the look that found it.
         collected_until = 0.0
+        let_go = 0
         samples: list[tuple[float, tuple[tuple[str, str | None], ...]]] = []
         while not stopping[0]:
             look = self.look
@@ -483,7 +518,8 @@ class Watchdog:
             now = time.monotonic()
             gap = now - previous_look
             loop_cpu_before, loop_cpu = loop_cpu, _thread_cpu(loop_clock)
-            program_cpu_before, program_cpu = program_cpu, time.process_time()
+            if now >= program.due and gap < held_after:
+                program.read(now, loop_cpu)
             clocked = clock()
             loop_worked = None if loop_cpu is None or loop_cpu_before is None else loop_cpu - loop_cpu_before
             idle = (
@@ -511,17 +547,21 @@ class Watchdog:
                 # running, it is an ordinary stall and is reported as one.
                 if pending_hold[5] is None or callback is not pending_hold[5]:
                     # A garbage collection can let go of Python for a
-                    # moment, and the watchdog wakes in the middle of it:
-                    # the hold goes on to the collection's end, one stall
-                    # (rule LOOP-10).
+                    # moment, and the watchdog wakes in the middle of it.
+                    # Held again within two looks, it is one stall; after
+                    # longer, Home Assistant worked in between, and what
+                    # is held next is its own stall (rule LOOP-10).
                     until = self.cleanups.went_on_from(pending_hold[4], now)
-                    if until is not None:
+                    if until is not None and gap >= look * LET_GO_LOOK_SHARE:
+                        length = pending_hold[0] + until - pending_hold[4]
                         pending_hold = (
-                            pending_hold[0] + until - pending_hold[4], *pending_hold[1:3],
-                            self.cleanups.during(pending_hold[4], until) or pending_hold[3], until, None,
+                            length, *pending_hold[1:3], self.cleanups.inside(until - length, until), until, None,
                         )
                         collected_until = until
-                    if until is None or until < now:
+                        let_go = 0
+                    else:
+                        let_go += 1
+                    if until is None or until < now or let_go >= LET_GO_LOOKS:
                         if not self._report_held(*pending_hold[:5]):
                             return
                         pending_hold = None
@@ -545,11 +585,13 @@ class Watchdog:
                 # The loop's own processor time over the hold says whose
                 # code held Python (rule CAUSE-06).
                 elsewhere = held_elsewhere(
-                    uncovered, loop_worked, program_cpu - program_cpu_before,
+                    uncovered, loop_worked, program.over(previous_look, now, loop_cpu_before, loop_cpu),
                     loop_frame is not None and is_waiting(loop_frame),
                 )
-                cleanup = self.cleanups.during(max(previous_look, collected_until), now)
-                pending_hold = (uncovered - look / 2, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
+                length = uncovered - look / 2
+                cleanup = self.cleanups.inside(now - length, now)
+                let_go = 0
+                pending_hold = (length, without_the_clock(take_snapshot(thread_id)), elsewhere, cleanup, now, callback)
                 self.hold_waiting = True
             if callback is not None and callback is held:
                 sightings += 1

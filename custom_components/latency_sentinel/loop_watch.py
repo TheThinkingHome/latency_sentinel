@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.1 (2026-12-25)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.2 (2026-12-26)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -713,10 +713,11 @@ class LoopWatch:
         ended: float | None = None,
     ) -> None:
         """Take a stall that held the whole of Python, from the watchdog's
-        late look (rule LOOP-10). Python's garbage collection is named as
-        the cause when it was most of the hold (rule CAUSE-07); a hold that was not the loop's
-        own is named as the watchdog judged it; otherwise the snapshot
-        taken on waking names it (rule CAUSE-06)."""
+        late look (rule LOOP-10), with how much of it Python collected
+        garbage for, which is named as the cause when it was most of the
+        hold (rule CAUSE-07). A hold that was not the loop's own is named
+        as the watchdog judged it; otherwise the snapshot taken on waking
+        names it (rule CAUSE-06)."""
         self.watchdog.hold_waiting = False
         if seconds < STALL_FLOOR_SECONDS or not self.monitoring:
             return
