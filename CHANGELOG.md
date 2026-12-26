@@ -4,7 +4,9 @@ Each Latest release of Latency Sentinel is listed here, newest first. Pre-releas
 
 ## [0.1.2](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.2), December 2026
 
-Latency Sentinel uses less processor time: a reading it made ten times a second is made twice a second. A garbage collection that lets Home Assistant work for a while in the middle is two stalls, each with its own length and only its own part of the collection, and the time between them is counted in neither.
+Latency Sentinel uses less processor time: a reading it made ten times a second is made twice a second. A garbage collection that lets Home Assistant work for a while in the middle is two stalls, each with its own length and only its own part of the collection, and the time between them is counted in neither. A command that an integration sent itself, such as a thermostat integration setting a valve, names that integration as its sender on Devices, on Stalls and in alerts, where it used to say "Not known".
+
+Co-authored with @Masterz69, [Masterz69](https://github.com/Masterz69), who asked who "Not known" was.
 
 ## [0.1.1](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.1), December 25, 2026
 
