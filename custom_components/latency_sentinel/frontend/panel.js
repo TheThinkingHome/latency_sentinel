@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.1 (2026-12-25)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.4 (2026-12-27)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -2082,6 +2082,7 @@ class LatencySentinelPanel extends HTMLElement {
     const total = (a) => a.home_ms + (a.stall_ms || 0) + (a.device_ms || 0);
     const most = Math.max(1, ...shown.answers.map((a) => Math.max(total(a), a.usual_ms ? a.home_ms + a.usual_ms : 0)));
     const sentBy = (a) => (a.who === "person" ? "A person"
+      : a.who === "app" ? "An app"
       : !a.who ? "Not known"
         : !a.who_link ? (a.who_name || a.who)
           : a.who.startsWith("automation.") ? this._traceLink(a.who_name || a.who, a.who_link)
