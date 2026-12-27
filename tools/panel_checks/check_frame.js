@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_frame.js, Version: 0.0.9 (2026-12-21)
+// File: tools/panel_checks/check_frame.js, Version: 0.1.5 (2026-12-27)
 // Panel checks: the frame Device Sentinel's users know. The bar with
 // print and the ⋮ menu whose Settings opens the Settings page, the
 // release at the foot, a view for each tab at its own address (rule
@@ -8,7 +8,7 @@
 // under What Was Running; and the page kept, and heard again, when it is
 // left and opened again.
 // Run with: node check_frame.js [path/to/panel.js]
-const { check, open, text, rows, stallRows, settle, finish } = require("./panel_harness");
+const { check, open, text, rows, stallRows, settle, finish, payloads } = require("./panel_harness");
 
 const refresh = (root) => root.querySelector(".actions button.pill.refresh");
 const monitor = (root) => [...root.querySelectorAll(".actions button.pill")].find((b) => text(b).includes("Monitoring"));
@@ -60,12 +60,12 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   console.log("The foot");
   ({ root } = await open("full"));
   let release = root.querySelector(".release a");
-  check("The release, linked to its notes", release !== null && text(release) === "Latency Sentinel 0.0.9"
-    && release.href === "https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.0.9" && release.rel.includes("noopener"));
+  check("The release, linked to its notes", release !== null && text(release) === `Latency Sentinel ${payloads.full.status.version}`
+    && release.href === `https://github.com/TheThinkingHome/latency_sentinel/releases/tag/${payloads.full.status.version}` && release.rel.includes("noopener"));
   ({ root } = await open("full", { change: { status: (reply) => { reply.release = { words: "Latency Sentinel 0.0.5-dev", url: null }; } } }));
   check("No release tag: words, no link", text(root.querySelector(".release")) === "Latency Sentinel 0.0.5-dev" && root.querySelector(".release a") === null);
   ({ root } = await open("full", { change: { status: (reply) => { reply.release.url = "https://example.com/x"; } } }));
-  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === "Latency Sentinel 0.0.9");
+  check("A link elsewhere is not drawn", root.querySelector(".release a") === null && text(root.querySelector(".release")) === `Latency Sentinel ${payloads.full.status.version}`);
 
   console.log("Refresh");
   opened = await open("full");
@@ -132,7 +132,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   refresh(root).click();
   refresh(root).click();
   await settle();
-  opened.panel._goDay("2026-12-13");
+  opened.panel._goDay(Object.keys(payloads.full.periods).filter((key) => key.startsWith("day:"))[1].slice(4));
   await settle();
   check("A past day: live goes off", !opened.panel._live && text(refresh(root)) !== "Live");
   refresh(root).click();
@@ -192,7 +192,7 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
   ({ root } = await open("full"));
   const events = rows(root).filter((row) => row.classList.contains("event"));
   check("Each event in three cells, as a stall", events.length > 0 && events.every((row) => row.children.length === 3) && stallRows(root).every((row) => row.children.length === 3));
-  check("Its words under What Was Running", events.every((row) => row.children[2].classList.contains("what") && text(row.children[1]) === ""));
+  check("Its words under What Was Running", events.every((row) => row.children[2].classList.contains("what")));
 
   console.log("Print");
   opened = await open("full");

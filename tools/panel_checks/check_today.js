@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_today.js, Version: 0.0.8 (2026-12-17)
+// File: tools/panel_checks/check_today.js, Version: 0.1.5 (2026-12-27)
 // Panel checks: Today's four figures and list (rule DASH-03), the own
 // cost's colour against the budget and each stall's length colour (rule
 // DASH-07), and what the page says on an empty day, with Monitoring off,
@@ -61,7 +61,7 @@ function figure(root, label) {
   const busyRow = rows(root).find((row) => row.querySelector("td.what.g-workers"));
   check("A wait for the workers is a line in words, named for the integration with most busy workers",
     busyRow && text(busyRow.children[2]) === "Worker threads busy for 0.80 s, 12 jobs waiting: mostly Zigbee Home Automation"
-    && text(busyRow.children[1]) === "" && !busyRow.querySelector("td.time a"), busyRow && text(busyRow));
+    && text(busyRow.children[1]) === "0.80 s" && busyRow.querySelector("td.time a") !== null, busyRow && text(busyRow));
   const listedAfterStart = full.list.filter((s) => !s.during_start_up).length;
   check("Not counted as a stall: the figure is one fewer than listed after starting",
     full.stalls === listedAfterStart - 1, [full.stalls, listedAfterStart]);

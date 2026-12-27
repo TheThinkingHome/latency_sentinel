@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/check_words_whole.py, Version: 0.0.8 (2026-12-18)
+# File: tools/panel_checks/check_words_whole.py, Version: 0.1.5 (2026-12-27)
 """Words stay whole in the dashboard's tables on a phone (rule DASH-12).
 
 jsdom lays nothing out, so this check runs the page in a real browser
@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import functools
 import http.server
+import json
 import pathlib
 import shutil
 import sys
 import tempfile
 import threading
+import urllib.parse
 
 from playwright.sync_api import sync_playwright
 
@@ -31,9 +33,13 @@ HERE = pathlib.Path(__file__).resolve().parent
 PANEL = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[1] / "custom_components" / "latency_sentinel" / "frontend" / "panel.js"
 WIDTHS = (360, 390)
 CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if pathlib.Path(p).exists()), None)
+LINE = "line"
 VIEWS = (
     ("", "today"), ("", "last_7_days"), ("/causes", "today"), ("/causes", "last_14_days"),
     ("/when", "last_7_days"), ("/automations", "today"), ("/devices", "today"), ("/details", "today"),
+    # A coloured line in full, a start with every integration slow to set
+    # up (rule DASH-28).
+    ("/details", LINE),
     ("/alerts", "today"),
     ("/settings", "today"),
 )
@@ -62,6 +68,7 @@ panel.hass = {
       if (message.type === "latency_sentinel/status") return house.status;
       if (message.type === "latency_sentinel/automations") return JSON.parse(JSON.stringify(house.automations[message.period]));
       if (message.type === "latency_sentinel/stall") return JSON.parse(JSON.stringify(house.stalls[String(message.ended)]));
+      if (message.type === "latency_sentinel/line") return JSON.parse(JSON.stringify(house.lines[message.at + "|" + message.kind]));
       if (message.type === "latency_sentinel/announcements") return JSON.parse(JSON.stringify(house.announcements));
       if (message.type === "latency_sentinel/settings") return JSON.parse(JSON.stringify(house.settings));
       if (message.type === "latency_sentinel/devices") return JSON.parse(JSON.stringify(house.devices[message.period]));
@@ -132,6 +139,8 @@ def main() -> int:
         shutil.copy(PANEL, site / "panel.js")
         shutil.copy(HERE / "payloads.json", site / "payloads.json")
         (site / "page.html").write_text(PAGE)
+        kept = next(key for key in json.loads((site / "payloads.json").read_text())["full"]["lines"] if key.endswith("started"))
+        started = "&" + urllib.parse.urlencode(dict(zip(("line", "kind"), kept.split("|"), strict=True)))
         handler = functools.partial(Quiet, directory=folder)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -143,7 +152,9 @@ def main() -> int:
                     page = browser.new_page(viewport={"width": width, "height": 800})
                     errors: list[str] = []
                     page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
-                    page.goto(f"http://127.0.0.1:{port}/page.html?p={path}&period={period}")
+                    asked = started if period == LINE else ""
+                    shown = "today" if period == LINE else period
+                    page.goto(f"http://127.0.0.1:{port}/page.html?p={path}&period={shown}{asked}")
                     page.wait_for_function("window.done")
                     page.wait_for_timeout(600)
                     if path == "/devices":

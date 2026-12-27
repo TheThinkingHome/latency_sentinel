@@ -1,4 +1,4 @@
-// File: tools/panel_checks/panel_harness.js, Version: 0.0.8 (2026-12-19)
+// File: tools/panel_checks/panel_harness.js, Version: 0.1.5 (2026-12-27)
 // What every panel check shares: the page loaded into a simulated browser
 // (jsdom) at the address Home Assistant serves it from, its WebSocket
 // calls answered from payloads.json, and the ok/FAIL count.
@@ -141,6 +141,15 @@ async function open(house = "full", {
         }
         // The Automations view's reply, and one stall in full (rules
         // DASH-17, DASH-18), from the captures.
+        // One coloured line in full (rule DASH-28).
+        if (kind === "line") {
+          asked.push(`line:${message.at}|${message.kind}`);
+          const source = (payloads[house].lines || {})[`${message.at}|${message.kind}`];
+          if (!source) throw Object.assign(new Error("not kept"), { code: "not_found" });
+          const reply = JSON.parse(JSON.stringify(source));
+          const changing = change && change.line;
+          return changing ? changing(reply) || reply : reply;
+        }
         if (kind === "automations" || kind === "stall") {
           asked.push(`${kind}:${message.period === "day" ? `day:${message.day}` : message.period || message.ended}`);
           const source = kind === "automations"

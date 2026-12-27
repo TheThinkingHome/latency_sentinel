@@ -362,7 +362,7 @@ const view = (root, cls) => root.querySelector(`.pane .${cls}`);
     && text(root.querySelector(".details .outline").previousElementSibling.querySelector("strong")) === "Each step timed.");
   check("The stall at the top, then its steps, its own code last",
     orows.map((r) => text(r.querySelector(".olabel"))).join("|")
-    === "U.S. Geological Survey Earthquake Hazards (USGS)|State saved: Quake near Lojageo_location.quake_1|Template rendered for Quakes nearbysensor.quakes_nearby"
+    === "U.S. Geological Survey Earthquake Hazards (USGS)|State saved: Quake near Springfieldgeo_location.quake_1|Template rendered for Quakes nearbysensor.quakes_nearby"
     + "|State saved: geo_location.quake_2|Template rendered for Quakes nearbysensor.quakes_nearby|State saved: Quakes nearbysensor.quakes_nearby"
     + "|Its own code", orows.map((r) => text(r.querySelector(".olabel"))));
   check("Each with its time", orows.map((r) => text(r.querySelector(".num"))).join() === "1.42 s,620 ms,550 ms,310 ms,270 ms,20 ms,490 ms",

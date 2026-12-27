@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tools/panel_checks/capture_test_house.py, Version: 0.0.9 (2026-12-22)
+# File: tools/panel_checks/capture_test_house.py, Version: 0.1.5 (2026-12-27)
 
 """Capture the dashboard's replies from a made-up test house.
 
@@ -40,7 +40,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.latency_sentinel import commands, device_states, events, figures, updates
+from custom_components.latency_sentinel import commands, device_states, events, figures, floods, responses, updates
 from custom_components.latency_sentinel.automations import AutomationRun, Step
 from custom_components.latency_sentinel.commands import KeptCommand
 from custom_components.latency_sentinel.cause import (
@@ -112,6 +112,14 @@ async def _replies(hass: HomeAssistant, hass_ws_client, periods=("today",), days
         for row in reply["rows"]:
             if str(row[0]) not in replies["stalls"]:
                 replies["stalls"][str(row[0])] = await _ask(client, {"type": "latency_sentinel/stall", "ended": row[0]})
+    # Each coloured line that opens, in full (rule DASH-28).
+    replies["lines"] = {}
+    for reply in replies["periods"].values():
+        for event in reply["events"]:
+            if event.get("opens"):
+                replies["lines"][f"{event['at']}|{event['kind']}"] = await _ask(
+                    client, {"type": "latency_sentinel/line", "at": event["at"], "kind": event["kind"]}
+                )
     # The Announcements view's reply (rule NOTE-02).
     replies["announcements"] = await _ask(client, {"type": "latency_sentinel/announcements"})
     # The Settings page's reply (rule DASH-22).
@@ -160,7 +168,7 @@ def _fill(hass: HomeAssistant, watch) -> None:
     watch.record_stall(0.18, _cause("hue", "aiohue"))
     hass.set_state(CoreState.running)
     hass.states.async_set("light.porch", "on", {"friendly_name": "Porch light"})
-    hass.states.async_set("geo_location.quake_1", "12", {"friendly_name": "Quake near Loja"})
+    hass.states.async_set("geo_location.quake_1", "12", {"friendly_name": "Quake near Springfield"})
     hass.states.async_set("sensor.quakes_nearby", "2", {"friendly_name": "Quakes nearby"})
     # An automation with an id, as one made in the editor has.
     er.async_get(hass).async_get_or_create("automation", "automation", "quake_alert", suggested_object_id="quake_alert")
@@ -244,6 +252,22 @@ def _fill(hass: HomeAssistant, watch) -> None:
     # A bridge Device Sentinel saw go down and come back (rule LOOP-20).
     log.note(device_states.UPSTREAM_DOWN, "Zigbee2MQTT bridge", "bridge|12", at=hue[2].ended - timedelta(seconds=3))
     log.note(device_states.UPSTREAM_RESTORED, "Zigbee2MQTT bridge", "bridge|12|95", at=hue[2].ended - timedelta(seconds=2))
+    # A restart with five integrations slow to set up, and an entity sent
+    # command after command (rules EVT-03, LOOP-21, DASH-28).
+    back = hue[2].ended - timedelta(seconds=30)
+    log.note(events.STOPPING, at=back - timedelta(seconds=33.2))
+    for domain, took in (("ping", 19.6), ("google_drive", 7.1), ("zha", 6.6), ("hue", 2.5), ("mqtt", 1.1)):
+        log.note(events.SLOW_SET_UP, domain, str(took), at=back)
+    log.note(events.STARTED, at=back)
+    log.note(floods.FLOOD, "zha", "light.porch|device-1|app|60|60|11800|60", at=back + timedelta(seconds=1))
+    log.note(floods.FLOOD_OVER, "zha", "light.porch|device-1|app|1000|1108|358000|438", at=back + timedelta(seconds=2))
+    # A device slow to answer, one that never did, and a slow update
+    # (rules LOOP-17, LOOP-15).
+    log.note(responses.RESPONSE, "zha", "light.porch|device-1|person|confirmed|300|2100|400|||0||light.turn_on|0",
+             at=back + timedelta(seconds=3))
+    log.note(responses.RESPONSE, "zha", "light.porch|device-1|app|no_response|0|||60000||0||light.turn_off|0",
+             at=back + timedelta(seconds=4))
+    log.note(updates.SLOW, "zha", "switch.porch_light|43601|30000|5690", at=back + timedelta(seconds=5))
     _answers(hass, watch)
     watch.processor_seconds_per_hour = 5.6
     watch.budget.measured_per_hour = 5.6
