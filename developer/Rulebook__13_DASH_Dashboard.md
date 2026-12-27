@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 27 December 2026, on Latency Sentinel 0.1.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 27 December 2026, on Latency Sentinel 0.1.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -271,3 +271,14 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 
 *Proof:* [`check_wiki_links.js`](../tools/panel_checks/check_wiki_links.js), [`check_periods.js`](../tools/panel_checks/check_periods.js).
 
+### DASH-28 Lines With a Length
+
+**A coloured line that tells of something that took time shows its length, in the same column as a stall's, and its time opens it in full on Details. A line that tells of one moment has neither.** James, 27 December 2026: "Most of the items on this list, you cannot click the time to the left and it has not duration as in the 2nd column."
+- **Those with a length:** Home Assistant started, from when it was stopping; a backup, from its start; history behind, for how long; a command Home Assistant held, in all; a device's answer, Home Assistant's part and the device's together, or how long it was waited for when it never came; updates working again, for how long they failed; a slow update; updates at their usual pace again, the longest of them; an outage's end; an entity sent command after command. A wait for the workers has its own (rule [LOOP-13](Rulebook__02_LOOP_Main_Loop.md#loop-13-waits-for-the-worker-threads)).
+- **Those without:** loaded, unloaded, failed to load, reloaded, updated, a restart asked for, stopping, a backup starting, updates failing, an outage beginning. A number for those would be made up.
+- **Nothing new is recorded.** Each length is in the line as kept, or is the time since the line that began it. A start after a crash, with no line for stopping, has no length, but its time still opens it when integrations were slow to set up.
+- **Never coloured as a stall's:** the length is in the line's own grey, so a restart of 33 seconds is not read as Home Assistant held for 33 seconds, and it is in none of the figures.
+- **In full,** at its own address (`details?line=` when, and its kind): what happened, its length, from when to when, what the line keeps with a label for each, the parts of its time as bars, and the stalls that fell inside it, the 20 longest, each opening on Details. A start lists every integration slow to set up, not only the three the line names, and says that they do not add up, since Home Assistant sets up many at once.
+- **Read when it is opened,** with `latency_sentinel/line`, never with the list. On the developer's database of 14 days, on the build machine: about 7 thousandths of a second a line, 15 at most.
+
+*Proof:* [`test_lines.py`](../tests/test_lines.py), [`check_lines.js`](../tools/panel_checks/check_lines.js), [`check_words_whole.py`](../tools/panel_checks/check_words_whole.py).
