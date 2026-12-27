@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_recorder_behind.py, Version: 0.0.6 (2026-12-10)
+# File: tests/test_recorder_behind.py, Version: 0.1.4 (2026-12-27)
 
 """The recorder falling behind: how far behind history fell, measured
 with markers through the recorder's line at each look, for how long,
@@ -16,9 +16,11 @@ import asyncio
 import threading
 import time
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 
 from custom_components.latency_sentinel import events, recorder_watch
@@ -29,6 +31,7 @@ from custom_components.latency_sentinel.recorder_watch import (
     BACKUP,
     MARKERS_AT_MOST,
     RecorderWatch,
+    Writers,
     recorder_step,
     stopped,
 )
@@ -351,3 +354,76 @@ async def test_the_recorder_stopping_as_home_assistant_stops_is_not_told(
     ]
     assert ir.async_get(hass).async_get_issue(DOMAIN, RECORDER_STOPPED_ISSUE) is None
     assert watch.watchdog.recorder_stopped_said is False
+
+
+# ------------------------------------------- what filled the recorder's line
+
+def _writers(hass: HomeAssistant, counts: dict[str, int], keeps=None, left_out=()) -> Writers:
+    writers = Writers(hass, SimpleNamespace(entity_filter=keeps, exclude_event_types=set(left_out)))
+    writers.counts.update(counts)
+    return writers
+
+
+def test_what_filled_the_line_is_named_only_when_it_made_most_of_it(hass: HomeAssistant) -> None:
+    assert _writers(hass, {"cover.porch": 90, "light.hall": 90}).named() == ("cover.porch", 90, 180)
+    assert _writers(hass, {"cover.porch": 89, "light.hall": 88, "light.den": 3}).named() is None
+    # Too few to say.
+    assert _writers(hass, {"cover.porch": 99}).named() is None
+    assert _writers(hass, {"e:busy_remote": 500, "light.hall": 3}).named() == ("e:busy_remote", 500, 503)
+
+
+def test_what_the_recorder_leaves_out_filled_nothing(hass: HomeAssistant) -> None:
+    """An entity or a kind of event the user keeps out of history never
+    reached the recorder's line."""
+    counts = {"sensor.chatty": 5000, "e:busy_remote": 5000, "cover.porch": 150, "light.hall": 20}
+    writers = _writers(hass, counts, lambda entity_id: entity_id != "sensor.chatty", ["busy_remote"])
+    assert writers.named() == ("cover.porch", 150, 170)
+
+
+async def test_an_integration_whose_entities_did_together_is_named(hass: HomeAssistant) -> None:
+    registry = er.async_get(hass)
+    ids = [registry.async_get_or_create("cover", "motion_blinds", f"b{i}").entity_id for i in range(5)]
+    counts = {**dict.fromkeys(ids, 100), "light.hall": 90, "light.den": 90}
+    assert _writers(hass, counts).named() == ("i:motion_blinds", 500, 680)
+
+
+def test_what_fills_the_line_is_counted_from_a_second_behind() -> None:
+    """Not before, never for a second Python was held in, and no longer
+    once the line is empty."""
+    recorder = _Recorder()
+    watch = RecorderWatch(recorder, _Marker)
+    recorder.backlog = 40
+    now = time.monotonic()
+    watch.look(now, held_all=False)
+    watch.look(now + 0.9, held_all=False)
+    assert not watch.counting
+    watch.look(now + 1.2, held_all=True)
+    assert not watch.counting
+    watch.look(now + 1.3, held_all=False)
+    assert watch.counting
+    _reach(recorder, 1.4)
+    recorder.backlog = 0
+    watch.look(now + 1.5, held_all=False)
+    assert not watch.counting
+
+
+async def test_a_backup_or_a_start_names_nothing(hass: HomeAssistant, loaded_entry) -> None:
+    """Those explain the line by themselves."""
+    watch = loaded_entry.runtime_data
+    watch.writers = _writers(hass, {"cover.porch": 900})
+    watch._recorder_behind(9.0, 9.0, 900, BACKUP, "")
+    watch._recorder_behind(9.0, 9.0, 900, "", "starting")
+    watch._recorder_behind(9.0, 9.0, 900, "", "saving")
+    told = [h.detail for h in watch.happenings.unwritten if h.kind == events.RECORDER_BEHIND]
+    assert told == ["9000|9000|900|", "9000|9000|900|starting", "9000|9000|900|saving|cover.porch|900|900"]
+
+
+def test_what_filled_the_line_is_told_in_plain_words() -> None:
+    words = "History 5 min 52 s behind for 6 min 5 s, 17,873 writes waiting, while the recorder was saving to the database"
+    line = "351966|364521|17873|saving"
+    assert _recorder_words("", line) == words
+    assert _recorder_words("", line + "|cover.porch|16900|17400") == words + "; 16,900 of 17,400 changes came from cover.porch"
+    assert _recorder_words("", line + "|i:hue|16900|17400", {"hue": "Philips Hue"}) == (
+        words + "; 16,900 of 17,400 changes came from Philips Hue"
+    )
+    assert _recorder_words("", line + "|e:busy_remote|16900|17400") == words + "; 16,900 of 17,400 changes were busy_remote events"

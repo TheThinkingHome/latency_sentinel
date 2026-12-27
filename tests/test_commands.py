@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_commands.py, Version: 0.1.2 (2026-12-26)
+# File: tests/test_commands.py, Version: 0.1.4 (2026-12-27)
 
 """Commands Home Assistant held: each command timed in three parts, its
 turn, Home Assistant's own code and the wait outside; listed only when
@@ -20,6 +20,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.const import HASSIO_USER_NAME
 from homeassistant.core import Context, HomeAssistant, ServiceCall, ServiceRegistry, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import service as service_helper
@@ -28,7 +30,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.latency_sentinel import commands
+from custom_components.latency_sentinel import commands, floods
 from custom_components.latency_sentinel.automations import TRACE_DATA, _Waiting
 from custom_components.latency_sentinel.cause import Cause
 from custom_components.latency_sentinel.figures import _command_words, _event_words, sending_integration
@@ -576,6 +578,45 @@ async def test_every_command_is_kept_however_quick(hass: HomeAssistant, loaded_e
     assert kept.home_ms == kept.turn_ms + kept.running_ms
 
 
+async def test_a_command_an_app_sent_is_not_a_persons(hass: HomeAssistant, loaded_entry, device, hass_admin_user) -> None:
+    """Home Assistant's apps share one user, the Supervisor's: a command
+    with it is an app's. Any other user is a person, as is one Home
+    Assistant made for something a person uses, and one only named like
+    it (rule LOOP-19)."""
+    supervisor = await hass.auth.async_create_system_user(HASSIO_USER_NAME, group_ids=[GROUP_ID_ADMIN])
+    cloud = await hass.auth.async_create_system_user("Home Assistant Cloud", group_ids=[GROUP_ID_ADMIN])
+    alike = await hass.auth.async_create_user(HASSIO_USER_NAME, group_ids=[GROUP_ID_ADMIN])
+    for user in (supervisor, hass_admin_user, cloud, alike, supervisor):
+        await _send(hass, device, Context(user_id=user.id))
+    await _settle(hass)
+    assert [command.who for command in _kept(loaded_entry)] == ["app", "person", "person", "person", "app"]
+    # Each user is asked about once.
+    assert len(loaded_entry.runtime_data.commands._apps_user) == 4
+
+
+async def test_a_held_command_an_app_sent_says_so_and_is_not_felt(hass: HomeAssistant, loaded_entry, device) -> None:
+    supervisor = await hass.auth.async_create_system_user(HASSIO_USER_NAME, group_ids=[GROUP_ID_ADMIN])
+    line = await _held_by_command_line(hass, loaded_entry, device, Context(user_id=supervisor.id))
+    words = _command_words("ZHA", "|".join(line), {"command_line": "Command Line"})
+    assert line[2] == commands.APP and line[13] == ""
+    assert " from an app " in words and "felt" not in words
+
+
+async def test_a_loop_of_commands_is_told_as_a_flood(hass: HomeAssistant, loaded_entry, device) -> None:
+    """An app sending one entity a command as soon as the last has ended
+    (rule LOOP-21); switched off, nothing is left counted."""
+    supervisor = await hass.auth.async_create_system_user(HASSIO_USER_NAME, group_ids=[GROUP_ID_ADMIN])
+    for _ in range(70):
+        await _send(hass, device, Context(user_id=supervisor.id))
+    await _settle(hass)
+    watch = loaded_entry.runtime_data
+    (line,) = [h for h in watch.happenings.unwritten if h.kind == floods.FLOOD]
+    assert line.subject == "zha" and line.detail.split("|")[:5] == ["light.porch", "device-1", "app", "60", "60"]
+    assert len(_kept(loaded_entry)) == 70
+    watch.stop()
+    assert watch.commands.floods._lately == {} and watch.commands.floods._unsub is None
+
+
 async def test_a_command_is_named_by_the_action_its_own_domain_was_asked(hass: HomeAssistant, loaded_entry) -> None:
     """The action is read from Home Assistant's announcement of the call:
     one passed on to the entity's own domain, as homeassistant.turn_off
@@ -763,7 +804,7 @@ def test_a_line_names_the_integration_that_sent_it() -> None:
     assert _command_words("MQTT", detail, {"versatile_thermostat": "Versatile Thermostat"}).startswith(
         "Command to number.valve from Versatile Thermostat took 0.70 s")
     assert sending_integration(detail) == "versatile_thermostat"
-    for who in ("", "person", "automation.porch", "script.night"):
+    for who in ("", "person", "app", "automation.porch", "script.night"):
         assert sending_integration(f"number.valve|d|{who}|700") is None
 
 

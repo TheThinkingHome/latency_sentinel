@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_recorder_live.py, Version: 0.0.6 (2026-12-10)
+# File: tests/test_recorder_live.py, Version: 0.1.4 (2026-12-27)
 
 """The recorder falling behind, with Home Assistant's own recorder: a
 burst of changes it cannot write as fast as they come is measured and
@@ -87,5 +87,62 @@ async def test_what_the_recorder_was_doing_is_told(recorder_mock, hass: HomeAssi
             break
         await asyncio.sleep(0.1)
     assert len(told) == 1, told
-    behind_ms, _lasted, _peak, step = told[0].detail.split("|")
+    behind_ms, _lasted, _peak, step = told[0].detail.split("|")[:4]
     assert int(behind_ms) >= 5000 and step == "statistics", told[0].detail
+
+
+async def _told_behind(hass: HomeAssistant, watch, change, seconds: float = 7.0) -> list[str]:
+    """The recorder held while `change` is called over and over, then the
+    parts of the line told."""
+    from homeassistant.components.recorder.tasks import RecorderTask  # noqa: PLC0415
+    from homeassistant.helpers.recorder import get_instance  # noqa: PLC0415
+
+    class HoldTheRecorder(RecorderTask):
+        commit_before = False
+
+        def run(self, instance) -> None:
+            time.sleep(seconds)
+
+    get_instance(hass).queue_task(HoldTheRecorder())
+    ends = time.monotonic() + seconds - 0.5
+    i = 0
+    while time.monotonic() < ends:
+        change(i)
+        i += 1
+        await asyncio.sleep(0.005)
+    for _ in range(300):
+        told = [h for h in watch.happenings.unwritten if h.kind == events.RECORDER_BEHIND]
+        if told:
+            break
+        await asyncio.sleep(0.05)
+    assert len(told) == 1, told
+    await asyncio.sleep(0.3)
+    # Nothing listens once it is over.
+    assert watch.writers._unsub is None and not watch.writers.counts
+    return told[0].detail.split("|")
+
+
+async def test_the_entity_that_filled_the_line_is_named(recorder_mock, hass: HomeAssistant, loaded_entry) -> None:
+    """One entity changing over and over among others (rule LOOP-14)."""
+    def change(i: int) -> None:
+        hass.states.async_set("cover.porch", "open" if i % 2 else "closed")
+        if i % 4 == 0:
+            hass.states.async_set("sensor.other", str(i))
+
+    parts = await _told_behind(hass, loaded_entry.runtime_data, change)
+    assert parts[4] == "cover.porch" and len(parts) == 7
+    assert 0.75 <= int(parts[5]) / int(parts[6]) <= 0.85, parts
+
+
+async def test_the_events_that_filled_the_line_are_named(recorder_mock, hass: HomeAssistant, loaded_entry) -> None:
+    parts = await _told_behind(
+        hass, loaded_entry.runtime_data, lambda i: hass.bus.async_fire("busy_remote", {"press": i})
+    )
+    assert parts[4] == "e:busy_remote"
+
+
+async def test_nothing_is_named_when_nothing_made_most_of_it(recorder_mock, hass: HomeAssistant, loaded_entry) -> None:
+    parts = await _told_behind(
+        hass, loaded_entry.runtime_data, lambda i: hass.states.async_set(f"sensor.many_{i % 50}", str(i))
+    )
+    assert len(parts) == 4, parts
