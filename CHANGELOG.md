@@ -2,6 +2,10 @@
 
 Each Latest release of Latency Sentinel is listed here, newest first. Pre-releases are on the [releases page](https://github.com/TheThinkingHome/latency_sentinel/releases).
 
+## [0.1.5](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.5), December 2026
+
+On the Stalls tab, each line that took time shows how long, and pressing its time opens it in full.
+
 ## [0.1.4](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/0.1.4), December 2026
 
 A command an app sent says so, a device sent command after command is pointed out, and a line about history falling behind names what filled it.
