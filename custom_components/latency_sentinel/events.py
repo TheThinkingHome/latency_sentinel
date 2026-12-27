@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/events.py, Version: 0.0.6 (2026-12-11)
+# File: custom_components/latency_sentinel/events.py, Version: 0.1.4 (2026-12-27)
 
 """What happened in Home Assistant, kept beside the stalls so the two can
 be lined up (rules EVT-01 to EVT-06).
@@ -44,6 +44,7 @@ from homeassistant.setup import async_get_setup_timings
 from homeassistant.util import dt as dt_util
 
 from .commands import KINDS as COMMAND_KINDS
+from .floods import KINDS as FLOOD_KINDS
 from .responses import KINDS as RESPONSE_KINDS
 from .updates import KINDS as UPDATE_KINDS
 from .const import DOMAIN
@@ -75,6 +76,7 @@ KINDS = (
     REMOVED, MONITORING_ON, MONITORING_OFF, BACKUP_STARTED, BACKUP_FINISHED, RECORDER_BEHIND, RECORDER_STOPPED,
     *UPDATE_KINDS,
     *COMMAND_KINDS,
+    *FLOOD_KINDS,
     *RESPONSE_KINDS,
 )
 

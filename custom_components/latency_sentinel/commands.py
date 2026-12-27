@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/commands.py, Version: 0.1.2 (2026-12-26)
+# File: custom_components/latency_sentinel/commands.py, Version: 0.1.4 (2026-12-27)
 
 """Commands Home Assistant held (rule LOOP-16).
 
@@ -37,13 +37,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import EVENT_CALL_SERVICE, Platform
+from homeassistant.const import EVENT_CALL_SERVICE, HASSIO_USER_NAME, Platform
 from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .cause import why_of
 from .const import DOMAIN
+from .floods import FloodWatch
 from .updates import domain_of_module
 
 if TYPE_CHECKING:
@@ -84,8 +85,13 @@ CONTEXT_ARGUMENT = 4
 # The happening kept (rule LOOP-16).
 HELD = "command_held"
 KINDS = (HELD,)
-# Who sent a command, when a person did.
+# Who sent a command, when a person did, and when an app did: Home
+# Assistant gives every app one user of its own, the Supervisor's, so
+# which app it was cannot be told (rule LOOP-19).
 PERSON = "person"
+APP = "app"
+# Those two are no automation, script or integration to look up.
+NOT_LOOKED_UP = frozenset({PERSON, APP})
 # The step kept for a command from an automation with no id: it keeps no
 # trace, so it has no step to name (rule LOOP-19).
 STEP_NO_ID = "no id"
@@ -287,6 +293,10 @@ class CommandWatch:
         self._asked_original: tuple[Any, str, Any, Any] | None = None
         self.askers_unreadable = False
         self._unsub_actions: CALLBACK_TYPE | None = None
+        # Whether each user seen is the one apps use (rule LOOP-19).
+        self._apps_user: dict[str, bool] = {}
+        # One entity sent command after command (rule LOOP-21).
+        self.floods = FloodWatch(hass, on_line)
 
     # ------------------------------------------------------- the stopwatch
 
@@ -388,6 +398,7 @@ class CommandWatch:
             self._unsub_judge()
             self._unsub_judge = None
         self._ended.clear()
+        self.floods.stop()
 
     def _timed(self, original: Any) -> Any:
         watch = self
@@ -435,6 +446,8 @@ class CommandWatch:
         context = stretches.context
         # Read now: a storm of commands lets the oldest go (rule LOOP-19).
         asker = self._askers.get(context.id, "") if context is not None else ""
+        if context is not None and context.user_id and context.user_id not in self._apps_user:
+            self._read_user(context.user_id)
         entity_id = entity.entity_id or ""
         ended_at = dt_util.utcnow()
         if self.on_command is not None and context is not None:
@@ -543,6 +556,8 @@ class CommandWatch:
                 "", self._state(command.device_id),
             )
         )
+        with contextlib.suppress(Exception):
+            self.floods.note(command.entity_id, command.integration, command.device_id, who, command.ended)
         if command.turn + command.running + held_by_stall < HELD_SECONDS:
             return
         day = self.today.get(command.integration)
@@ -555,7 +570,7 @@ class CommandWatch:
         # someone was waiting (rule AUTO-11).
         source = (
             self._source_of(command.context.id, who)
-            if self._source_of is not None and command.context is not None and who and who != PERSON else ""
+            if self._source_of is not None and command.context is not None and who and who not in NOT_LOOKED_UP else ""
         )
         named = holder is not None and held_by_stall > 0
         detail = "|".join(
@@ -654,9 +669,9 @@ class CommandWatch:
         del self.awaiting[:-AWAITING_AT_MOST]
 
     def _who(self, context: Any, sent: datetime, integration: str = "", asker: str = "") -> str:
-        """The automation or script whose run sent it, a person, the
-        integration whose own code asked for it, or unknown. Only a run that had started when the command was sent
-        can have sent it. A command to an entity that runs its own
+        """The automation or script whose run sent it, a person, an app,
+        the integration whose own code asked for it, or unknown. Only a run
+        that had started when the command was sent can have sent it. A command to an entity that runs its own
         actions, such as a template cover, starts the runs that follow it
         at once, so for it no run started after it counts."""
         if context is None:
@@ -665,7 +680,24 @@ class CommandWatch:
         started = self._started_by(context.id, sent, leeway)
         if started:
             return started
-        return PERSON if context.user_id else asker
+        if not context.user_id:
+            return asker
+        return APP if self._apps_user.get(context.user_id) else PERSON
+
+    def _read_user(self, user_id: str) -> None:
+        """Whether a user is the one Home Assistant made for its apps:
+        asked once for each user. Its name is compared, never kept (rule
+        LOOP-19)."""
+        self._apps_user[user_id] = False
+
+        async def read() -> None:
+            with contextlib.suppress(Exception):
+                user = await self.hass.auth.async_get_user(user_id)
+                self._apps_user[user_id] = bool(
+                    user is not None and user.system_generated and user.name == HASSIO_USER_NAME
+                )
+
+        self.hass.async_create_task(read(), f"{DOMAIN} reads a user", eager_start=True)
 
     # ------------------------------------------------------------ the day
 

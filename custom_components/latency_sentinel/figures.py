@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.2 (2026-12-26)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.4 (2026-12-27)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -29,7 +29,7 @@ from awesomeversion import AwesomeVersion, AwesomeVersionException
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import commands, device_states, events, responses, updates
+from . import commands, device_states, events, floods, responses, updates
 from .automations import AutomationRun, someone_waiting
 from .commands import KeptCommand
 from .responses import Answer, ResponseDay
@@ -56,6 +56,7 @@ from .outline import STATE as OUTLINE_STATE
 from .outline import TEMPLATE as OUTLINE_TEMPLATE
 from .outline import SHORTEST_KEPT_SECONDS
 from .outline import UNSEEN as OUTLINE_UNSEEN
+from .recorder_watch import EVENT_KIND, INTEGRATION_STEP
 from .watchdog import LOOK_SECONDS
 
 if TYPE_CHECKING:
@@ -134,6 +135,8 @@ def _told(happening: Happening, names: dict[str, str], steps: dict[int, str], sl
         return _recorder_words(subject, happening.detail, names)
     if happening.kind == commands.HELD:
         return _command_words(subject, happening.detail, names, steps.get(id(happening), ""))
+    if happening.kind in floods.KINDS:
+        return _flood_words(happening.kind, subject, happening.detail, names)
     if happening.kind == responses.RESPONSE:
         return _response_words(happening.detail, names)
     if happening.kind in (device_states.UPSTREAM_DOWN, device_states.UPSTREAM_RESTORED):
@@ -197,6 +200,8 @@ def _event_words(kind: str, name: str, detail: str) -> str:
         return _update_words(kind, name, detail)
     if kind == commands.HELD:
         return _command_words(name, detail)
+    if kind in floods.KINDS:
+        return _flood_words(kind, name, detail)
     if kind == responses.RESPONSE:
         return _response_words(detail)
     if kind == events.RECORDER_STOPPED:
@@ -239,8 +244,9 @@ RECORDER_STEPS: dict[str, str] = {
 def _recorder_words(cause: str, detail: str, names: dict[str, str] | None = None) -> str:
     """How far behind the recorder fell, for how long, and what held the
     database or what the recorder was doing, if known (rule LOOP-14).
-    Kept to the millisecond as "behind|lasted|most waiting|step"; a line
-    kept before the step was read has three parts."""
+    Kept to the millisecond as "behind|lasted|most waiting|step", then
+    what filled the recorder's line, how many writes it made and of how
+    many, when one thing made most; an older line has fewer parts."""
     parts = detail.split("|")
     try:
         behind_ms, lasted_ms, peak = (int(part) for part in parts[:3])
@@ -255,11 +261,27 @@ def _recorder_words(cause: str, detail: str, names: dict[str, str] | None = None
         return words + ", while a backup held the database"
     if cause == "upgrade":
         return words + ", while the database was being upgraded"
-    if step.startswith("i:"):
-        domain = step[2:]
-        return words + f", while the recorder was running work for {(names or {}).get(domain, domain)}"
-    doing = RECORDER_STEPS.get(step)
-    return words + f", while the recorder was {doing}" if doing else words
+    if step.startswith(INTEGRATION_STEP):
+        domain = step.removeprefix(INTEGRATION_STEP)
+        words += f", while the recorder was running work for {(names or {}).get(domain, domain)}"
+    elif doing := RECORDER_STEPS.get(step):
+        words += f", while the recorder was {doing}"
+    return words + _filled_words(parts[4:7], names)
+
+
+def _filled_words(parts: list[str], names: dict[str, str] | None) -> str:
+    """What filled the recorder's line: "; 16,900 of 17,400 changes came
+    from cover.porch" (rule LOOP-14)."""
+    if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        return ""
+    who, made, total = parts[0], int(parts[1]), int(parts[2])
+    if who.startswith(EVENT_KIND):
+        return f"; {made:,} of {total:,} changes were {who.removeprefix(EVENT_KIND)} events"
+    if who.startswith(INTEGRATION_STEP):
+        domain = who.removeprefix(INTEGRATION_STEP)
+        who = (names or {}).get(domain, domain)
+    return f"; {made:,} of {total:,} changes came from {who}"
+
 
 
 def _whole(seconds: float) -> str:
@@ -311,19 +333,29 @@ def _update_words(kind: str, name: str, detail: str) -> str:
     return f"{name} updates"
 
 
+# Who sent a command, when no automation, script or integration did (rule
+# LOOP-19).
+SENDERS = {commands.PERSON: "a person", commands.APP: "an app"}
+
+
 def _sender_words(who: str, names: dict[str, str] | None) -> str:
     """Who sent a command, in its line: an integration by its name (rule
     LOOP-19), an automation or script by its own."""
     if not who:
         return ""
-    return f" from {'a person' if who == commands.PERSON else (names or {}).get(who, who)}"
+    return f" from {_who_words(who, names)}"
+
+
+def _who_words(who: str, names: dict[str, str] | None) -> str:
+    """Who sent a command: a person, an app, or a name."""
+    return SENDERS.get(who) or (names or {}).get(who, who)
 
 
 def sending_integration(detail: str) -> str | None:
     """The integration that sent a command, from its line's detail."""
     parts = detail.split("|")
     who = parts[2] if len(parts) > 2 else ""
-    return who if who and "." not in who and who != commands.PERSON else None
+    return who if who and "." not in who and who not in commands.NOT_LOOKED_UP else None
 
 
 def _command_words(name: str, detail: str, names: dict[str, str] | None = None, step: str = "") -> str:
@@ -345,7 +377,7 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None, 
     words = f"Command to {entity}{_sender_words(who, names)}"
     # The step of the run that sent it, once the run is read (rule
     # LOOP-19).
-    if step and who and who != commands.PERSON:
+    if step and who and who not in commands.NOT_LOOKED_UP:
         words += f" at {step}"
     words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
     if turn * 1000 >= commands.TURN_NAMED_MS:
@@ -394,11 +426,30 @@ def run_felt(source: str, held: list[dict[str, Any]]) -> tuple[float, str | None
     return seconds, felt_of(seconds) if someone_waiting(source) else None
 
 
+def _flood_words(kind: str, name: str, detail: str, names: dict[str, str] | None = None) -> str:
+    """One entity sent command after command, in words (rule LOOP-21).
+    Kept as "entity|device|who sent most|how many of them|commands|over
+    how many milliseconds|most in a minute"."""
+    parts = detail.split("|")
+    try:
+        entity, _device, who = parts[0], parts[1], parts[2]
+        sent, count, lasted_ms, most = (int(part) for part in parts[3:7])
+    except (IndexError, ValueError):
+        return f"Too many commands to {name}"
+    sender = _who_words(who, names) if who else ""
+    by = "" if not sender else f", all from {sender}" if sent == count else f", most of them from {sender}"
+    over = fmt_length(lasted_ms / 1000)
+    if kind == floods.FLOOD:
+        return f"Command to {entity} sent again and again: {count:,} in {over}{by}"
+    return f"Command to {entity} no longer sent again and again: {count:,} in {over}, up to {most:,} in a minute{by}"
+
+
 def command_links(detail: str, words: str) -> list[dict[str, str]]:
     """The words of a command's line that open another view (rule
     DASH-25): its entity, the Devices view at its device; the automation
     or script that sent it, the Automations view at it. Each only when it
-    is in the words."""
+    is in the words. A flood's line is kept in the same order (rule
+    LOOP-21)."""
     parts = detail.split("|")
     if len(parts) < 3:
         return []
@@ -478,6 +529,8 @@ GROUPS: dict[str, str] = {
     updates.USUAL_PACE: "updates",
     commands.HELD: "commands",
     responses.RESPONSE: "commands",
+    floods.FLOOD: "problems",
+    floods.FLOOD_OVER: "problems",
     device_states.UPSTREAM_DOWN: "problems",
     device_states.UPSTREAM_RESTORED: "problems",
 }
@@ -660,7 +713,13 @@ async def async_period(
     # The integration that sent one (rule LOOP-19).
     domains |= {
         sender for h in record.happenings
-        if h.kind in (commands.HELD, responses.RESPONSE) and (sender := sending_integration(h.detail))
+        if h.kind in (commands.HELD, responses.RESPONSE, *floods.KINDS) and (sender := sending_integration(h.detail))
+    }
+    # The integration whose work or whose entities filled the recorder's
+    # line (rule LOOP-14).
+    domains |= {
+        part.removeprefix(INTEGRATION_STEP) for h in record.happenings if h.kind == events.RECORDER_BEHIND
+        for part in h.detail.split("|") if part.startswith(INTEGRATION_STEP)
     }
     names = await async_names(hass, domains)
     names.setdefault("homeassistant", "Home Assistant")
@@ -1243,7 +1302,7 @@ def sender_of(hass: HomeAssistant, who: str, names: dict[str, str]) -> dict[str,
     """Who sent a command, by the name Home Assistant shows, with the page
     of its traces for an automation, or the integration's own page (rules
     DASH-15, DASH-20)."""
-    if not who or who == commands.PERSON:
+    if not who or who in commands.NOT_LOOKED_UP:
         return {"name": None, "link": None}
     if "." not in who:
         page = f"/config/integrations/integration/{who}" if hass.config_entries.async_entries(who) else None
@@ -1277,7 +1336,7 @@ async def async_device_answers(
     built = await watch.async_with_period_commands(since, until, build)
     domains = {a["held_by"] for a in built["answers"] if a["held_by"]}
     domains |= {a["upstream_down"] for a in built["answers"] if a["upstream_down"]}
-    domains |= {a["who"] for a in built["answers"] if a["who"] and a["who"] != commands.PERSON and "." not in a["who"]}
+    domains |= {a["who"] for a in built["answers"] if a["who"] and a["who"] not in commands.NOT_LOOKED_UP and "." not in a["who"]}
     names = await async_names(hass, domains)
     senders: dict[str, dict[str, str | None]] = {}
     for answer in built["answers"]:
@@ -1539,7 +1598,7 @@ def _events_in_words(
             "at": happening.at.isoformat(), "kind": happening.kind, "words": words, "base": words,
             "group": group_of(happening.kind, happening.subject),
         }
-        if happening.kind in (commands.HELD, responses.RESPONSE) and (links := command_links(happening.detail, words)):
+        if happening.kind in (commands.HELD, responses.RESPONSE, *floods.KINDS) and (links := command_links(happening.detail, words)):
             line["links"] = links
         if happening.kind == commands.HELD and (felt := command_felt(happening.detail)[0]):
             # Someone may have felt it (rules LOOP-18, DASH-26).

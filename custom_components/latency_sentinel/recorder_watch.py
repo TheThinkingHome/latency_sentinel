@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/recorder_watch.py, Version: 0.0.6 (2026-12-10)
+# File: custom_components/latency_sentinel/recorder_watch.py, Version: 0.1.4 (2026-12-27)
 
 """The recorder falling behind (rule LOOP-14).
 
@@ -20,6 +20,11 @@ of any marker is how far behind history fell.
 What the recorder was doing is read from its thread's stack when the
 oldest write still waiting has waited five seconds, and again each time
 that wait doubles; the step seen most is told with the line.
+
+What filled the line is counted too, from when the oldest write still
+waiting has waited a second until the line is empty: each state change
+and event is counted by its entity or its kind. Nothing is counted at
+any other time.
 """
 
 from __future__ import annotations
@@ -29,11 +34,22 @@ import time
 from collections import Counter, deque
 from typing import Any
 
+from homeassistant.const import EVENT_STATE_CHANGED, MATCH_ALL
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+
 from .cause import integration_of_file
 
 # A wait for the recorder of this long or longer is told (rule LOOP-14):
 # the recorder's own write cycle is five seconds.
 BEHIND_SECONDS = 5.0
+# What fills the line is counted once the oldest write in it has waited
+# this long (rule LOOP-14).
+COUNTED_FROM_SECONDS = 1.0
+# What filled the line is named only from this many writes counted, and
+# only when it made at least this share of them.
+NAMED_FROM_WRITES = 100
+NAMED_SHARE = 0.5
 # At most this many markers wait in the line at once; past it, none is
 # added until some have arrived (rule LOOP-14).
 MARKERS_AT_MOST = 1000
@@ -42,6 +58,7 @@ MARKERS_AT_MOST = 1000
 RECORDER_PARTS = ("backlog", "queue_task")
 BACKUP = "backup"
 UPGRADE = "upgrade"
+STARTING = "starting"
 
 # A time behind that has ended: how far behind history fell at most, in
 # seconds; how long writes waited, in seconds; the most writes seen
@@ -54,6 +71,8 @@ RECORDER = "recorder"
 # A step that is an integration's work, not the recorder's own: this
 # prefix and the integration's domain.
 INTEGRATION_STEP = "i:"
+# A kind of event that filled the line: this prefix and its name.
+EVENT_KIND = "e:"
 # How deep the recorder's stack is read, past the database library's
 # own frames.
 STACK_DEPTH = 200
@@ -79,7 +98,7 @@ STEPS: dict[str, str] = {
     "PurgeEntitiesTask.run": "purging",
     "PerodicCleanupTask.run": "cleanup",
     "KeepAliveTask.run": "checking",
-    "Recorder._wait_startup_or_shutdown": "starting",
+    "Recorder._wait_startup_or_shutdown": STARTING,
     "Recorder._setup_recorder": "connecting",
     "Recorder._setup_connection": "connecting",
     "Recorder._setup_run": "connecting",
@@ -157,6 +176,68 @@ def stopped(instance: Any) -> bool:
     return hasattr(instance, "_event_listener") and instance._event_listener is None and hasattr(instance, "_queue_watcher") and instance._queue_watcher is None
 
 
+class Writers:
+    """Counts what hands the recorder its writes while it is behind (rule
+    LOOP-14). Runs on the event loop; listens only between start and
+    stop."""
+
+    def __init__(self, hass: HomeAssistant, instance: Any) -> None:
+        self.hass = hass
+        self.instance = instance
+        self.counts: Counter[str] = Counter()
+        self._unsub: CALLBACK_TYPE | None = None
+
+    @callback
+    def start(self) -> None:
+        if self._unsub is None:
+            self.counts.clear()
+            self._unsub = self.hass.bus.async_listen(MATCH_ALL, self._heard)
+
+    @callback
+    def stop(self) -> None:
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+        self.counts.clear()
+
+    @callback
+    def _heard(self, event: Event) -> None:
+        if event.event_type == EVENT_STATE_CHANGED:
+            self.counts[event.data["entity_id"]] += 1
+        else:
+            self.counts[f"{EVENT_KIND}{event.event_type}"] += 1
+
+    def named(self) -> tuple[str, int, int] | None:
+        """What made at least half of the writes counted, how many it
+        made, and how many there were: an entity, a kind of event, or an
+        integration whose entities did together. None when nothing did.
+        What the user left out of the recorder never reached its line."""
+        keeps = getattr(self.instance, "entity_filter", None)
+        left_out = getattr(self.instance, "exclude_event_types", None) or ()
+        kept = {
+            key: count for key, count in self.counts.items()
+            if (key[len(EVENT_KIND):] not in left_out if key.startswith(EVENT_KIND)
+                else EVENT_STATE_CHANGED not in left_out and (keeps is None or keeps(key)))
+        }
+        total = sum(kept.values())
+        if total < NAMED_FROM_WRITES:
+            return None
+        most = max(kept, key=lambda key: kept[key])
+        if kept[most] >= total * NAMED_SHARE:
+            return most, kept[most], total
+        registry = er.async_get(self.hass)
+        together: Counter[str] = Counter()
+        for key, count in kept.items():
+            entry = None if key.startswith(EVENT_KIND) else registry.async_get(key)
+            if entry is not None:
+                together[entry.platform] += count
+        if together:
+            domain, count = together.most_common(1)[0]
+            if count >= total * NAMED_SHARE:
+                return INTEGRATION_STEP + domain, count, total
+        return None
+
+
 class RecorderWatch:
     """Watches the recorder's line from the watchdog's thread (rule
     LOOP-14). A look with nothing waiting reads the line's length and no
@@ -181,6 +262,8 @@ class RecorderWatch:
         self.going = False
         self.steps: Counter[str] = Counter()
         self.read_at = BEHIND_SECONDS
+        # Whether what fills the line is to be counted now.
+        self.counting = False
 
     def look(self, now: float, held_all: bool) -> RecorderBehind | None:
         """One look at the recorder's line: a time behind that has just
@@ -198,6 +281,8 @@ class RecorderWatch:
                 self.sent.popleft()
             self.behind = max(self.behind, reached - sent)
         self._read_step(now, held_all)
+        if self.sent and not held_all and now - self.sent[0] >= COUNTED_FROM_SECONDS:
+            self.counting = True
         if waiting:
             if not self.going:
                 self.going = True

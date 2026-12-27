@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.3 (2026-12-26)
+# File: custom_components/latency_sentinel/watchdog.py, Version: 0.1.4 (2026-12-27)
 
 """The watchdog: a thread that sees each stall, times it and names it.
 
@@ -365,6 +365,10 @@ class Watchdog:
         # The recorder's line, set by the loop once the recorder is found
         # (rule LOOP-14), with what to tell when it falls behind or stops.
         self.recorder: RecorderWatch | None = None
+        # Told when what fills the recorder's line is to be counted, and
+        # when no longer (rule LOOP-14).
+        self.on_writers: Callable[[bool], None] | None = None
+        self._writers_counted = False
         self.on_recorder_behind: Callable[..., None] | None = None
         self.on_recorder_stopped: Callable[[], None] | None = None
         self.recorder_stopped_said = False
@@ -432,6 +436,7 @@ class Watchdog:
         self._stopping = [False]
         self.hold_waiting = False
         self.looked_at = 0.0
+        self._writers_counted = False
         self.queue = None
         if self._on_piled is not None:
             ready = getattr(self._loop, QUEUE_ATTRIBUTE, None)
@@ -733,6 +738,10 @@ class Watchdog:
             behind = recorder.look(time.monotonic(), held_all)
             if behind is not None and self.on_recorder_behind is not None:
                 self._loop.call_soon_threadsafe(self.on_recorder_behind, *behind)
+            # After the time behind is told, which reads the counts.
+            if recorder.counting != self._writers_counted and self.on_writers is not None:
+                self._writers_counted = recorder.counting
+                self._loop.call_soon_threadsafe(self.on_writers, recorder.counting)
             self._stopped_check_in -= 1
             if self._stopped_check_in <= 0 and not self.recorder_stopped_said:
                 self._stopped_check_in = STOPPED_CHECK_LOOKS

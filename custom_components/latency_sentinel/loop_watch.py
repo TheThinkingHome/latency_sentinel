@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.2 (2026-12-26)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.4 (2026-12-27)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -85,7 +85,7 @@ from .const import (
 )
 from .database import SAME_STALL_SECONDS, Batch, DayRecord, PeriodRecord, StallDatabase, StoredStall, run_span
 from .events import RECORDER_BEHIND, RECORDER_STOPPED, HappeningLog
-from .recorder_watch import RecorderWatch, marker_class
+from .recorder_watch import STARTING, RecorderWatch, Writers, marker_class
 from .recorder_watch import readable as recorder_readable
 from .commands import CommandWatch, KeptCommand
 from .outline import HeldWork, Steps, sampled_outline
@@ -272,6 +272,7 @@ class LoopWatch:
             hass, self._command_line, self.stalls_since,
             self.automations.started_by, self.updates.updating, self.automations.source_of,
         )
+        self.writers: Writers | None = None
         self._commands_unreadable_said = False
         self._askers_unreadable_said = False
         # The stopwatch at Home Assistant's hand-off points, for each
@@ -424,7 +425,9 @@ class LoopWatch:
                     ISSUES_URL,
                 )
             return
+        self.writers = Writers(self.hass, instance)
         watchdog.recorder = RecorderWatch(instance, marker)
+        watchdog.on_writers = self._count_writers
         watchdog.on_recorder_behind = self._recorder_behind
         watchdog.on_recorder_stopped = self._recorder_stopped
 
@@ -432,11 +435,27 @@ class LoopWatch:
     def _recorder_behind(self, behind: float, lasted: float, peak: int, cause: str, step: str) -> None:
         """Keep a time the recorder fell behind (rule LOOP-14): how far
         behind history fell and for how long, to the millisecond, the most
-        writes waiting, what held the database, and the step the recorder
-        was seen on most, if known."""
+        writes waiting, what held the database, the step the recorder was
+        seen on most, and what filled its line, each if known."""
         if not self.monitoring:
             return
-        self.happenings.note(RECORDER_BEHIND, cause, f"{round(behind * 1000)}|{round(lasted * 1000)}|{peak}|{step}")
+        # A backup, an upgrade or a start explains the line by itself.
+        named = self.writers.named() if self.writers is not None and not cause and step != STARTING else None
+        filled = f"|{named[0]}|{named[1]}|{named[2]}" if named else ""
+        self.happenings.note(
+            RECORDER_BEHIND, cause, f"{round(behind * 1000)}|{round(lasted * 1000)}|{peak}|{step}{filled}"
+        )
+
+    @callback
+    def _count_writers(self, counting: bool) -> None:
+        """Count what fills the recorder's line while it is behind, and
+        stop when it no longer is (rule LOOP-14)."""
+        if self.writers is None:
+            return
+        if counting and self.monitoring and self.hass.state is CoreState.running:
+            self.writers.start()
+        else:
+            self.writers.stop()
 
     def _time_updates(self) -> None:
         """Put the stopwatch around integrations' updates (rule LOOP-15).
@@ -557,6 +576,8 @@ class LoopWatch:
         self.device_states.stop()
         self.budget.stop()
         self.watchdog.stop()
+        if self.writers is not None:
+            self.writers.stop()
         self.automations.stop()
         for handle in self._settling:
             handle.cancel()
