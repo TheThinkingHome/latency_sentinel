@@ -1,4 +1,4 @@
-// File: tools/panel_checks/check_devices.js, Version: 0.1.2 (2026-12-26)
+// File: tools/panel_checks/check_devices.js, Version: 0.1.4 (2026-12-27)
 // Panel checks: Devices (rules DASH-20, LOOP-19). Every command to a
 // device, with Device Sentinel's answer where it sent one, by integration
 // and by device, read each time the view opens; a device Device Sentinel
@@ -115,14 +115,16 @@ const selected = (root) => [...root.querySelectorAll(".tab")].filter((tab) => ta
     // An integration that sent a command itself (rule LOOP-19).
     const sent = await open("full", { route: AT, change: { device_answers: (r) => {
       Object.assign(r.answers[0], { who: "hue", who_name: "Philips Hue", who_link: "/config/integrations/integration/hue" });
+      Object.assign(r.answers[2], { who: "app", who_name: null, who_link: null });
       Object.assign(r.answers[1], { who: "generic_thermostat", who_name: "Generic Thermostat", who_link: null });
     } } });
     deviceRows(sent.root)[0].querySelector("button.opener").click();
     await settle();
-    const [linked, plain] = [...box(sent.root).querySelectorAll("table.answers tbody tr")].map((row) => row.children[1]);
+    const [linked, plain, app] = [...box(sent.root).querySelectorAll("table.answers tbody tr")].map((row) => row.children[1]);
     check("An integration by its name, opening its page", text(linked.querySelector("a")) === "Philips Hue"
       && linked.querySelector("a").getAttribute("href") === "/config/integrations/integration/hue", linked.innerHTML);
     check("One with no page by its name alone", sender({ children: [null, plain] }) === "Generic Thermostat" && !plain.querySelector("a"), plain.innerHTML);
+    check("One an app sent says so", sender({ children: [null, app] }) === "An app" && !app.querySelector("a"), app.innerHTML);
   }
   const byRun = answers.find((row) => row.children[1].querySelector("a"));
   check("An automation by its name, opening its traces", byRun && text(byRun.children[1].querySelector("a")) === "Porch lights"
