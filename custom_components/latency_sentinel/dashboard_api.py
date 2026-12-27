@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/dashboard_api.py, Version: 0.1.5 (2026-12-27)
 
 """The WebSocket commands behind the dashboard, admins only (rule
 DASH-01).
@@ -30,6 +30,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
@@ -49,6 +50,7 @@ from .figures import (
     async_period,
     async_stall,
 )
+from .line_details import async_line
 
 if TYPE_CHECKING:
     from .loop_watch import LoopWatch
@@ -67,6 +69,7 @@ def async_register_dashboard_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_period)
     websocket_api.async_register_command(hass, ws_automations)
     websocket_api.async_register_command(hass, ws_stall)
+    websocket_api.async_register_command(hass, ws_line)
     websocket_api.async_register_command(hass, ws_devices)
     websocket_api.async_register_command(hass, ws_device_answers)
     websocket_api.async_register_command(hass, ws_subscribe_changes)
@@ -258,6 +261,29 @@ async def ws_device_answers(
         connection.send_error(msg["id"], "not_kept", "That day is no longer kept.")
         return
     connection.send_result(msg["id"], reply)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {"type": "latency_sentinel/line", vol.Required("at"): cv.datetime, vol.Required("kind"): str}
+)
+@websocket_api.async_response
+async def ws_line(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """One coloured line in full, by when it was kept and its kind (rule
+    DASH-28)."""
+    watch = _watch(hass)
+    if watch is None:
+        _not_loaded(connection, msg["id"])
+        return
+    found = await async_line(hass, watch, dt_util.as_utc(msg["at"]), msg["kind"])
+    if found is None:
+        connection.send_error(msg["id"], "not_found", "That line is no longer kept.")
+        return
+    connection.send_result(msg["id"], found)
 
 
 @websocket_api.require_admin

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.4 (2026-12-27)
+# File: custom_components/latency_sentinel/figures.py, Version: 0.1.5 (2026-12-27)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -56,6 +56,7 @@ from .outline import STATE as OUTLINE_STATE
 from .outline import TEMPLATE as OUTLINE_TEMPLATE
 from .outline import SHORTEST_KEPT_SECONDS
 from .outline import UNSEEN as OUTLINE_UNSEEN
+from .lines import lengths
 from .recorder_watch import EVENT_KIND, INTEGRATION_STEP
 from .watchdog import LOOK_SECONDS
 
@@ -143,11 +144,17 @@ def _told(happening: Happening, names: dict[str, str], steps: dict[int, str], sl
         return _upstream_words(happening.kind, happening.subject, happening.detail)
     words = _event_words(happening.kind, subject, happening.detail)
     if happening.kind == events.STARTED and slow:
-        ranked = sorted((h for h in slow if _is_number(h.detail)), key=lambda h: -float(h.detail))
+        ranked = slowest_first(slow)
         named = ", ".join(f"{names.get(h.subject, h.subject)} {h.detail} s" for h in ranked[:SLOWEST_NAMED])
         more = len(ranked) - SLOWEST_NAMED
         words += (f". Slowest to set up: {named}" if named else "") + (f", and {more} more" if more > 0 else "")
     return words
+
+
+def slowest_first(slow: list[Happening]) -> list[Happening]:
+    """The integrations slow to set up, slowest first; one whose time is
+    no number is left out."""
+    return sorted((h for h in slow if _is_number(h.detail)), key=lambda h: -float(h.detail))
 
 
 def _event_words(kind: str, name: str, detail: str) -> str:
@@ -266,21 +273,22 @@ def _recorder_words(cause: str, detail: str, names: dict[str, str] | None = None
         words += f", while the recorder was running work for {(names or {}).get(domain, domain)}"
     elif doing := RECORDER_STEPS.get(step):
         words += f", while the recorder was {doing}"
-    return words + _filled_words(parts[4:7], names)
+    filled = _filled_by(parts[4:7], names)
+    return f"{words}; {filled}" if filled else words
 
 
-def _filled_words(parts: list[str], names: dict[str, str] | None) -> str:
-    """What filled the recorder's line: "; 16,900 of 17,400 changes came
+def _filled_by(parts: list[str], names: dict[str, str] | None) -> str:
+    """What filled the recorder's line: "16,900 of 17,400 changes came
     from cover.porch" (rule LOOP-14)."""
     if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit():
         return ""
     who, made, total = parts[0], int(parts[1]), int(parts[2])
     if who.startswith(EVENT_KIND):
-        return f"; {made:,} of {total:,} changes were {who.removeprefix(EVENT_KIND)} events"
+        return f"{made:,} of {total:,} changes were {who.removeprefix(EVENT_KIND)} events"
     if who.startswith(INTEGRATION_STEP):
         domain = who.removeprefix(INTEGRATION_STEP)
         who = (names or {}).get(domain, domain)
-    return f"; {made:,} of {total:,} changes came from {who}"
+    return f"{made:,} of {total:,} changes came from {who}"
 
 
 
@@ -707,29 +715,10 @@ async def async_period(
         running for stall in record.stalls
         if stall.integration == "python" and (running := came_upon(stall.where_lines()))
     }
-    domains |= {h.subject for h in record.happenings if h.subject and h.subject != "homeassistant"}
-    # The integration whose stall held a command (rule LOOP-16).
-    domains |= {held for h in record.happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
-    # The integration that sent one (rule LOOP-19).
-    domains |= {
-        sender for h in record.happenings
-        if h.kind in (commands.HELD, responses.RESPONSE, *floods.KINDS) and (sender := sending_integration(h.detail))
-    }
-    # The integration whose work or whose entities filled the recorder's
-    # line (rule LOOP-14).
-    domains |= {
-        part.removeprefix(INTEGRATION_STEP) for h in record.happenings if h.kind == events.RECORDER_BEHIND
-        for part in h.detail.split("|") if part.startswith(INTEGRATION_STEP)
-    }
-    names = await async_names(hass, domains)
+    names = await async_names(hass, domains | happening_domains(record.happenings))
     names.setdefault("homeassistant", "Home Assistant")
     held_steps = await _held_steps(watch, record.happenings)
-    # What a stall that held a command was working on, by its name
-    # (rule CAUSE-09).
-    for happening in record.happenings:
-        parts = happening.detail.split("|") if happening.kind == commands.HELD else []
-        if len(parts) > 11 and parts[11]:
-            names[parts[11]] = working_on_name(hass, parts[11])["name"]
+    name_worked_on(hass, record.happenings, names)
     budget = watch.budget
     used = budget.used_percent
     # Building the rows takes the longest, so it is done in a worker
@@ -779,6 +768,35 @@ async def async_period(
         # The budget's steps in the period, oldest first (rule DASH-18).
         "budget_steps": [step.as_dict() for step in steps],
     }
+
+
+def happening_domains(happenings: list[Happening]) -> set[str]:
+    """Every integration the lines name, so each can be named as Home
+    Assistant shows it."""
+    domains = {h.subject for h in happenings if h.subject and h.subject != "homeassistant"}
+    # The integration whose stall held a command (rule LOOP-16).
+    domains |= {held for h in happenings if h.kind == commands.HELD and (held := _held_by(h.detail))}
+    # The integration that sent one (rule LOOP-19).
+    domains |= {
+        sender for h in happenings
+        if h.kind in (commands.HELD, responses.RESPONSE, *floods.KINDS) and (sender := sending_integration(h.detail))
+    }
+    # The integration whose work or whose entities filled the recorder's
+    # line (rule LOOP-14).
+    domains |= {
+        part.removeprefix(INTEGRATION_STEP) for h in happenings if h.kind == events.RECORDER_BEHIND
+        for part in h.detail.split("|") if part.startswith(INTEGRATION_STEP)
+    }
+    return domains
+
+
+def name_worked_on(hass: HomeAssistant, happenings: list[Happening], names: dict[str, str]) -> None:
+    """Add what a stall that held a command was working on, by its name
+    (rule CAUSE-09)."""
+    for happening in happenings:
+        parts = happening.detail.split("|") if happening.kind == commands.HELD else []
+        if len(parts) > 11 and parts[11]:
+            names[parts[11]] = working_on_name(hass, parts[11])["name"]
 
 
 async def _held_steps(watch: LoopWatch, happenings: list[Happening]) -> dict[int, str]:
@@ -1579,6 +1597,7 @@ def _events_in_words(
             if repeat:
                 repeated.add(id(happening))
     told: list[dict[str, str]] = []
+    took = lengths(happenings)
     # Each line told, by what it says, with when it happened and how many.
     groups: dict[tuple[str, str, str], tuple[datetime, dict[str, str], list[int]]] = {}
     # Newest first; those of one moment keep the order they happened in.
@@ -1600,6 +1619,13 @@ def _events_in_words(
         }
         if happening.kind in (commands.HELD, responses.RESPONSE, *floods.KINDS) and (links := command_links(happening.detail, words)):
             line["links"] = links
+        # How long it took, and whether its time opens it in full (rule
+        # DASH-28): a start after a crash has no length but still has
+        # the integrations slow to set up.
+        if (length := took.get(id(happening))) is not None:
+            line["seconds"] = round(length, 4)
+        if length is not None or (happening.kind == events.STARTED and slow.get(happening.at)):
+            line["opens"] = True
         if happening.kind == commands.HELD and (felt := command_felt(happening.detail)[0]):
             # Someone may have felt it (rules LOOP-18, DASH-26).
             line["felt"] = felt
