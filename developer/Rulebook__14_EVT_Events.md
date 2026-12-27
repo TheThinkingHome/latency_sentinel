@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Events (EVT)
 
-*Version: rulebook, 11 December 2026, on Latency Sentinel 0.0.6. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 27 December 2026, on Latency Sentinel 0.1.4. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers what Latency Sentinel keeps of what happened in Home Assistant, so a stall can be lined up with a restart, a reload or an update (James, 8 December 2026: "I feel all of these should be inside the database because they will be needed later to corolate stalls").
 
@@ -21,6 +21,7 @@ This section covers what Latency Sentinel keeps of what happened in Home Assista
 - A backup starting and finishing.
 - An integration's updates starting to fail or to be slow, and working or at their usual pace again (rule [LOOP-15](Rulebook__02_LOOP_Main_Loop.md#loop-15-slow-and-failing-updates)).
 - A command Home Assistant held for half a second or more (rule [LOOP-16](Rulebook__02_LOOP_Main_Loop.md#loop-16-commands-home-assistant-held)).
+- An entity sent command after command, as it begins and when it is over (rule [LOOP-21](Rulebook__02_LOOP_Main_Loop.md#loop-21-one-entity-sent-command-after-command)).
 - A device slow to answer a command, silent, or refusing it, as Device Sentinel measured (rule [LOOP-17](Rulebook__02_LOOP_Main_Loop.md#loop-17-the-devices-answer-from-device-sentinel)).
 - History falling 5 seconds behind or more, and the recorder stopping, found by the watchdog (rule [LOOP-14](Rulebook__02_LOOP_Main_Loop.md#loop-14-the-recorder-falling-behind)).
 
