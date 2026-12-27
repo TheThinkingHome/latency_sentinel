@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.4 (2026-12-27)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.5 (2026-12-27)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -123,6 +123,13 @@ function fmtStep(seconds) {
   if (seconds >= 1) return fmtSeconds(seconds);
   const ms = seconds * 1000;
   return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`;
+}
+
+// A line's length: hours and minutes from an hour on (rule DASH-28).
+function fmtLasted(seconds) {
+  if (seconds < 3600) return fmtSeconds(seconds);
+  const minutes = Math.round(seconds / 60);
+  return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
 }
 
 function fmtSeconds(seconds) {
@@ -665,6 +672,12 @@ const STYLE = `
   .legend span:not(.lead)::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; background: var(--swatch); }
   ol.where { margin: 0; padding: 0 10px 0 40px; font-family: var(--code-font-family, monospace); font-size: 13px; overflow-wrap: anywhere; }
   ol.where li { padding: 2px 0; }
+  table.linebars { table-layout: auto; }
+  table.linebars th { text-transform: none; letter-spacing: 0; font-size: 14px; }
+  table.linebars + h3, table.kv + h3 { margin-top: 18px; }
+  table.linebars tr:last-child th { border-bottom: 0; }
+  table.linebars td.bar { width: 60%; vertical-align: middle; }
+  .linebar { height: 10px; min-width: 2px; border-radius: 3px; background: var(--line, var(--primary-color)); }
   ol.owners { margin: 0; padding: 0 10px 0 40px; }
   ol.owners li { padding: 2px 0; }
   .autos h2 + p, .details h2 + p { margin-top: 0; }
@@ -842,6 +855,8 @@ class LatencySentinelPanel extends HTMLElement {
     this._devAnswers = null;
     this._stallShown = null;
     this._stallFor = null;
+    // A coloured line asked for from the Stalls list: when and its kind.
+    this._lineAsked = null;
     this._stale = null;
     this._updated = false;
     this._latestMarker = null;
@@ -890,10 +905,14 @@ class LatencySentinelPanel extends HTMLElement {
     const slug = ((route && route.path) || "").replace(/^\//, "").split("/")[0].split("?")[0];
     const tab = TAB_BY_SLUG[slug] || "Stalls";
     // A stall asked for by when it ended, from the Stalls list (rule DASH-18).
-    const asked = Number(new URLSearchParams(window.location.search).get("stall")) || null;
-    if (tab === this._tab && asked === this._stallAsked) return;
+    const query = new URLSearchParams(window.location.search);
+    const asked = Number(query.get("stall")) || null;
+    // A coloured line, by when it was kept and its kind (rule DASH-28).
+    const line = query.get("line") ? `${query.get("line")}|${query.get("kind") || ""}` : null;
+    if (tab === this._tab && asked === this._stallAsked && line === this._lineAsked) return;
     this._tab = tab;
     this._stallAsked = asked;
+    this._lineAsked = line;
     if (this._tabRow) {
       this._paintTabs();
       this._paintPane();
@@ -1217,6 +1236,10 @@ class LatencySentinelPanel extends HTMLElement {
 
   _stallPath(at) {
     return `${this._tabPath("Details")}?stall=${Math.round(at)}`;
+  }
+
+  _linePath(event) {
+    return `${this._tabPath("Details")}?line=${encodeURIComponent(event.at)}&kind=${encodeURIComponent(event.kind)}`;
   }
 
   // The period's key, so a view's own read is made once for what is shown.
@@ -2144,18 +2167,28 @@ class LatencySentinelPanel extends HTMLElement {
 
   // Details (rule DASH-18): one stall in full, the one asked for from the
   // Stalls list or the period's longest, and the budget's steps.
-  async _loadStall(ended) {
-    const key = `${ended}|${this._readAt ? this._readAt.getTime() : ""}`;
+  _loadStall(ended) {
+    return this._loadDetails(`${ended}`, { type: "latency_sentinel/stall", ended }, "stall");
+  }
+
+  // One coloured line in full (rule DASH-28).
+  _loadLine(line) {
+    const [at, kind] = line.split("|");
+    return this._loadDetails(line, { type: "latency_sentinel/line", at, kind }, "line");
+  }
+
+  async _loadDetails(asked, message, what) {
+    const key = `${asked}|${this._readAt ? this._readAt.getTime() : ""}`;
     if (this._stallFor === key) return;
     this._stallFor = key;
     this._stallShown = null;
     try {
-      const reply = await this._call({ type: "latency_sentinel/stall", ended });
+      const reply = await this._call(message);
       if (this._stallFor !== key) return;
       this._stallShown = reply;
     } catch (err) {
       if (this._stallFor !== key) return;
-      this._stallShown = { error: err && err.code === "not_found" ? "That stall is no longer kept." : "The stall could not be read. Press Refresh to try again." };
+      this._stallShown = { error: err && err.code === "not_found" ? `That ${what} is no longer kept.` : `The ${what} could not be read. Press Refresh to try again.` };
     }
     if (this._tab === "Details") this._paintDetails();
   }
@@ -2167,6 +2200,14 @@ class LatencySentinelPanel extends HTMLElement {
       return;
     }
     const period = periodFor(today);
+    if (this._lineAsked) {
+      this._loadLine(this._lineAsked);
+      const line = this._stallShown;
+      const parts = !line || line.error
+        ? [el("h2", {}, "Line"), el("p", { class: "muted" }, line ? line.error : "Reading\u2026")] : this._lineParts(line);
+      this._details.replaceChildren(...parts, ...this._stepParts(today.budget_steps || [], period));
+      return;
+    }
     let ended = this._stallAsked;
     let why = "Asked for from the Stalls list.";
     if (!ended) {
@@ -2187,6 +2228,53 @@ class LatencySentinelPanel extends HTMLElement {
     }
     parts.push(...this._stepParts(today.budget_steps || [], period));
     this._details.replaceChildren(...parts);
+  }
+
+  // One coloured line: what it tells, how long it took, what it keeps,
+  // the parts of its time as bars, and the stalls inside it (rule
+  // DASH-28).
+  _lineParts(line) {
+    const at = new Date(line.at);
+    const row = (label, ...value) => el("tr", {}, el("th", {}, label), el("td", {}, ...value));
+    const rows = [
+      row("What Happened", ...this._eventWords(line)),
+      line.seconds !== null ? row("Length", fmtLasted(line.seconds)) : null,
+      line.began ? row("From", `${fmtWhen(new Date(line.began), true)} to ${fmtWhen(at, true)}`) : null,
+      ...line.facts.map(([label, value]) => row(label, value)),
+    ].filter(Boolean);
+    const parts = [
+      el("h2", {}, `${line.title} at ${fmtWhen(at, true)}`),
+      el("p", { class: "summary" }, "Asked for from the Stalls list."),
+      el("table", { class: "kv" }, el("tbody", {}, rows)),
+    ];
+    if (line.bars.length) {
+      const setUps = line.kind === "home_assistant_started";
+      const most = Math.max(...line.bars.map(([, seconds]) => seconds), 0.001);
+      parts.push(el("h3", { class: "section" }, setUps ? "Slowest to Set Up" : "Where the Time Went"));
+      if (setUps) parts.push(el("p", { class: "note" }, "Home Assistant sets up many integrations at the same time, so these don't add up to the length of the start."));
+      parts.push(el("table", { class: "linebars" }, el("tbody", {}, line.bars.map(([name, seconds]) => {
+        const bar = el("div", { class: `linebar g-${line.group}` });
+        bar.style.width = `${(seconds / most) * 100}%`;
+        return el("tr", {}, el("th", {}, name), el("td", { class: "bar" }, bar),
+          // Home Assistant's own times to set up are kept to a tenth.
+          el("td", { class: "num" }, setUps ? `${seconds.toFixed(1)} s` : fmtSeconds(seconds)));
+      }))));
+    }
+    if (line.began) {
+      parts.push(el("h3", { class: "section" }, "Stalls During It"));
+      if (!line.stalls.length) parts.push(el("p", { class: "muted" }, "None."));
+      else {
+        const more = line.stalls_total - line.stalls.length;
+        parts.push(el("p", { class: "note" }, `${plural(line.stalls_total, "stall", "stalls")}, ${fmtSeconds(line.stalls_seconds)} held up in all, longest first.${more > 0 ? ` The longest ${thousands(line.stalls.length)} are listed.` : ""}`),
+          el("table", { class: "stalls" },
+            el("thead", {}, el("tr", {}, el("th", {}, "Ended"), el("th", { class: "num" }, "Length"), el("th", {}, "What Was Running"))),
+            el("tbody", {}, line.stalls.map((stall) => el("tr", {},
+              el("td", { class: "time" }, this._link(fmtWhen(new Date(stall.ended), true), this._stallPath(stall.ended))),
+              el("td", { class: `num ${lengthBand(stall.seconds)}` }, fmtSeconds(stall.seconds)),
+              el("td", {}, stall.cause))))));
+      }
+    }
+    return parts;
   }
 
   _stallParts(stall, why) {
@@ -2984,11 +3072,16 @@ class LatencySentinelPanel extends HTMLElement {
     }
     const body = visible.map((row) => row.event
       ? el("tr", { class: "event" },
-        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
+        // What took time has its length, and its time opens it in full;
+        // a line that tells of one moment has neither (rule DASH-28).
+        el("td", { class: "time" }, row.event.opens
+          ? this._link(fmtWhen(new Date(row.at), withDay), this._linePath(row.event)) : fmtWhen(new Date(row.at), withDay)),
+        el("td", { class: "num" }, typeof row.event.seconds === "number" ? fmtLasted(row.event.seconds) : null),
         el("td", { class: `what g-${row.event.group || "home_assistant"}` }, this._eventWords(row.event)))
       : row.stall.workers
       ? el("tr", { class: "event" },
-        el("td", { class: "time" }, fmtWhen(new Date(row.at), withDay)), el("td", { class: "num" }),
+        el("td", { class: "time" }, this._link(fmtWhen(new Date(row.at), withDay), this._stallPath(row.at))),
+        el("td", { class: "num" }, fmtSeconds(row.stall.seconds)),
         el("td", { class: "what g-workers" }, this._link(workersWords(row.stall), this._stallPath(row.at))))
       : el("tr", {},
         el("td", { class: "time" }, this._link(fmtWhen(new Date(row.at), withDay), this._stallPath(row.at)),
