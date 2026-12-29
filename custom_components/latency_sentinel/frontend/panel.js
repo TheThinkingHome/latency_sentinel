@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: custom_components/latency_sentinel/frontend/panel.js, Version: 0.1.5 (2026-12-27)
+// File: custom_components/latency_sentinel/frontend/panel.js, Version: 1.5.1 (2026-12-29)
 //
 // The Latency Sentinel dashboard. One plain custom element: no framework,
 // no build step, no outside library. Data comes from the integration's
@@ -1959,6 +1959,7 @@ class LatencySentinelPanel extends HTMLElement {
     const range = count && count.range;
     const first = range
       ? `Yesterday ${took} ${fmtNumber(range[0])} to ${fmtNumber(range[1])} seconds. ${each}`
+      : count && count.with_normal ? `Nothing was timed yesterday. ${each}`
       : "No alert floor yet: each needs 10 times in a day, or in seven days, before it can alert.";
     return [first, el("div", {}, LEARNED_HELP)];
   }
@@ -3050,7 +3051,7 @@ class LatencySentinelPanel extends HTMLElement {
         for (const run of (today.felt && today.felt.runs) || []) {
           const words = `${run.name} held ${fmtSeconds(run.held_seconds)}; ${run.felt}`;
           const links = run.entity_id ? [{ words: run.name, view: "automations", find: run.entity_id }] : [];
-          rows.push({ at: Date.parse(run.at), event: { words, links, group: "commands", felt: run.felt } });
+          rows.push({ at: Date.parse(run.at), event: { words, links, group: "commands", felt: run.felt, seconds: run.held_seconds } });
         }
       }
     }
