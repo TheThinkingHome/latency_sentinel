@@ -1,6 +1,6 @@
 # Latency Sentinel Rulebook: Dashboard (DASH)
 
-*Version: rulebook, 27 December 2026, on Latency Sentinel 0.1.5. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
+*Version: rulebook, 29 December 2026, on Latency Sentinel 1.5.1. Index and how the IDs work: [Main__Rulebook.md](Main__Rulebook.md).*
 
 This section covers the Latency Sentinel page in the sidebar: who sees it, where its figures come from, what it costs, and what it shows (James, 7 December 2026: "We need something that people can see what is measured").
 
@@ -80,6 +80,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **Each stall in the period is sent,** as a short row of numbers pointing into lists of names sent once, so the chips' counts are true to the whole period and 14 days of a busy house stays small: on James's house, 6 days and 1,846 stalls are 62 KB, and 14 days of 4,211 stalls are 133 KB.
 - **The list shows so many at a time:** 100, 200, 500 or 1,000, or all at once, 200 at first and remembered. Below the list, "Showing 200 of 1,846 stalls" with "Show 200 more", or "Show the last 46" on the last page, and "Show all". A chip, a sort or a period starts again from the first page. What happened in Home Assistant shows among the stalls shown.
 - **The cost, measured on James's house** (build machine, monitoring stopped so only the Refresh counts): the event loop's share of one Refresh is 0.5 ms for today and 2.4 ms for 14 days of 4,211 stalls; the rest, reading and building the rows, takes up to 47 ms in a worker thread. Drawing every row is the browser's work alone: 4,247 rows take about 0.7 s on a desktop and 2.4 s on a phone-speed processor.
+- **A period holds only its own.** A day ends at midnight, so what happened the day after is never in it: stalls, runs, lines and whether automation timing was paused alike. Until 0.1.5 a past day's "Felt by Someone" also counted the next day's runs (found on the developer's house, 29 December 2026).
 
 *Proof:* [`test_dashboard.py`](../tests/test_dashboard.py), [`check_periods.js`](../tools/panel_checks/check_periods.js), [`check_paging.js`](../tools/panel_checks/check_paging.js).
 
@@ -256,7 +257,7 @@ This section covers the Latency Sentinel page in the sidebar: who sees it, where
 - **The count** (Stalls Today, or the period's) shows the whole list, every chip cleared.
 - **Time Held Up** opens Causes, which shows where that time went.
 - **Longest Stall** opens that stall's Details; of two as long, the newest. The server sends which (`longest_at`).
-- **Felt by Someone** narrows the list to what someone may have felt (rule [LOOP-18](Rulebook__02_LOOP_Main_Loop.md#loop-18-what-someone-felt)): each held command someone waited on, its line marked felt, and the stalls that held it; and each felt run, which is otherwise on Automations, as a line whose name opens it there (rule [DASH-25](#dash-25-a-commands-line-opens-its-device-and-its-automation)). A stall counts when its time falls in the command's or run's and its cause is one that held it. A "Felt by Someone ✕" chip clears it; pressed again, the figure clears it too; it shows it is pressed while it is set. Not remembered between visits.
+- **Felt by Someone** narrows the list to what someone may have felt (rule [LOOP-18](Rulebook__02_LOOP_Main_Loop.md#loop-18-what-someone-felt)): each held command someone waited on, its line marked felt, and the stalls that held it; and each felt run, which is otherwise on Automations, as a line with how long it was held in the length column, whose name opens it there (rule [DASH-25](#dash-25-a-commands-line-opens-its-device-and-its-automation)). A stall counts when its time falls in the command's or run's and its cause is one that held it. A "Felt by Someone ✕" chip clears it; pressed again, the figure clears it too; it shows it is pressed while it is set. Not remembered between visits.
 - **A figure with nothing to open is not a button:** Longest Stall and Time Held Up with no stall, Felt by Someone with none felt. Latency Sentinel's Own Cost is never one.
 - **Done in the page,** from what the period already reads.
 
