@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/database.py, Version: 0.1.0 (2026-12-24), build 3
+# File: custom_components/latency_sentinel/database.py, Version: 1.5.1 (2026-12-29)
 
 """Latency Sentinel's own SQLite file: each stall, daily totals, each day,
 each automation run, the budget's steps and what happened in Home
@@ -951,21 +951,25 @@ class StallDatabase:
         first = (local_date - timedelta(days=normals.DAYS_WHEN_FEW - 1)).isoformat()
         found: dict[str, dict[str, normals.Normal]] = {}
         for kind, sql in (
-            ("device_latency", "SELECT local_date, entity_id, device_ms / 1000.0 FROM answers"
+            ("device_latency", "SELECT local_date, entity_id, device_ms / 1000.0, late FROM answers"
              " WHERE local_date BETWEEN ? AND ? AND device_ms > 0"),
-            ("combined_latency", "SELECT local_date, entity_id, (home_ms + device_ms) / 1000.0 FROM answers"
+            ("combined_latency", "SELECT local_date, entity_id, (home_ms + device_ms) / 1000.0, late FROM answers"
              " WHERE local_date BETWEEN ? AND ? AND device_ms > 0"),
-            ("automations_delayed", "SELECT local_date, entity_id, own_seconds FROM automation_runs"
+            ("automations_delayed", "SELECT local_date, entity_id, own_seconds, 0 FROM automation_runs"
              " WHERE local_date BETWEEN ? AND ? AND own_seconds > 0"),
         ):
-            yesterday: dict[str, list[float]] = {}
-            week: dict[str, list[float]] = {}
-            for at, key, seconds in self._connection.execute(sql, (first, day)):
-                week.setdefault(key, []).append(seconds)
+            yesterday: dict[str, list[tuple[float, bool]]] = {}
+            week: dict[str, list[tuple[float, bool]]] = {}
+            for at, key, seconds, late in self._connection.execute(sql, (first, day)):
+                week.setdefault(key, []).append((seconds, bool(late)))
                 if at == day:
-                    yesterday.setdefault(key, []).append(seconds)
+                    yesterday.setdefault(key, []).append((seconds, bool(late)))
             deltas, references = curves.get(kind, (normals.DEFAULT_DELTAS, normals.DEFAULT_REFERENCES))
-            found[kind] = normals.fit_all(yesterday, week, deltas, references)
+            found[kind] = normals.fit_all(
+                {key: normals.without_presses(times) for key, times in yesterday.items()},
+                {key: normals.without_presses(times) for key, times in week.items()},
+                deltas, references,
+            )
         return found
 
     async def async_load_answer_days(self, local_date: date) -> list[ResponseDay]:
@@ -1046,6 +1050,9 @@ class StallDatabase:
             " ORDER BY id",
             (first, last),
         )):
+            # A day ends at midnight, which is the next day's date too.
+            if not inside(started):
+                continue
             runs.append(run_span(name, datetime.fromisoformat(started), trigger, conditions, actions,
                                  [*_strings(delayed_by), *_strings(delaying)], entity_id, source, _held(held)))
         happenings = [
@@ -1058,10 +1065,13 @@ class StallDatabase:
             )
             if since <= happening.at <= until
         ]
-        paused = connection.execute(
-            "SELECT 1 FROM budget_steps WHERE local_date BETWEEN ? AND ? AND automation_timing = ? LIMIT 1",
-            (first, last, AUTOMATIONS_PAUSED),
-        ).fetchone() is not None
+        paused = any(
+            inside(at)
+            for (at,) in connection.execute(
+                "SELECT at_utc FROM budget_steps WHERE local_date BETWEEN ? AND ? AND automation_timing = ?",
+                (first, last, AUTOMATIONS_PAUSED),
+            )
+        )
         return PeriodRecord(stalls, runs, happenings, paused)
 
     async def async_with_answers(

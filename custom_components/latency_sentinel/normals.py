@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/normals.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/normals.py, Version: 1.5.1 (2026-12-29)
 
 """Each device's and each automation's own normal, and its alert floor
 (rule NOTE-04).
@@ -32,7 +32,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Device Sentinel's figures, from its Log-Normal Percentile.
 CLIP_DEVIATIONS = 2.5
@@ -61,6 +61,10 @@ class Normal:
     high: float
     times: int
     set_aside: int
+    # The shortest and longest of yesterday's times among those kept, or
+    # None when it had none, as one read from its week can have.
+    yesterday: tuple[float, float] | None = None
+
     def alert_floor(self, percent: float) -> float:
         """The alert floor moved by `percent` of itself, never below the
         shortest time kept or GLOBAL_FLOOR."""
@@ -136,6 +140,18 @@ def fit(
     )
 
 
+def without_presses(times: list[tuple[float, bool]]) -> list[float]:
+    """The times of a device's answers, each with whether it came late
+    enough to be someone at the switch instead (rule LOOP-17). Those are
+    left out, or one press would teach that a fan may take 41 seconds. A
+    device that answers late half the time or more is a slow one, and
+    keeps them all (rule NOTE-04)."""
+    late = sum(1 for _seconds, is_late in times if is_late)
+    if late * 2 >= len(times):
+        return [seconds for seconds, _is_late in times]
+    return [seconds for seconds, is_late in times if not is_late]
+
+
 def fit_all(
     yesterday: dict[str, list[float]], week: dict[str, list[float]],
     deltas: tuple[float, float] = DEFAULT_DELTAS, references: tuple[float, float] = DEFAULT_REFERENCES,
@@ -149,6 +165,7 @@ def fit_all(
             times = week.get(key, [])
         normal = fit(times, deltas, references)
         if normal is not None:
-            found[key] = normal
+            kept = [seconds for seconds in yesterday.get(key, []) if normal.low <= seconds <= normal.high]
+            found[key] = replace(normal, yesterday=(min(kept), max(kept))) if kept else normal
     return found
 

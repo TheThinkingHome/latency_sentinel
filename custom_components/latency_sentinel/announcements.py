@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/announcements.py, Version: 0.0.9 (2026-12-22)
+# File: custom_components/latency_sentinel/announcements.py, Version: 1.5.1 (2026-12-29)
 
 """What the user wants told, and when (rule NOTE-01).
 
@@ -326,8 +326,10 @@ def _learned_counts(
 
 
 def normals_range(normals: dict[str, Normal]) -> list[float] | None:
-    """The shortest and longest time kept across them, or None."""
-    if not normals:
+    """The shortest and longest of yesterday's times kept across them, or
+    None when there was none (rule NOTE-04)."""
+    ranges = [normal.yesterday for normal in normals.values() if normal.yesterday is not None]
+    if not ranges:
         return None
-    return [round(min(n.low for n in normals.values()), 3), round(max(n.high for n in normals.values()), 3)]
+    return [round(min(low for low, _high in ranges), 3), round(max(high for _low, high in ranges), 3)]
 

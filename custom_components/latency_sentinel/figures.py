@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/figures.py, Version: 0.1.5 (2026-12-27)
+# File: custom_components/latency_sentinel/figures.py, Version: 1.5.1 (2026-12-29)
 
 """The figures the dashboard shows, worked out in one place (rule
 DASH-03).
@@ -387,7 +387,7 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None, 
     # LOOP-19).
     if step and who and who not in commands.NOT_LOOKED_UP:
         words += f" at {step}"
-    words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_length(turn + running)} in Home Assistant"
+    words += f" {'failed after' if failed else 'took'} {fmt_length(total)}: {fmt_part(turn + running)} in Home Assistant"
     if turn * 1000 >= commands.TURN_NAMED_MS:
         words += f" ({fmt_length(turn)} waiting its turn)"
     if waiting * 1000 >= commands.WAITING_NAMED_MS:
@@ -401,7 +401,7 @@ def _command_words(name: str, detail: str, names: dict[str, str] | None = None, 
             words += f", {why}"
     if update_running:
         words += ", sent while its update was running"
-    felt = felt_of(total) if who == commands.PERSON or someone_waiting(source) else None
+    felt = felt_of(total) if _waited_on(entity, who, source) else None
     if felt and held > 0:
         words += f"; {felt}"
     return words
@@ -414,6 +414,14 @@ FELT_AT_A_SWITCH = "felt at a switch"
 FELT_EVERYWHERE = "felt everywhere"
 FELT_FROM_SECONDS = 0.25
 FELT_EVERYWHERE_SECONDS = 1.0
+
+
+def _waited_on(entity_id: str, who: str, source: str) -> bool:
+    """Whether someone may have been waiting on a command: one a person
+    sent, or a run a person or a device's change set off. Not an update
+    being installed, which takes minutes and nobody stands at (rule
+    LOOP-18)."""
+    return not entity_id.startswith("update.") and (who == commands.PERSON or someone_waiting(source))
 
 
 def felt_of(seconds: float) -> str | None:
@@ -846,7 +854,7 @@ def command_felt(detail: str) -> tuple[str | None, float]:
     except (IndexError, ValueError):
         return None, 0.0
     source = parts[13] if len(parts) > 13 else ""
-    felt = felt_of(total) if held > 0 and (parts[2] == commands.PERSON or someone_waiting(source)) else None
+    felt = felt_of(total) if held > 0 and _waited_on(parts[0], parts[2], source) else None
     return felt, total
 
 
