@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_alerts.py, Version: 0.1.0 (2026-12-24)
+# File: tests/test_alerts.py, Version: 1.5.1 (2026-12-29)
 
 """Each one's own alert floor, the events, speaking them and the test
 alert (rules NOTE-04 to NOTE-07)."""
@@ -92,8 +92,23 @@ def test_the_percentage_moves_the_floor_and_never_below_the_floors() -> None:
 def test_too_few_times_take_the_week_or_wait() -> None:
     assert normals.fit(LIGHT[:9]) is None
     found = normals.fit_all({"light.a": LIGHT[:3], "light.b": LIGHT}, {"light.a": LIGHT * 2, "light.c": LIGHT[:5]})
+    # Yesterday's range is yesterday's, whatever the week held.
+    assert found["light.a"].yesterday == (min(LIGHT[:3]), max(LIGHT[:3]))
     assert set(found) == {"light.a", "light.b"}
     assert found["light.a"].times == len(LIGHT) * 2
+
+
+
+def test_a_press_at_the_switch_is_not_a_devices_normal() -> None:
+    """An answer late enough to be someone at the switch is left out of
+    what is normal: two presses would teach that a fan may take 41
+    seconds. A device that is late half the time is a slow one and keeps
+    them (rules NOTE-04, LOOP-17)."""
+    fan = [(0.2, False)] * 8 + [(10.19, True), (41.122, True)]
+    assert normals.without_presses(fan) == [0.2] * 8
+    gate = [(15.0, True)] * 6 + [(4.0, False)] * 4
+    assert normals.without_presses(gate) == [15.0] * 6 + [4.0] * 4
+    assert normals.without_presses([]) == []
 
 
 def _alerts(hass: HomeAssistant, **kinds: dict) -> Alerts:

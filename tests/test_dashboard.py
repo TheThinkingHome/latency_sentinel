@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_dashboard.py, Version: 0.1.2 (2026-12-26)
+# File: tests/test_dashboard.py, Version: 1.5.1 (2026-12-29)
 
 """The dashboard: its sidebar entry, admins only, the file behind it,
 and the figures its Today view is given (rules DASH-01 to DASH-05)."""
@@ -1313,6 +1313,54 @@ async def test_what_held_a_run_and_whether_it_was_felt(hass: HomeAssistant, load
     assert (felt["at_a_switch"], felt["everywhere"]) == (1, 0)
     # The felt run, so the figure can list it (rule DASH-26).
     assert [(run["name"], run["held_seconds"], run["felt"]) for run in felt["runs"]] == [("Motion", 0.8, "felt at a switch")]
+
+
+async def test_a_day_holds_its_own_runs_and_not_the_next_days(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """A day ends at midnight, so a run held the day after, and automation
+    timing paused the day after, are that day's alone (rules DASH-02,
+    LOOP-18)."""
+    import sqlite3
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.latency_sentinel.budget import AUTOMATIONS_PAUSED
+
+    watch = loaded_entry.runtime_data
+    today = dt_util.start_of_local_day()
+    noon = dt_util.as_utc(today - timedelta(hours=12))
+    hold = {"by": "hue", "working_on": "", "why": "", "seconds": 0.8, "step": "", "caused": False}
+    run = _run("Motion", noon, 1.0, ["hue"])
+    run.trigger, run.held = "state of binary_sensor.hall_motion", [hold]
+    watch.automations.unwritten.append(run)
+    await watch.async_write()
+    connection = sqlite3.connect(watch.database.path)
+    with connection:
+        connection.execute(
+            "INSERT INTO budget_steps (local_date, at_utc, happened, level, look_seconds, automation_timing,"
+            " seconds_per_hour, budget_used_percent) VALUES (?, ?, 'x', 5, 0.1, ?, 30, 150)",
+            ((today - timedelta(days=1)).date().isoformat(), noon.isoformat(), AUTOMATIONS_PAUSED))
+    connection.close()
+    client = await hass_ws_client(hass)
+    yesterday, before = ((today - timedelta(days=days)).date().isoformat() for days in (1, 2))
+    reply = (await _period(client, "day", yesterday))["result"]
+    assert reply["felt"]["at_a_switch"] == 1 and reply["automation_timing_paused"] is True
+    reply = (await _period(client, "day", before))["result"]
+    assert reply["felt"]["runs"] == [] and reply["felt"]["at_a_switch"] == 0
+    assert reply["automation_timing_paused"] is False
+
+
+async def test_an_update_being_installed_is_not_felt(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:
+    """Nobody stands at a switch while an update installs for minutes, so
+    a stall inside it is never told as felt (rule LOOP-18)."""
+    from custom_components.latency_sentinel import commands
+
+    loaded_entry.runtime_data.happenings.note(
+        commands.HELD, "hassio", "update.music|dev|person|390632|0|2|613|python|390631|0|0|||")
+    today = (await _period(await hass_ws_client(hass)))["result"]
+    assert (today["felt"]["at_a_switch"], today["felt"]["everywhere"]) == (0, 0)
+    line = next(e for e in today["events"] if e["kind"] == commands.HELD)
+    assert "felt" not in line and "felt" not in line["words"]
+    assert "under 0.01 s in Home Assistant" in line["words"]
 
 
 async def test_a_held_command_someone_waited_on_is_counted_as_felt(hass: HomeAssistant, loaded_entry, hass_ws_client) -> None:

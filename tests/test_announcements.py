@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_announcements.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_announcements.py, Version: 1.5.1 (2026-12-29)
 
 """What the user chooses to be told: kept beside the other settings,
 read and saved from the dashboard without setting Latency Sentinel up
@@ -222,6 +222,36 @@ async def test_each_choice_is_counted_on_yesterdays_rows(hass: HomeAssistant, lo
     reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements/save", "settings": asked})
     assert reply["result"]["counts"]["home_assistant_latency"] == {"event": 4, "voice": 2, "of": 4}
     assert json.dumps(reply["result"]["counts"])
+
+
+async def test_yesterdays_range_is_yesterdays_and_a_press_is_no_normal(
+    hass: HomeAssistant, loaded_entry, hass_ws_client
+) -> None:
+    """A fan used twice yesterday is judged by its week. Two answers so
+    late that someone may have pressed the switch neither set its floor
+    nor are told as what devices took yesterday (rules NOTE-04,
+    LOOP-17)."""
+    watch = loaded_entry.runtime_data
+    midnight = dt_util.start_of_local_day()
+    connection = sqlite3.connect(watch.database.path)
+    with connection:
+        for days, times in ((1, [240, 230]), (4, [200, 210, 190, 205, 195, 215, 185, 220, 200, 10190, 41122])):
+            at = midnight - timedelta(days=days) + timedelta(hours=12)
+            for index, device in enumerate(times):
+                connection.execute(
+                    "INSERT INTO answers (local_date, sent_utc, entity_id, device_id, integration, service, outcome,"
+                    " sent_by, home_ms, device_ms, held_by, from_set_message, upstream_down, late, told)"
+                    " VALUES (?, ?, 'switch.fan', 'd1', 'mqtt', 'switch.turn_on', 'confirmed', 'person', 1, ?, '', 1,"
+                    " '', ?, 0)",
+                    (at.date().isoformat(), dt_util.as_utc(at + timedelta(minutes=index)).isoformat(), device,
+                     int(device > 5000)))
+    connection.close()
+    await watch.async_learn_normals(write_first=False)
+    fan = watch.alerts.normals["device_latency"]["switch.fan"]
+    assert fan.high == 0.24 and fan.floor < 1
+    reply = await _ask(hass, hass_ws_client, {"type": "latency_sentinel/announcements"})
+    assert reply["result"]["counts"]["device_latency"]["range"] == [0.23, 0.24]
+    assert reply["result"]["counts"]["combined_latency"]["range"] == [0.231, 0.241]
 
 
 async def test_a_learned_kind_is_counted_against_each_alert_floor(

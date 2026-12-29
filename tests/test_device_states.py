@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 0.0.9 (2026-12-22)
+# File: tests/test_device_states.py, Version: 1.5.1 (2026-12-29)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -336,8 +336,10 @@ async def test_a_held_command_names_the_step_that_sent_it(hass: HomeAssistant, l
     watch = loaded_entry.runtime_data
     now = dt_util.utcnow()
     sent = now - timedelta(milliseconds=900)
+    # Dated the day it was sent: a write takes out what is over 14 days old.
     watch.commands.unwritten.append(KeptCommand(
-        "2026-12-15", sent.isoformat(), "light.hall", "d1", "zha", "light.turn_on", "automation.hall",
+        dt_util.as_local(sent).date().isoformat(), sent.isoformat(), "light.hall", "d1", "zha", "light.turn_on",
+        "automation.hall",
         900, 5, 20, 700, "hue", False, "action/2 light.turn_on",
     ))
     detail = "light.hall|d1|automation.hall|900|5|20|700|hue|875|0|0|||"
