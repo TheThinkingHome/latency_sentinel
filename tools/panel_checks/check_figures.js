@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_figures.js, Version: 0.0.9 (2026-12-22)
+// File: tools/panel_checks/check_figures.js, Version: 1.5.1 (2026-12-29)
 // Panel checks: the figures at the top of Stalls open what they count
 // (rule DASH-26). The count shows the whole list, Time Held Up opens
 // Causes, Longest Stall opens that stall's Details, and Felt by Someone
@@ -52,6 +52,8 @@ const lines = (root) => [...root.querySelectorAll("tr.event td.what")].map((td) 
   const said = lines(root);
   check("The felt command's line, and no other line", said.filter((l) => l.startsWith("Command to")).length === 1
     && said.some((l) => l.startsWith("Command to light.porch") && l.endsWith("felt everywhere")), said);
+  check("The felt run's length, how long it was held", [...root.querySelectorAll("tr.event")]
+    .some((tr) => text(tr).includes("Porch lights held 0.35 s") && text(tr.children[1]) === "0.35 s"));
   check("The felt run as a line, its name a link", said.includes("Porch lights held 0.35 s; felt at a switch")
     && [...root.querySelectorAll("tr.event td.what a")].some((a) => text(a) === "Porch lights"), said);
   check("The figure shows it is pressed", figure(root, "Felt by Someone").getAttribute("aria-pressed") === "true");

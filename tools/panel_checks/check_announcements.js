@@ -2,7 +2,7 @@
 // Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 // Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 //   Repository: https://github.com/TheThinkingHome/latency_sentinel
-// File: tools/panel_checks/check_announcements.js, Version: 0.0.9 (2026-12-22)
+// File: tools/panel_checks/check_announcements.js, Version: 1.5.1 (2026-12-29)
 // Panel checks: the Alerts view (rules NOTE-02, NOTE-03, NOTE-04, NOTE-06, NOTE-07): every kind
 // with its title and detail, its event and voice choices, all off, the
 // counts beside them; the voice assistants by friendly name, restarts
@@ -184,6 +184,17 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   lPercent.dispatchEvent(new learned.window.Event("change"));
   await wait(700);
   check("An empty box is put back, not kept", lPercent.value === "-10" && learned.saves.length === 1, [lPercent.value, learned.saves.length]);
+
+  // Alert floors, but nothing timed yesterday (rule NOTE-04).
+  const idle = await open("full", { route: at("/alerts"), change: { announcements: (reply) => {
+    reply.device_sentinel = { ready: true, version: "0.31.9" };
+    reply.counts.device_latency = { event: 0, voice: 0, of: 0, range: null, with_normal: 3, stood_out: [] };
+    return reply;
+  } } });
+  await settle();
+  const idleRow = [...idle.root.querySelectorAll(".pane .announce tbody tr")].find((tr) => text(tr.children[0]).startsWith("Device Latency"));
+  check("Alert floors with nothing timed yesterday say so", text(idleRow.querySelector(".normal")).startsWith("Nothing was timed yesterday. Each device is assigned"),
+    text(idleRow.querySelector(".normal")));
 
   // A test with speakers: what was chosen is kept first, then each
   // speaker's result shown, in the bar too.
