@@ -2,6 +2,10 @@
 
 Each Latest release of Latency Sentinel is listed here, newest first. Pre-releases are on the [releases page](https://github.com/TheThinkingHome/latency_sentinel/releases).
 
+## [1.5.2](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/1.5.2), December 2026
+
+A device that Device Sentinel reported as recovered no longer stays marked "stopped reporting".
+
 ## [1.5.1](https://github.com/TheThinkingHome/latency_sentinel/releases/tag/1.5.1), December 2026
 
 "Felt by Someone" on a past day counts only that day's automations, not the next day's too, and an update being installed is never counted as felt. A device's alert floor no longer learns from an answer so late that it may have been someone at the switch, and the range beside it is only yesterday's. For a short time 0.1.5 was published as 1.5 by mistake, and the number 1.5.1 makes sure everyone is offered the update.
