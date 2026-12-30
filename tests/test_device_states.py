@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: tests/test_device_states.py, Version: 1.5.1 (2026-12-29)
+# File: tests/test_device_states.py, Version: 1.5.2 (2026-12-30)
 
 """What Device Sentinel says of each device (rule LOOP-20), stalls during
 a backup (rule DASH-21), the step that sent a command (rule LOOP-19) and
@@ -55,6 +55,75 @@ def test_a_fault_marks_a_stopped_device_and_a_recovery_clears_it() -> None:
     assert states.state_of("d1") == "" and states.now_of("d1")["words"] == "low battery"
     states._read(device_states.EVENT_RECOVERED, {"device_id": "d1", "kind": "low_battery"})
     assert states.now_of("d1") is None
+
+
+@pytest.mark.parametrize("first", device_states.STOPPED_KINDS)
+@pytest.mark.parametrize("last", device_states.STOPPED_KINDS)
+def test_the_end_of_a_silence_ends_it_whatever_it_was_called(first: str, last: str) -> None:
+    """Device Sentinel says nothing when a silent device goes from frozen
+    to unavailable, or back, so it recovers under another name than the
+    one announced. Its other problems stay until their own end (rule
+    LOOP-20)."""
+    for ended in (
+        (device_states.EVENT_RECOVERED, {"device_id": "d1", "kind": last}),
+        (device_states.EVENT_WITHDRAWN, {"device_id": "d1", "kinds": [last], "reason": "muted"}),
+    ):
+        states, _ = _states()
+        states._read(device_states.EVENT_FAULT, {"device_id": "d1", "kinds": [first, "low_battery"]})
+        assert states.state_of("d1") == first
+        states._read(*ended)
+        assert states.state_of("d1") == "" and states.now_of("d1")["words"] == "low battery"
+        states._read(device_states.EVENT_RECOVERED, {"device_id": "d1", "kind": "low_battery"})
+        assert states.now_of("d1") is None
+
+
+def test_the_end_of_another_problem_leaves_a_silence() -> None:
+    states, _ = _states()
+    states._read(device_states.EVENT_FAULT, {"device_id": "d1", "kinds": ["frozen", "low_battery"]})
+    states._read(device_states.EVENT_RECOVERED, {"device_id": "d1", "kind": "low_battery"})
+    assert states.state_of("d1") == "frozen"
+
+
+def test_an_answer_ends_a_silence_that_began_before_it() -> None:
+    """A device that confirms a command reports. A stop that began after
+    the answer stays, as does a low battery (rule LOOP-20)."""
+    began = datetime(2026, 12, 15, 19, 5, tzinfo=dt_util.UTC)
+    for since in (began.isoformat(), "2026-12-15T14:05:00-05:00", "", "not a time"):
+        states, _ = _states()
+        states._read(device_states.EVENT_FAULT, {"device_id": "d1", "kinds": ["frozen", "low_battery"], "since": since})
+        states.answered("d2", began)
+        assert states.state_of("d1") == "frozen"
+        if since in (began.isoformat(), "2026-12-15T14:05:00-05:00"):
+            states.answered("d1", began - timedelta(seconds=1))
+            assert states.state_of("d1") == "frozen"
+        states.answered("d1", dt_util.utcnow() + timedelta(seconds=5))
+        assert states.state_of("d1") == "" and states.now_of("d1")["words"] == "low battery"
+
+
+async def test_a_mark_left_by_an_older_version_ends_with_the_next_answer(
+    hass: HomeAssistant, loaded_entry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Heard live: a mark already stuck in the file ends when the device
+    confirms a command, and not when it gives no answer (rule LOOP-20)."""
+    from custom_components.latency_sentinel import responses  # noqa: PLC0415
+
+    monkeypatch.setattr(responses, "SETTLED_SECONDS", 0.01)
+    watch = loaded_entry.runtime_data
+    watch.device_states.restore(json.dumps({"faults": {"device-1": {
+        "kinds": ["frozen"], "since": "2026-12-03T03:17:21-05:00", "name": "Porch"}}}))
+    now = dt_util.utcnow()
+
+    async def heard(**changed) -> None:
+        hass.bus.async_fire(responses.EVENT_RESPONSE, {
+            "device_id": "device-1", "entity_id": "light.porch", "context_id": "c1", "integration": "zha",
+            "service": "light.turn_on", "sent": now.isoformat(), **changed})
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+
+    await heard(outcome="no_response", gave_up=(now + timedelta(seconds=60)).isoformat())
+    assert watch.device_states.state_of("device-1") == "frozen"
+    await heard(outcome="confirmed", reported=(now + timedelta(seconds=0.2)).isoformat())
+    assert watch.device_states.state_of("device-1") == ""
 
 
 def test_a_problem_set_aside_clears_it() -> None:
