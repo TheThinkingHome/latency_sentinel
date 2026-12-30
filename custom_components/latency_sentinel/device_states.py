@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/device_states.py, Version: 0.0.8 (2026-12-17)
+# File: custom_components/latency_sentinel/device_states.py, Version: 1.5.2 (2026-12-30)
 
 """What Device Sentinel says about each device now (rule LOOP-20).
 
@@ -22,6 +22,7 @@ import json
 import re
 from collections import deque
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
@@ -132,11 +133,34 @@ class DeviceStates:
         cleared = [data["kind"]] if kind == EVENT_RECOVERED and isinstance(data.get("kind"), str) else (
             [k for k in data.get("kinds") or [] if isinstance(k, str)] if kind == EVENT_WITHDRAWN else []
         )
-        remaining = [k for k in fault["kinds"] if k not in cleared] if cleared else []
+        self._clear(device_id, cleared or fault["kinds"])
+
+    def _clear(self, device_id: str, cleared: list[str]) -> None:
+        """End these problems of a device. The kinds that mean silence
+        are one condition: Device Sentinel changes one for another without
+        a word while the device stays silent, so the end of any of them
+        ends them all, or the one announced first would stay for ever."""
+        fault = self.faults[device_id]
+        if any(kind in STOPPED_KINDS for kind in cleared):
+            cleared = [*cleared, *STOPPED_KINDS]
+        remaining = [kind for kind in fault["kinds"] if kind not in cleared]
         if remaining:
             fault["kinds"] = remaining
         else:
             del self.faults[device_id]
+
+    @callback
+    def answered(self, device_id: str, reported: datetime) -> None:
+        """A device confirmed a command, so it reports: a stop it was
+        still marked with is over, however its end was missed. Not one
+        that began after the answer (rule LOOP-20)."""
+        fault = self.faults.get(device_id)
+        if fault is None or not any(kind in STOPPED_KINDS for kind in fault["kinds"]):
+            return
+        since = dt_util.parse_datetime(str(fault.get("since") or ""))
+        if since is not None and dt_util.as_utc(since) > dt_util.as_utc(reported):
+            return
+        self._clear(device_id, list(STOPPED_KINDS))
 
     def _upstream(self, kind: str, data: Mapping[str, Any]) -> None:
         upstream_kind = str(data.get("kind") or "")

@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/responses.py, Version: 0.0.8 (2026-12-19)
+# File: custom_components/latency_sentinel/responses.py, Version: 1.5.2 (2026-12-30)
 
 """Device Sentinel's measure of a device's answer (rule LOOP-17).
 
@@ -174,6 +174,9 @@ class ResponseWatch:
         self.on_kept: Callable[[], None] | None = None
         # Each answer kept, for the alerts (rule NOTE-05).
         self.on_alert: Callable[[Answer], None] | None = None
+        # Each device that confirmed a command, and when it reported: it
+        # has not stopped reporting (rule LOOP-20).
+        self.on_confirmed: Callable[[str, datetime], None] | None = None
 
     # ------------------------------------------------------------ listening
 
@@ -313,13 +316,15 @@ class ResponseWatch:
             day.failed += 1
         elif outcome == SUPERSEDED:
             day.superseded += 1
+        reported = _time(data.get("reported"))
+        if outcome == CONFIRMED and reported is not None and self.on_confirmed is not None:
+            self.on_confirmed(str(data.get("device_id") or ""), reported)
         command = self._find(context_id, entity_id, sent)
         if command is None:
             self.unpaired += 1
             return
         day.paired += 1
         set_message = _time(data.get("set_message"))
-        reported = _time(data.get("reported"))
         gave_up = _time(data.get("gave_up"))
         stalls = list(self._stalls(command.sent - timedelta(seconds=RECENT_SECONDS)))
         # Home Assistant's own part: its turn, its own code, and the most a

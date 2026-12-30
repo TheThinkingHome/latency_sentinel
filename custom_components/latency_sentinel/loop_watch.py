@@ -2,7 +2,7 @@
 # Licensed under GPL-3.0-or-later. See the LICENSE file in this repository.
 # Latency Sentinel - a Home Assistant custom integration from The Thinking Home (xeazy.com)
 #   Repository: https://github.com/TheThinkingHome/latency_sentinel
-# File: custom_components/latency_sentinel/loop_watch.py, Version: 0.1.4 (2026-12-27)
+# File: custom_components/latency_sentinel/loop_watch.py, Version: 1.5.2 (2026-12-30)
 
 """How late Home Assistant's event loop runs, and each time it stalls.
 
@@ -288,6 +288,7 @@ class LoopWatch:
         self.responses = ResponseWatch(hass, self._command_line, self.stalls_since)
         # What Device Sentinel says of each device now (rule LOOP-20).
         self.device_states = DeviceStates(hass, self._device_sentinel_line)
+        self.responses.on_confirmed = self.device_states.answered
         self.commands.on_command = self.responses.note
         # A command, an answer or an automation run kept lights Refresh on
         # an open dashboard (rule DASH-10).
